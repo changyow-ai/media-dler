@@ -9,6 +9,15 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
+internal const val THREADS_BROWSER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+internal const val THREADS_HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+internal val threadsNavigationHeaders = mapOf(
+    "Accept-Language" to "en-US,en;q=0.9",
+    "Sec-Fetch-Mode" to "navigate",
+    "Sec-Fetch-Dest" to "document",
+)
+
 /**
  * yt-dlp has no Threads extractor and its html5 fallback often lands on the
  * "_fb_noscript" page (no <video>). We fetch the /embed page with a browser UA
@@ -85,7 +94,7 @@ class ThreadsExtractor : MediaExtractor {
 
     private fun open(
         target: String,
-        userAgent: String = UA,
+        userAgent: String = THREADS_BROWSER_AGENT,
         followRedirects: Boolean = true,
     ): HttpURLConnection =
         (URL(target).openConnection() as HttpURLConnection).apply {
@@ -93,16 +102,12 @@ class ThreadsExtractor : MediaExtractor {
             readTimeout = 20_000
             instanceFollowRedirects = followRedirects
             setRequestProperty("User-Agent", userAgent)
-            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-            setRequestProperty("Sec-Fetch-Mode", "navigate")
-            setRequestProperty("Sec-Fetch-Dest", "document")
+            setRequestProperty("Accept", THREADS_HTML_ACCEPT)
+            threadsNavigationHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
         }
 
     private companion object {
         const val MAX_SHARE_REDIRECTS = 3
         const val SHARE_RESOLVER_UA = "media-dler Android"
-        const val UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
     }
 }

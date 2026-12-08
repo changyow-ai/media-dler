@@ -3,7 +3,10 @@ package com.changyow.mediadler.data.post
 import com.changyow.mediadler.core.extract.ThreadsEmbedParser
 import com.changyow.mediadler.core.extract.ThreadsUrl
 import com.changyow.mediadler.core.model.DownloadTarget
+import com.changyow.mediadler.data.threads.THREADS_BROWSER_AGENT
+import com.changyow.mediadler.data.threads.THREADS_HTML_ACCEPT
 import com.changyow.mediadler.data.threads.ThreadsExtractor
+import com.changyow.mediadler.data.threads.threadsNavigationHeaders
 import com.changyow.mediadler.data.web.SitePageClient
 import java.net.URI
 import java.net.URLDecoder
@@ -52,7 +55,8 @@ class ThreadsPostExtractor(
     }
 
     private suspend fun read(url: String, allowed: (String) -> Boolean): String? = try {
-        pages.read(url, "Threads", THREADS_BROWSER, allowed).html
+        pages.read(url, "Threads", THREADS_BROWSER_AGENT, allowed,
+            accept = THREADS_HTML_ACCEPT, headers = threadsNavigationHeaders).html
     } catch (error: CancellationException) {
         throw error
     } catch (_: java.io.IOException) {
@@ -66,33 +70,18 @@ internal data class ParsedThreadsPost(val post: SocialPost, val expectedMedia: I
 
 internal fun parseThreadsPost(html: String, permalink: String): ParsedThreadsPost? {
     val code = ThreadsUrl.postCode(permalink) ?: return null
-    val records = postJsonScripts(html).flatMap(::threadsObjects).filter { record ->
-        record["user"] is JsonObject && (record.text("code") != null || record.text("pk") != null)
+    val nodes = postJsonScripts(html).flatMap(::threadsObjects).filter { node ->
+        node.obj("data")?.obj("media") != null || node.text("code") == code ||
+            (node.obj("user") != null && node.postId() != null)
     }.toList()
-    val root = records.filter { it.text("code") == code }.maxByOrNull { it.completeness() } ?: return null
+    val canonical = nodes.mapNotNull { it.obj("data")?.obj("media") }
+    val root = canonical.firstOrNull { it.text("code") == code }
+        ?: nodes.filter { it.text("code") == code && it.obj("user") != null }.maxByOrNull { it.completeness() }
+        ?: return null
     if (root.info()?.flag("is_post_unavailable") == true) return null
-    val key = root.postId()
-    val author = root.obj("user")?.text("username") ?: ThreadsUrl.handle(permalink)
-    val posts = if (key == null || author == null) listOf(root) else {
-        val replies = records.filter { record ->
-            val user = record.obj("user")
-            user?.text("username")?.equals(author, ignoreCase = true) == true &&
-                record.info()?.flag("is_post_unavailable") != true
-        }.groupBy { it.postId() }.values.mapNotNull { candidates ->
-            candidates.maxByOrNull { it.completeness() }
-        }.groupBy { it.info()?.text("reply_to_post_id")?.substringBefore('_') }
-        buildList {
-            add(root)
-            val seen = mutableSetOf(key)
-            var index = 0
-            while (index < size) {
-                for (reply in replies[get(index++).postId()].orEmpty()) {
-                    val id = reply.postId() ?: continue
-                    if (seen.add(id)) add(reply)
-                }
-            }
-        }
-    }
+    val user = root.obj("user")
+    val author = postAuthor(user?.text("full_name"), user?.text("username") ?: ThreadsUrl.handle(permalink))
+    val posts = authorPosts(root, canonical, nodes)
     val headers = mediaHeaders(permalink)
     val media = mutableListOf<PostMedia>()
     var expected = 0
@@ -120,6 +109,47 @@ internal fun parseThreadsPost(html: String, permalink: String): ParsedThreadsPos
     if (text.isBlank() && unique.isEmpty()) return null
     return ParsedThreadsPost(SocialPost(permalink, text, author, unique), expected - (media.size - unique.size))
 }
+
+private fun authorPosts(root: JsonObject, canonical: List<JsonObject>, fallback: List<JsonObject>): List<JsonObject> {
+    val rootId = root.postId() ?: return listOf(root)
+    val rootUser = root.obj("user") ?: return listOf(root)
+    val authorId = rootUser.text("id") ?: rootUser.text("pk")
+    val authorHandle = rootUser.text("username")
+    val records = listOf(root) + canonical.filter { it !== root && it.postId() == rootId }
+    val infoRecords = records.mapNotNull(JsonObject::info)
+    val hasReplyConnections = infoRecords.any { it.obj("self_thread")?.obj("posts") != null || it.obj("direct_replies") != null }
+    val scoped = infoRecords.flatMap { info ->
+        val selfThread = info.obj("self_thread")?.obj("posts").edgeNodes()
+        val directReplies = info.obj("direct_replies").edgeNodes().flatMap { node ->
+            node.obj("posts")?.edgeNodes() ?: listOf(node.obj("post") ?: node)
+        }
+        selfThread + directReplies
+    }
+    val candidates = if (hasReplyConnections) scoped else fallback
+    val replies = candidates.filter { record ->
+        val user = record.obj("user") ?: return@filter false
+        val sameAuthor = if (authorId != null) authorId == (user.text("id") ?: user.text("pk"))
+        else authorHandle?.equals(user.text("username"), ignoreCase = true) == true
+        sameAuthor && record.info()?.flag("is_post_unavailable") != true && record.postId() != null
+    }.groupBy { it.postId() }.values.mapNotNull { candidates ->
+        candidates.maxByOrNull { it.completeness() }
+    }.groupBy { it.info()?.text("reply_to_post_id")?.substringBefore('_') }
+    return buildList {
+        add(root)
+        val seen = mutableSetOf(rootId)
+        var index = 0
+        while (index < size) {
+            for (reply in replies[get(index++).postId()].orEmpty()) {
+                val id = reply.postId() ?: continue
+                if (seen.add(id)) add(reply)
+            }
+        }
+    }
+}
+
+private fun JsonObject?.edgeNodes(): List<JsonObject> = this?.array("edges")?.mapNotNull { edge ->
+    (edge as? JsonObject)?.obj("node")
+}.orEmpty()
 
 private fun parseThreadsEmbed(embed: String, permalink: String): ParsedThreadsPost? {
     val scope = ThreadsEmbedParser.sharedPostHtml(embed, permalink)
@@ -191,7 +221,7 @@ private fun JsonArray.bestVariant(extensions: Set<String>): String? = mapNotNull
         url to resolution
     }.maxByOrNull { it.second }?.first
 
-private fun mediaHeaders(permalink: String) = mapOf("Referer" to permalink, "User-Agent" to THREADS_BROWSER)
+private fun mediaHeaders(permalink: String) = mapOf("Referer" to permalink, "User-Agent" to THREADS_BROWSER_AGENT)
 
 private fun threadsOutboundLink(url: String): String? {
     val uri = threadsWebUri(url) ?: return null
@@ -218,5 +248,3 @@ private val threadsContentFields = setOf("caption", "carousel_media", "image_ver
 private val threadsImageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp")
 private val threadsTextClass = Regex("""(?:Text|Caption|PostText)(?:Container|Body|Content)""", RegexOption.IGNORE_CASE)
 private val threadsInstagramReel = Regex("""^https://(?:www\.)?instagram\.com/reels?/[^/?#]+/?(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
-private const val THREADS_BROWSER =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"

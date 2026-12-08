@@ -26,6 +26,7 @@ class SitePageClient(
         allowed: (String) -> Boolean,
         referer: String? = null,
         accept: String = "text/html,application/xhtml+xml",
+        headers: Map<String, String> = emptyMap(),
     ): Page = withContext(Dispatchers.IO) {
         runInterruptible {
             var current = url.substringBefore('#')
@@ -42,6 +43,7 @@ class SitePageClient(
                     connection.setRequestProperty("User-Agent", userAgent)
                     connection.setRequestProperty("Accept", accept)
                     referer?.let { connection.setRequestProperty("Referer", it) }
+                    headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
                     val status = connection.responseCode
                     if (status in 300..399) {
                         val location = connection.getHeaderField("Location")?.takeIf { it.isNotBlank() }
