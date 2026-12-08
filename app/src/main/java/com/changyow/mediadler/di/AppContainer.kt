@@ -5,6 +5,12 @@ import com.changyow.mediadler.core.repo.Downloader
 import com.changyow.mediadler.core.repo.MediaExtractor
 import com.changyow.mediadler.core.repo.SettingsRepository
 import com.changyow.mediadler.data.history.HistoryStore
+import com.changyow.mediadler.data.post.InstagramPostExtractor
+import com.changyow.mediadler.data.post.PostArchiveStore
+import com.changyow.mediadler.data.post.RedditPostExtractor
+import com.changyow.mediadler.data.post.SocialPostPlatform
+import com.changyow.mediadler.data.post.ThreadsPostExtractor
+import com.changyow.mediadler.data.post.XPostExtractor
 import com.changyow.mediadler.data.queue.SqliteDownloadQueueStore
 import com.changyow.mediadler.data.catalog.SiteSeriesCatalogExtractor
 import com.changyow.mediadler.data.settings.DataStoreSettingsRepository
@@ -77,12 +83,21 @@ class AppContainer(application: Application, isAppForeground: () -> Boolean = { 
         }
     }
 
+    private val threads = ThreadsExtractor()
+    private val ytDlp = YtDlpMediaExtractor(engine)
     val mediaExtractor: MediaExtractor = RoutingMediaExtractor(
-        threads = ThreadsExtractor(),
-        fallback = YtDlpMediaExtractor(engine),
+        threads = threads,
+        fallback = ytDlp,
         shopee = ShopeeExtractor(application),
         eightMaple = EightMapleExtractor(),
         gimy = GimyExtractor(),
+    )
+    val postArchives = PostArchiveStore(File(application.filesDir, "post-archives"), engine)
+    internal val postExtractors = mapOf(
+        SocialPostPlatform.THREADS to ThreadsPostExtractor(threads = threads),
+        SocialPostPlatform.INSTAGRAM to InstagramPostExtractor(fetchInfo = ytDlp::extractInfo),
+        SocialPostPlatform.X to XPostExtractor(fetchInfo = ytDlp::extractInfo),
+        SocialPostPlatform.REDDIT to RedditPostExtractor(),
     )
     val seriesCatalogExtractor = SiteSeriesCatalogExtractor()
 

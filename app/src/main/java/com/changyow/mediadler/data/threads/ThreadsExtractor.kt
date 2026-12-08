@@ -54,15 +54,17 @@ class ThreadsExtractor : MediaExtractor {
      * Resolve at most two host redirects plus the post redirect, accepting only
      * another supported Threads URL at every hop.
      */
-    private fun resolvePostUrl(sourceUrl: String): String {
+    internal fun resolvePostUrl(sourceUrl: String): String {
         if (!ThreadsUrl.isShare(sourceUrl)) return sourceUrl
 
         var current = sourceUrl
         repeat(MAX_SHARE_REDIRECTS) {
             val conn = open(current, userAgent = SHARE_RESOLVER_UA, followRedirects = false)
-            val status = conn.responseCode
-            val location = conn.getHeaderField("Location")
-            conn.disconnect()
+            val (status, location) = try {
+                conn.responseCode to conn.getHeaderField("Location")
+            } finally {
+                conn.disconnect()
+            }
 
             check(status in 300..399) {
                 "Threads share 無法解析（HTTP $status）：\n$sourceUrl"

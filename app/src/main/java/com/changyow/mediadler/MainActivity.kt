@@ -6,13 +6,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -29,12 +33,18 @@ import androidx.navigation.compose.rememberNavController
 import com.changyow.mediadler.transcribe.TranscriptionService
 import kotlinx.coroutines.launch
 import com.changyow.mediadler.ui.home.HomeScreen
+import com.changyow.mediadler.ui.post.PostArchiveScreen
 import com.changyow.mediadler.ui.settings.SettingsScreen
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import com.changyow.mediadler.ui.transcribe.TranscriptHistoryScreen
 
 class MainActivity : ComponentActivity() {
-    companion object { const val EXTRA_RETRY_DOWNLOAD = "retry_download_task" }
+    companion object {
+        const val EXTRA_RETRY_DOWNLOAD = "retry_download_task"
+        const val EXTRA_OPEN_POST_ARCHIVES = "open_post_archives"
+    }
+
+    private var archiveOpenRequest by mutableIntStateOf(0)
 
     override fun onStart() {
         super.onStart()
@@ -46,6 +56,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleDownloadAction(intent)
+        handleArchiveAction(intent)
 
         val manager = appContainer.transcriptionManager
         // Persisted jobs load off the main thread; wait for that before deciding what to resume/open,
@@ -55,11 +66,11 @@ class MainActivity : ComponentActivity() {
             // Resume a job interrupted by a previous process death.
             if (manager.hasPending()) TranscriptionService.start(this@MainActivity)
             // A finished-but-unseen transcript jumps straight to its result.
-            manager.firstUnseenCompleted()?.let { TranscribeActivity.start(this@MainActivity, it.id) }
+            if (archiveOpenRequest == 0) manager.firstUnseenCompleted()?.let { TranscribeActivity.start(this@MainActivity, it.id) }
         }
 
         setContent {
-            MediaDlerTheme { AppNavHost() }
+            MediaDlerTheme { AppNavHost(archiveOpenRequest) }
         }
     }
 
@@ -67,6 +78,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDownloadAction(intent)
+        handleArchiveAction(intent)
     }
 
     private fun handleDownloadAction(intent: Intent) {
@@ -76,17 +88,32 @@ class MainActivity : ComponentActivity() {
             com.changyow.mediadler.download.DownloadService.start(this)
         }
     }
+
+    private fun handleArchiveAction(intent: Intent) {
+        if (!intent.getBooleanExtra(EXTRA_OPEN_POST_ARCHIVES, false)) return
+        intent.removeExtra(EXTRA_OPEN_POST_ARCHIVES)
+        archiveOpenRequest++
+    }
 }
 
 @Composable
-private fun AppNavHost() {
+private fun AppNavHost(archiveOpenRequest: Int) {
     val navController = rememberNavController()
     val entry by navController.currentBackStackEntryAsState()
     val destinations = listOf(
         Triple("home", "下載", Icons.Filled.Download),
         Triple("transcripts", "轉錄記錄", Icons.AutoMirrored.Filled.Subject),
+        Triple("archives", "貼文備份", Icons.Outlined.Bookmarks),
         Triple("settings", "設定", Icons.Filled.Settings),
     )
+    fun navigate(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+    LaunchedEffect(archiveOpenRequest) { if (archiveOpenRequest != 0) navigate("archives") }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
@@ -94,13 +121,7 @@ private fun AppNavHost() {
                 destinations.forEach { (route, label, icon) ->
                     NavigationBarItem(
                         selected = entry?.destination?.route == route,
-                        onClick = {
-                            navController.navigate(route) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
+                        onClick = { navigate(route) },
                         icon = { Icon(icon, contentDescription = null) },
                         label = { Text(label) },
                     )
@@ -116,6 +137,7 @@ private fun AppNavHost() {
             composable("home") { HomeScreen() }
             composable("settings") { SettingsScreen() }
             composable("transcripts") { TranscriptHistoryScreen() }
+            composable("archives") { PostArchiveScreen() }
         }
     }
 }

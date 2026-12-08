@@ -25,6 +25,7 @@ class SitePageClient(
         userAgent: String,
         allowed: (String) -> Boolean,
         referer: String? = null,
+        accept: String = "text/html,application/xhtml+xml",
     ): Page = withContext(Dispatchers.IO) {
         runInterruptible {
             var current = url.substringBefore('#')
@@ -39,7 +40,7 @@ class SitePageClient(
                     connection.readTimeout = 15_000
                     connection.requestMethod = "GET"
                     connection.setRequestProperty("User-Agent", userAgent)
-                    connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
+                    connection.setRequestProperty("Accept", accept)
                     referer?.let { connection.setRequestProperty("Referer", it) }
                     val status = connection.responseCode
                     if (status in 300..399) {

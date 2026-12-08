@@ -67,6 +67,11 @@
             android:theme="@style/Theme.MediaDler" />
 
         <activity
+            android:name=".PostMarkdownActivity"
+            android:exported="false"
+            android:theme="@style/Theme.MediaDler" />
+
+        <activity
             android:name=".TaskTranscribeActivity"
             android:exported="false"
             android:excludeFromRecents="true"

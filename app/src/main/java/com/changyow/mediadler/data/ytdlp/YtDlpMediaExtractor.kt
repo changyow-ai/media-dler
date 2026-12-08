@@ -14,19 +14,35 @@ class YtDlpMediaExtractor(
     private val engine: EngineInitializer,
 ) : MediaExtractor {
 
-    override suspend fun extract(url: String): Result<List<MediaItem>> =
+    override suspend fun extract(url: String): Result<List<MediaItem>> = withEngine(url) {
+        val target = ThreadsUrl.embedUrlOrNull(url) ?: url
+        val items = YtDlpInfoParser.parse(fetchInfo(target), target, originalUrl = url)
+        check(items.isNotEmpty()) { "找不到可下載的媒體（可能不支援此網站或需要登入）" }
+        // yt-dlp's html5 extractor names Threads media generically ("Threads (1)").
+        val code = ThreadsUrl.postCode(url) ?: return@withEngine items
+        items.mapIndexed { index, item ->
+            val suffix = if (items.size > 1) "_${index + 1}" else ""
+            item.copy(title = "ThreadsVideo_$code$suffix")
+        }
+    }
+
+    internal suspend fun extractInfo(url: String): Result<String> = withEngine(url) {
+        fetchInfo(url, allowMetadataOnly = true)
+    }
+
+    private suspend fun <T> withEngine(url: String, extract: suspend () -> T): Result<T> =
         withContext(Dispatchers.IO) {
             val state = engine.ensureInit()
             if (state is EngineState.Failed) {
                 return@withContext Result.failure(IllegalStateException(state.message))
             }
-            runCatching { doExtract(url) }
+            runCatching { extract() }
                 .recoverCatching {
                     if (it is CancellationException) throw it
                     // Self-heal: a stale bundled yt-dlp commonly fails (esp. YouTube).
                     // Refresh the engine once and retry before giving up.
                     engine.update()
-                    doExtract(url)
+                    extract()
                 }
                 .recoverCatching {
                     if (it is CancellationException) throw it
@@ -34,29 +50,18 @@ class YtDlpMediaExtractor(
                 }
         }
 
-    private suspend fun doExtract(url: String): List<MediaItem> {
-        // Threads has no extractor; its /embed page is scrapeable by yt-dlp's html5 extractor.
-        val target = ThreadsUrl.embedUrlOrNull(url) ?: url
+    private suspend fun fetchInfo(target: String, allowMetadataOnly: Boolean = false): String {
         val request = YoutubeDLRequest(target).apply {
             addOption("-J")
             addOption("--no-warnings")
             addOption("--playlist-items", "1:50")
             // Instagram exposes photos as thumbnails with no video formats. Keep those
             // entries (including photos in mixed carousels) for YtDlpInfoParser.
-            if (INSTAGRAM_URL.containsMatchIn(target)) {
+            if (allowMetadataOnly || INSTAGRAM_URL.containsMatchIn(target)) {
                 addOption("--ignore-no-formats-error")
             }
         }
-        val response = runInterruptible { engine.execute(request) }
-        val items = YtDlpInfoParser.parse(response.out, target, originalUrl = url)
-        check(items.isNotEmpty()) { "找不到可下載的媒體（可能不支援此網站或需要登入）" }
-        // yt-dlp's html5 extractor names Threads media generically ("Threads (1)");
-        // give it a recognizable, post-specific name instead.
-        val code = ThreadsUrl.postCode(url) ?: return items
-        return items.mapIndexed { index, item ->
-            val suffix = if (items.size > 1) "_${index + 1}" else ""
-            item.copy(title = "ThreadsVideo_$code$suffix")
-        }
+        return runInterruptible { engine.execute(request).out }
     }
 
     private companion object {

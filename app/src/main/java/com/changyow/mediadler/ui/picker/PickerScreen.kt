@@ -170,11 +170,13 @@ internal fun PickerDialog(onClose: () -> Unit, content: @Composable ColumnScope.
 }
 
 @Composable
-internal fun PickerHeader(title: String, subtitle: String, onClose: () -> Unit) {
+internal fun PickerHeader(title: String, subtitle: String? = null, onClose: () -> Unit) {
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            subtitle?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Filled.Close, contentDescription = "關閉")

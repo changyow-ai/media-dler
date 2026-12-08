@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets
  * context above, then the shared post itself. We must extract media from only the
  * shared post — otherwise sharing a reply yields the main post's media. The embed
  * marks the shared post's block with the `OuterContainerFull` class, so we scope
- * extraction to that block (see [scopeToSharedPost]). When the page has several
+ * extraction to that block (see [sharedPostHtml]). When the page has several
  * post blocks but none can be identified as the shared one, we return NO media
  * rather than guess — a clear "no media" failure beats silently extracting the
  * wrong post's video. Videos live on `*.fbcdn.net` (not cdninstagram), so the URL
@@ -42,13 +42,8 @@ object ThreadsEmbedParser {
         Regex("""^https?://(?:www\.)?instagram\.com/reel/([^/?#]+)""", RegexOption.IGNORE_CASE)
 
     fun parse(embedHtml: String, postUrl: String): List<MediaItem> {
-        // Decode the entities/escapes the embed JSON uses, including `&#064;`/`&#64;` → `@` so
-        // author handles in hrefs (`/&#064;user?…`) are matchable by scopeToSharedPost.
-        val html = embedHtml
-            .replace("\\u0026", "&").replace("&amp;", "&").replace("\\/", "/")
-            .replace("&#064;", "@").replace("&#64;", "@")
         val code = ThreadsUrl.postCode(postUrl) ?: "threads"
-        val scope = scopeToSharedPost(html, postUrl)
+        val scope = sharedPostHtml(embedHtml, postUrl)
         val linkedReels = linkedInstagramReels(scope)
         val linkedPreviewPaths = linkedReels.mapNotNullTo(HashSet()) {
             it.thumbnailUrl?.substringBefore('?')
@@ -102,7 +97,7 @@ object ThreadsEmbedParser {
     }
 
     /**
-     * Narrows [html] to just the shared post's rendered block so we don't pull in
+     * Narrows [embedHtml] to just the shared post's rendered block so we don't pull in
      * parent/context posts' media. Splits the page into per-post blocks (each opens
      * with an `OuterContainer` div) and picks, in order of confidence:
      *  1. the block marked `OuterContainerFull` (the post the embed points at),
@@ -114,7 +109,10 @@ object ThreadsEmbedParser {
      * several blocks and none can be identified, we return "" — refusing to guess —
      * so the caller surfaces a "no media" error instead of the wrong post's media.
      */
-    private fun scopeToSharedPost(html: String, postUrl: String): String {
+    fun sharedPostHtml(embedHtml: String, postUrl: String): String {
+        val html = embedHtml
+            .replace("\\u0026", "&").replace("&amp;", "&").replace("\\/", "/")
+            .replace("&#064;", "@").replace("&#64;", "@")
         val starts = POST_BLOCK.findAll(html).map { it.range.first }.toList()
         if (starts.isEmpty()) return html
         val bounds = starts + html.length

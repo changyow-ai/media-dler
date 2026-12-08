@@ -7,19 +7,27 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.changyow.mediadler.core.extract.UrlExtractor
 import com.changyow.mediadler.core.extract.SeriesCatalogParser
+import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.download.DownloadService
+import com.changyow.mediadler.download.PostBackupWorker
 import com.changyow.mediadler.transcribe.AudioExtractionService
 import com.changyow.mediadler.transcribe.TranscriptJob
 import com.changyow.mediadler.transcribe.TranscriptionService
 import com.changyow.mediadler.ui.picker.LocalMediaSheet
 import com.changyow.mediadler.ui.picker.ShareSheet
+import com.changyow.mediadler.ui.picker.SocialPostShareSheet
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import com.changyow.mediadler.ui.series.SeriesPickerScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -82,19 +90,47 @@ open class ShareReceiverActivity : ComponentActivity() {
             }
             return
         }
+        val forcePicker = intent.getBooleanExtra(EXTRA_MANUAL_PICKER, false)
+        val socialPlatform = SocialPostPlatform.fromUrl(url)
         setContent {
             MediaDlerTheme {
-                ShareSheet(
-                    url = url,
-                    forcePicker = intent.getBooleanExtra(EXTRA_MANUAL_PICKER, false),
-                    onSubmitted = { DownloadService.start(this) },
-                    onTranscribe = {
-                        startTranscribe(TranscriptJob.idFor(url), url, isUrl = true, label = url)
-                        finish()
-                    },
-                    onClose = { finish() },
-                )
+                var download by rememberSaveable { mutableStateOf(forcePicker) }
+                val transcribe = {
+                    startTranscribe(TranscriptJob.idFor(url), url, isUrl = true, label = url)
+                    finish()
+                }
+                if (!download && socialPlatform != null) {
+                    SocialPostShareSheet(
+                        platform = socialPlatform.label,
+                        onBackup = { note -> enqueuePostBackup(url, note) },
+                        onDownload = { download = true },
+                        onTranscribe = transcribe,
+                        onClose = { finish() },
+                    )
+                } else {
+                    ShareSheet(
+                        url = url,
+                        forcePicker = forcePicker,
+                        onSubmitted = { DownloadService.start(this) },
+                        onTranscribe = transcribe,
+                        onClose = { finish() },
+                    )
+                }
             }
+        }
+    }
+
+    private suspend fun enqueuePostBackup(url: String, note: String?): String? {
+        return try {
+            val operation = PostBackupWorker.enqueue(this, url, note)
+            withContext(Dispatchers.IO) { operation.result.get() }
+            Toast.makeText(this, "已加入貼文備份", Toast.LENGTH_SHORT).show()
+            finish()
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            "無法開始貼文備份，請再試一次"
         }
     }
 
@@ -152,7 +188,7 @@ open class ShareReceiverActivity : ComponentActivity() {
     private fun extractUrl(intent: Intent?): String? {
         intent ?: return null
         val candidates = listOfNotNull(
-            intent.getStringExtra(Intent.EXTRA_TEXT),
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
             intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString(),
             intent.dataString,
         )
