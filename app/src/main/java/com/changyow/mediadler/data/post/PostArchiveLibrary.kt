@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import com.changyow.mediadler.data.storage.SafChildDocument
+import com.changyow.mediadler.data.storage.requireSafChildren
 import java.io.InputStream
 import java.util.ArrayDeque
 import kotlinx.coroutines.CancellationException
@@ -22,6 +24,8 @@ internal data class IndexedPostArchive(
     val note: String?,
     val sourceUrl: String?,
     val modifiedAt: Long,
+    val canDelete: Boolean,
+    val managedId: String?,
 )
 
 internal data class PostArchiveLibraryIndex(
@@ -31,7 +35,6 @@ internal data class PostArchiveLibraryIndex(
     val incomplete: Boolean = false,
 )
 
-/** An independently selected, read-only SAF library of portable Markdown archives. */
 internal class PostArchiveLibrary(context: Context) {
     private val resolver = context.applicationContext.contentResolver
     private val preferences = context.applicationContext.getSharedPreferences("post_archive_library", Context.MODE_PRIVATE)
@@ -40,16 +43,23 @@ internal class PostArchiveLibrary(context: Context) {
 
     suspend fun selectFolder(uri: Uri) = withContext(Dispatchers.IO) {
         require(DocumentsContract.isTreeUri(uri))
-        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        try {
+            resolver.takePersistableUriPermission(uri, read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: SecurityException) {
+            resolver.takePersistableUriPermission(uri, read)
+        }
         check(preferences.edit().putString(FOLDER, uri.toString()).commit())
     }
 
     suspend fun scan(treeUri: Uri): PostArchiveLibraryIndex = withContext(Dispatchers.IO) {
-        if (!DocumentsContract.isTreeUri(treeUri) || !hasReadAccess(treeUri)) {
+        val permission = persistedAccess(treeUri)
+        if (!DocumentsContract.isTreeUri(treeUri) || permission?.isReadPermission != true) {
             return@withContext PostArchiveLibraryIndex(treeUri, unavailable = true)
         }
         val root = DocumentsContract.getTreeDocumentId(treeUri)
-        val pending = ArrayDeque<String>().apply { add(root) }
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, root)
+        val pending = ArrayDeque<Pair<String, String?>>().apply { add(root to folderName(rootUri)) }
         val visited = mutableSetOf(root)
         val archives = mutableListOf<IndexedPostArchive>()
         var remainingEntries = MAX_DOCUMENTS
@@ -57,7 +67,7 @@ internal class PostArchiveLibrary(context: Context) {
         var incomplete = false
         while (pending.isNotEmpty() && remainingEntries > 0) {
             ensureActive()
-            val directory = pending.removeFirst()
+            val (directory, directoryName) = pending.removeFirst()
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, directory)
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, directory)
             try {
@@ -66,6 +76,7 @@ internal class PostArchiveLibrary(context: Context) {
                     val nameColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
                     val mimeColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
                     val modifiedColumn = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+                    val flagsColumn = cursor.getColumnIndex(Document.COLUMN_FLAGS)
                     while (remainingEntries > 0 && cursor.moveToNext()) {
                         ensureActive()
                         remainingEntries--
@@ -74,7 +85,7 @@ internal class PostArchiveLibrary(context: Context) {
                         val name = cursor.getString(nameColumn).orEmpty()
                         val mime = cursor.getString(mimeColumn)
                         if (mime == Document.MIME_TYPE_DIR) {
-                            if (!name.equals("media", ignoreCase = true)) pending.add(id)
+                            if (!name.equals("media", ignoreCase = true)) pending.add(id to name)
                         } else if (name.endsWith(".md", ignoreCase = true)) {
                             val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
                             val header = if (remainingCharacters == 0) {
@@ -101,6 +112,9 @@ internal class PostArchiveLibrary(context: Context) {
                                 note = header?.note,
                                 sourceUrl = header?.sourceUrl,
                                 modifiedAt = if (modifiedColumn >= 0) cursor.getLong(modifiedColumn) else 0L,
+                                canDelete = permission.isWritePermission && flagsColumn >= 0 &&
+                                    cursor.getInt(flagsColumn) and Document.FLAG_SUPPORTS_DELETE != 0,
+                                managedId = managedArchiveId(name, directoryName),
                             )
                         }
                     }
@@ -116,9 +130,65 @@ internal class PostArchiveLibrary(context: Context) {
         PostArchiveLibraryIndex(treeUri, archives, incomplete = incomplete || pending.isNotEmpty())
     }
 
-    private fun hasReadAccess(uri: Uri): Boolean = runCatching {
-        resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
-    }.getOrDefault(false)
+    suspend fun delete(treeUri: Uri, archive: IndexedPostArchive): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val permission = persistedAccess(treeUri)
+            if (selectedFolder() != treeUri || !archive.canDelete ||
+                permission?.isReadPermission != true || !permission.isWritePermission
+            ) return@withContext false
+            val treeId = DocumentsContract.getTreeDocumentId(treeUri)
+            if (listOf(archive.parentUri, archive.markdownUri).any {
+                    it.authority != treeUri.authority || DocumentsContract.getTreeDocumentId(it) != treeId
+                }
+            ) return@withContext false
+
+            val siblings = resolver.requireSafChildren(archive.parentUri)
+            val markdown = siblings.firstOrNull { it.uri == archive.markdownUri } ?: return@withContext true
+            if (markdown.isDirectory || !markdown.canDelete || !markdown.name.endsWith(".md", ignoreCase = true)) {
+                return@withContext false
+            }
+            val videos = readOwnedPostVideoNames(checkNotNull(resolver.openInputStream(markdown.uri)))
+            val attachments = deletableVideos(siblings, markdown, videos)
+            attachments.all { DocumentsContract.deleteDocument(resolver, it.uri) } &&
+                DocumentsContract.deleteDocument(resolver, markdown.uri)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun deletableVideos(
+        siblings: List<SafChildDocument>,
+        markdown: SafChildDocument,
+        linkedVideos: Set<String>,
+    ): List<SafChildDocument> {
+        if (linkedVideos.isEmpty()) return emptyList()
+        val folders = siblings.filter { it.name == "media" && it.isDirectory }
+        if (folders.isEmpty()) return emptyList()
+        val media = resolver.requireSafChildren(folders.single().uri)
+        val remaining = linkedVideos.toMutableSet()
+        for (sibling in siblings) {
+            if (remaining.isEmpty()) return emptyList()
+            if (sibling != markdown && !sibling.isDirectory && sibling.name.endsWith(".md", ignoreCase = true)) {
+                remaining -= sharedPostVideoNames(checkNotNull(resolver.openInputStream(sibling.uri)), remaining)
+            }
+        }
+        return remaining.mapNotNull { name ->
+            val matching = media.filter { it.name == name && !it.isDirectory }
+            if (matching.isEmpty()) null else matching.single().also { check(it.canDelete) }
+        }
+    }
+
+    private fun folderName(uri: Uri): String? = runCatching {
+        resolver.query(uri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull()
+
+    private fun persistedAccess(uri: Uri) = runCatching {
+        resolver.persistedUriPermissions.firstOrNull { it.uri == uri }
+    }.getOrNull()
 
     private companion object {
         const val FOLDER = "folder_uri"
@@ -126,8 +196,71 @@ internal class PostArchiveLibrary(context: Context) {
         const val MAX_HEADER_CHARS = 64_000
         const val MAX_INDEX_CHARS = 8_000_000
         val COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED)
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
     }
+}
+
+private val managedArchiveSuffix = Regex(
+    """ \[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})]$""",
+)
+
+internal fun managedArchiveId(name: String, directoryName: String?): String? {
+    val archiveName = if (name == "post.md") directoryName else name.dropLast(3)
+    return archiveName?.let(managedArchiveSuffix::find)?.groupValues?.get(1)
+}
+
+internal suspend fun readOwnedPostVideoNames(input: InputStream): Set<String> {
+    val context = currentCoroutineContext()
+    val names = mutableSetOf<String>()
+    val line = StringBuilder()
+    val buffer = CharArray(4_096)
+    var skipLine = false
+    var isPostArchive = false
+
+    fun finishLine() {
+        if (!skipLine) {
+            val value = line.toString().removeSuffix("\r")
+            if (postMarkdownSourceLink(value)?.let(SocialPostPlatform::fromUrl) != null) isPostArchive = true
+            POST_VIDEO_LINK.matchEntire(value)?.let { names += it.groupValues[2] }
+        }
+        line.clear()
+        skipLine = false
+    }
+
+    input.reader(Charsets.UTF_8).use { reader ->
+        while (true) {
+            context.ensureActive()
+            val count = reader.read(buffer)
+            if (count < 0) break
+            for (index in 0 until count) {
+                val character = buffer[index]
+                if (character == '\n') finishLine()
+                else if (line.length >= 8_192) skipLine = true
+                else if (!skipLine) line.append(character)
+            }
+        }
+    }
+    finishLine()
+    return if (isPostArchive) names else emptySet()
+}
+
+internal suspend fun sharedPostVideoNames(input: InputStream, candidates: Set<String>): Set<String> {
+    val context = currentCoroutineContext()
+    val remaining = candidates.associateWith { "media/$it" }.toMutableMap()
+    val overlap = remaining.values.maxOfOrNull(String::length)?.minus(1) ?: 0
+    val buffer = CharArray(4_096)
+    var tail = ""
+    input.reader(Charsets.UTF_8).use { reader ->
+        while (remaining.isNotEmpty()) {
+            context.ensureActive()
+            val count = reader.read(buffer)
+            if (count < 0) break
+            val window = tail + buffer.concatToString(0, count)
+            remaining.values.removeAll { it in window }
+            tail = window.takeLast(overlap)
+        }
+    }
+    return candidates - remaining.keys
 }
 
 internal data class IndexedArchiveHeader(

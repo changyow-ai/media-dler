@@ -6,7 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -39,11 +43,14 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
@@ -58,11 +65,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,10 +99,13 @@ import com.changyow.mediadler.core.model.ItemInterruption
 import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.isActive
 import com.changyow.mediadler.core.model.isTerminal
+import com.changyow.mediadler.data.history.DownloadHistoryFiles
 import com.changyow.mediadler.download.DownloadService
 import com.changyow.mediadler.download.DownloadNowResult
 import com.changyow.mediadler.ui.common.RequestNotificationPermission
 import com.changyow.mediadler.ui.common.ScreenHeader
+import com.changyow.mediadler.ui.common.MediaPreviewDialog
+import com.changyow.mediadler.ui.post.PostArchiveScreen
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -110,18 +122,27 @@ private enum class DownloadFilter(val label: String) {
 }
 
 @Composable
-fun HomeScreen() {
+internal fun HomeScreen(content: DownloadContent, onContentChange: (DownloadContent) -> Unit) {
     val context = LocalContext.current
     val container = remember { context.appContainer }
     val viewModel: HomeViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { HomeViewModel(container.downloadQueue, container.historyStore, container.previewStore) }
+            initializer {
+                HomeViewModel(container.downloadQueue, container.historyStore, container.previewStore,
+                    DownloadHistoryFiles(context.applicationContext))
+            }
         },
     )
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val retryableFailedCount by viewModel.retryableFailedCount.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(DownloadFilter.ALL) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var previewId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selecting by rememberSaveable(content, filter) { mutableStateOf(false) }
+    var selected by rememberSaveable(content, filter) { mutableStateOf(arrayListOf<String>()) }
+    var pendingDeletion by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    val pageState = rememberSaveableStateHolder()
     val scope = rememberCoroutineScope()
     val pending = scheduledHomeTasks(tasks)
     var pendingCommands by remember { mutableStateOf<Map<String, HomeTaskCommand>>(emptyMap()) }
@@ -168,97 +189,201 @@ fun HomeScreen() {
             }
         }
     }
-    val visibleTasks = tasks.filter(filter::includes)
+    val contentTasks = tasks.filter(content::includes)
+    val visibleTasks = contentTasks.filter(filter::includes)
+    val selectableIds = visibleTasks.filter(DownloadTask::hasDownloadedFile).map(DownloadTask::id)
     val pause = tasks.firstNotNullOfOrNull { it.queuePause }
 
+    fun clearSelection() {
+        selecting = false
+        selected = arrayListOf()
+    }
+
+    fun toggleSelected(id: String) {
+        if (deleting) return
+        selecting = true
+        selected = ArrayList(if (id in selected) selected - id else selected + id)
+    }
+
+    fun openTask(task: DownloadTask) {
+        if (!task.hasDownloadedFile) return
+        if (task.contentType == DownloadContent.IMAGE || task.contentType == DownloadContent.VIDEO) previewId = task.id
+        else openFile(context, task)
+    }
+
+    LaunchedEffect(tasks) {
+        if (tasks.isNotEmpty()) selected = ArrayList(selected.filter { id -> tasks.any { it.id == id && it.hasDownloadedFile } })
+    }
+    BackHandler(enabled = selecting && !deleting, onBack = ::clearSelection)
     RequestNotificationPermission()
 
     Scaffold(
         topBar = {
-            ScreenHeader(title = "下載", subtitle = "media-dler") {
-                TextButton(
-                    onClick = { viewModel.clearFinished() },
-                    enabled = tasks.any { it.status.isTerminal },
-                ) {
-                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("清除已結束", modifier = Modifier.padding(start = 4.dp))
+            Column {
+                ScreenHeader(title = if (content == DownloadContent.POSTS) "貼文備份" else "下載") {
+                    if (content != DownloadContent.POSTS && !selecting) {
+                        TextButton(onClick = viewModel::clearFinished, enabled = tasks.any { it.status.isTerminal }) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("清除已結束", modifier = Modifier.padding(start = 4.dp))
+                        }
+                        IconButton(onClick = { selecting = true }, enabled = selectableIds.isNotEmpty() && !deleting) {
+                            Icon(Icons.Outlined.Checklist, contentDescription = "選取下載檔案")
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (selecting) {
+                        Row(
+                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = ::clearSelection, enabled = !deleting) {
+                                Icon(Icons.Filled.Close, contentDescription = "結束選取下載")
+                            }
+                            Text("已選取 ${selected.size} 項", modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium)
+                            val allSelected = selectableIds.isNotEmpty() && selected.containsAll(selectableIds)
+                            TextButton(onClick = { selected = if (allSelected) arrayListOf() else ArrayList(selectableIds) },
+                                enabled = !deleting && selectableIds.isNotEmpty()) { Text(if (allSelected) "取消全選" else "全選") }
+                            IconButton(onClick = { pendingDeletion = ArrayList(selected) }, enabled = !deleting && selected.isNotEmpty()) {
+                                Icon(Icons.Filled.DeleteOutline, contentDescription = "刪除所選下載與檔案",
+                                    tint = if (selected.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    } else LazyRow(
+                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(DownloadContent.entries, key = { it.name }) { option ->
+                            FilterChip(selected = content == option, onClick = { onContentChange(option) },
+                                label = { Text(option.label) })
+                        }
+                    }
                 }
             }
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item(key = "paste") { PastePanel { pasteUrlAndDownload(context) } }
-                if (pause != null) {
-                    item(key = "paused") {
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(if (pause.kind == com.changyow.mediadler.core.model.QueuePauseKind.NETWORK)
-                                    "等待網路恢復" else "排程已暫停", style = MaterialTheme.typography.titleSmall)
-                                Text(pause.message, style = MaterialTheme.typography.bodyMedium)
-                                TextButton(onClick = { DownloadService.start(context, resumeAll = true) }) { Text("繼續排程") }
+            pageState.SaveableStateProvider(content.name) {
+                if (content == DownloadContent.POSTS) {
+                    PostArchiveScreen()
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (!selecting && content == DownloadContent.ALL) item(key = "paste") {
+                            PastePanel { pasteUrlAndDownload(context) }
+                        }
+                        if (!selecting && pause != null) {
+                            item(key = "paused") {
+                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(if (pause.kind == com.changyow.mediadler.core.model.QueuePauseKind.NETWORK)
+                                            "等待網路恢復" else "排程已暫停", style = MaterialTheme.typography.titleSmall)
+                                        Text(pause.message, style = MaterialTheme.typography.bodyMedium)
+                                        TextButton(onClick = { DownloadService.start(context, resumeAll = true) }) { Text("繼續排程") }
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                if (retryableFailedCount > 0) {
-                    item(key = "retry_all_failed") {
-                        OutlinedButton(
-                            onClick = { if (viewModel.retryAllFailed() > 0) DownloadService.start(context) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("重試全部失敗（$retryableFailedCount）", modifier = Modifier.padding(start = 8.dp))
+                        if (!selecting && retryableFailedCount > 0) {
+                            item(key = "retry_all_failed") {
+                                OutlinedButton(
+                                    onClick = { if (viewModel.retryAllFailed() > 0) DownloadService.start(context) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text("重試全部失敗（$retryableFailedCount）", modifier = Modifier.padding(start = 8.dp))
+                                }
+                            }
                         }
-                    }
-                }
-                item(key = "filters") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(DownloadFilter.entries, key = { it.name }) { option ->
-                            FilterChip(
-                                selected = filter == option,
-                                onClick = { filter = option },
-                                label = { Text("${option.label} ${tasks.count(option::includes)}") },
+                        if (!selecting) item(key = "filters") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(DownloadFilter.entries, key = { it.name }) { option ->
+                                    FilterChip(
+                                        selected = filter == option,
+                                        onClick = { filter = option },
+                                        label = { Text("${option.label} ${contentTasks.count(option::includes)}") },
+                                    )
+                                }
+                            }
+                        }
+                        if (!selecting) item(key = "heading") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("下載記錄", style = MaterialTheme.typography.titleMedium)
+                                Text("${visibleTasks.size} 項", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (visibleTasks.isEmpty()) {
+                            item(key = "empty") { EmptyState(isFirstDownload = tasks.isEmpty()) }
+                        }
+                        items(visibleTasks, key = { it.id }) { task ->
+                            TaskRow(
+                                task = task,
+                                onOpen = { openTask(task) },
+                                onOpenExternally = { openFile(context, task) },
+                                onRetry = { if (viewModel.retry(task.id)) DownloadService.start(context) },
+                                onCancel = { viewModel.cancel(task.id) },
+                                onPause = { submitTaskCommand(task, HomeTaskCommand.PAUSE) },
+                                onResume = { submitTaskCommand(task, HomeTaskCommand.RESUME) },
+                                onDownloadNow = { submitTaskCommand(task, HomeTaskCommand.DOWNLOAD_NOW) },
+                                onSkipAdAnalysis = { submitTaskCommand(task, HomeTaskCommand.SKIP_AD_ANALYSIS) },
+                                pendingCommand = pendingCommands[task.id],
+                                onRemove = { viewModel.remove(task.id) },
+                                onDeleteFile = { pendingDeletion = arrayListOf(task.id) },
+                                selecting = selecting,
+                                selected = task.id in selected,
+                                onToggleSelection = { toggleSelected(task.id) },
+                                onEdit = { editingId = task.id },
+                                queueNumber = pending.indexOfFirst { it.id == task.id }.takeIf { it >= 0 }?.plus(1),
                             )
                         }
                     }
                 }
-                item(key = "heading") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("下載記錄", style = MaterialTheme.typography.titleMedium)
-                        Text("${visibleTasks.size} 項", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (visibleTasks.isEmpty()) {
-                    item(key = "empty") { EmptyState(isFirstDownload = tasks.isEmpty()) }
-                }
-                items(visibleTasks, key = { it.id }) { task ->
-                    TaskRow(
-                        task = task,
-                        onOpen = { openFile(context, task) },
-                        onRetry = { if (viewModel.retry(task.id)) DownloadService.start(context) },
-                        onCancel = { viewModel.cancel(task.id) },
-                        onPause = { submitTaskCommand(task, HomeTaskCommand.PAUSE) },
-                        onResume = { submitTaskCommand(task, HomeTaskCommand.RESUME) },
-                        onDownloadNow = { submitTaskCommand(task, HomeTaskCommand.DOWNLOAD_NOW) },
-                        onSkipAdAnalysis = { submitTaskCommand(task, HomeTaskCommand.SKIP_AD_ANALYSIS) },
-                        pendingCommand = pendingCommands[task.id],
-                        onRemove = { viewModel.remove(task.id) },
-                        onEdit = { editingId = task.id },
-                        queueNumber = pending.indexOfFirst { it.id == task.id }.takeIf { it >= 0 }?.plus(1),
-                    )
-                }
             }
         }
+    }
+    pendingDeletion?.let { ids ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletion = null },
+            title = { Text("刪除 ${ids.size} 個下載檔案？") },
+            text = { Text("會一併刪除裝置上的檔案和下載記錄。") },
+            dismissButton = { TextButton(onClick = { pendingDeletion = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeletion = null
+                    deleting = true
+                    scope.launch {
+                        try {
+                            val removed = viewModel.deleteDownloadsWithFiles(ids.toSet()).await()
+                            selected = ArrayList(selected.filterNot(removed::contains))
+                            if (selected.isEmpty()) clearSelection()
+                            if (removed.size != ids.size) {
+                                Toast.makeText(context, "有 ${ids.size - removed.size} 個檔案無法刪除", Toast.LENGTH_LONG).show()
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "無法完成刪除，請重試", Toast.LENGTH_LONG).show()
+                        } finally {
+                            deleting = false
+                        }
+                    }
+                }) { Text("刪除檔案", color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
+    tasks.firstOrNull { it.id == previewId && it.hasDownloadedFile }?.let { task ->
+        MediaPreviewDialog(Uri.parse(task.outputUri), task.title, isVideo = task.contentType == DownloadContent.VIDEO,
+            onDismiss = { previewId = null })
     }
     tasks.firstOrNull { it.id == editingId }?.let { task ->
         MetadataDialog(task, onDismiss = { editingId = null }, onSave = { metadata, done ->
@@ -322,10 +447,13 @@ private fun EmptyState(isFirstDownload: Boolean) {
 }
 
 @Composable
-private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onRetry: () -> Unit, onCancel: () -> Unit,
+@OptIn(ExperimentalFoundationApi::class)
+private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: () -> Unit,
+    onRetry: () -> Unit, onCancel: () -> Unit,
     onPause: () -> Unit, onResume: () -> Unit, onDownloadNow: () -> Unit, onSkipAdAnalysis: () -> Unit,
     pendingCommand: HomeTaskCommand?,
-    onRemove: () -> Unit, onEdit: () -> Unit, queueNumber: Int?) {
+    onRemove: () -> Unit, onDeleteFile: () -> Unit, onEdit: () -> Unit, queueNumber: Int?,
+    selecting: Boolean, selected: Boolean, onToggleSelection: () -> Unit) {
     val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
     var menuTask by remember(task.id) { mutableStateOf(task) }
@@ -338,13 +466,20 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onRetry: () -> Unit,
         task.status == DownloadStatus.COMPLETED || active -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val mediaIcon = when {
-        task.mimeType?.startsWith("image/") == true || task.formatLabel == "Image" -> Icons.Filled.Image
-        task.mimeType?.startsWith("audio/") == true || task.formatLabel in listOf("MP3", "M4A") -> Icons.Filled.AudioFile
+    val previewable = task.contentType == DownloadContent.IMAGE || task.contentType == DownloadContent.VIDEO
+    val mediaIcon = when (task.contentType) {
+        DownloadContent.IMAGE -> Icons.Filled.Image
+        DownloadContent.AUDIO -> Icons.Filled.AudioFile
         else -> Icons.Filled.VideoFile
     }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val rowInteraction = if (task.hasDownloadedFile) Modifier.combinedClickable(
+        onClick = if (selecting) onToggleSelection else onOpen,
+        onLongClickLabel = "選取下載",
+        onLongClick = onToggleSelection,
+    ) else Modifier
+    val rowColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+    Card(colors = CardDefaults.cardColors(containerColor = rowColor)) {
+        Column(rowInteraction.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(
                     modifier = Modifier.size(64.dp).clip(MaterialTheme.shapes.small)
@@ -353,7 +488,9 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onRetry: () -> Unit,
                 ) {
                     Icon(mediaIcon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     AsyncImage(
-                        model = task.previewPath?.let(::File) ?: task.thumbnailUrl,
+                        model = task.previewPath?.let(::File)
+                            ?: task.outputUri?.takeIf { task.contentType == DownloadContent.IMAGE }
+                            ?: task.thumbnailUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -377,7 +514,9 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onRetry: () -> Unit,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Box {
+                if (selecting) {
+                    if (task.hasDownloadedFile) Checkbox(checked = selected, onCheckedChange = { onToggleSelection() })
+                } else Box {
                     IconButton(onClick = { menuTask = task; showMenu = true }) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "下載項目選單")
                     }
@@ -432,6 +571,22 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onRetry: () -> Unit,
                             DropdownMenuItem(text = { Text("取消下載") }, enabled = active && !task.cancelRequested,
                                 onClick = { showMenu = false; onCancel() })
                         }
+                        if (menuTask.hasDownloadedFile) {
+                            if (previewable) {
+                                DropdownMenuItem(text = { Text("用其他 App 開啟") }, onClick = {
+                                    showMenu = false
+                                    onOpenExternally()
+                                })
+                            }
+                            DropdownMenuItem(text = { Text("選取") }, onClick = {
+                                showMenu = false
+                                onToggleSelection()
+                            })
+                            DropdownMenuItem(text = { Text("刪除檔案與紀錄") }, onClick = {
+                                showMenu = false
+                                onDeleteFile()
+                            })
+                        }
                         DropdownMenuItem(
                             text = { Text("移除紀錄") },
                             leadingIcon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null) },
@@ -458,34 +613,37 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onRetry: () -> Unit,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (task.adPolicyMigrationRequired) {
-                    TextButton(onClick = {
-                        context.startActivity(Intent(context, ShareReceiverActivity::class.java)
-                            .putExtra(Intent.EXTRA_TEXT, task.pageUrl)
-                            .putExtra(ShareReceiverActivity.EXTRA_MANUAL_PICKER, true))
-                    }, enabled = !busy) { Text("重新建立下載") }
-                } else if (task.status == DownloadStatus.PAUSED) {
-                    TextButton(onClick = onResume, enabled = !busy && canResumeTask(task)) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text("繼續下載", modifier = Modifier.padding(start = 4.dp))
-                    }
-                } else if (isAdAnalysisTask(task) || pendingCommand == HomeTaskCommand.SKIP_AD_ANALYSIS ||
-                    task.interruption == ItemInterruption.SKIP_AD_ANALYSIS) {
-                    TextButton(onClick = onSkipAdAnalysis, enabled = !busy && canSkipAdAnalysis(task)) {
-                        Text("略過分析")
-                    }
-                } else if (task.status in setOf(DownloadStatus.QUEUED, DownloadStatus.EXTRACTING, DownloadStatus.DOWNLOADING)) {
-                    IconButton(onClick = onPause, enabled = !busy && canPauseTask(task)) {
-                        Icon(Icons.Filled.Pause, contentDescription = "暫停下載", modifier = Modifier.size(22.dp))
-                    }
-                } else if (task.status == DownloadStatus.COMPLETED) {
-                    FilledTonalIconButton(onClick = onOpen) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "開啟檔案", modifier = Modifier.size(20.dp))
-                    }
-                } else if (failed || task.status == DownloadStatus.CANCELED) {
-                    TextButton(onClick = onRetry) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text("重試", modifier = Modifier.padding(start = 4.dp))
+                if (!selecting) {
+                    if (task.adPolicyMigrationRequired) {
+                        TextButton(onClick = {
+                            context.startActivity(Intent(context, ShareReceiverActivity::class.java)
+                                .putExtra(Intent.EXTRA_TEXT, task.pageUrl)
+                                .putExtra(ShareReceiverActivity.EXTRA_MANUAL_PICKER, true))
+                        }, enabled = !busy) { Text("重新建立下載") }
+                    } else if (task.status == DownloadStatus.PAUSED) {
+                        TextButton(onClick = onResume, enabled = !busy && canResumeTask(task)) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("繼續下載", modifier = Modifier.padding(start = 4.dp))
+                        }
+                    } else if (isAdAnalysisTask(task) || pendingCommand == HomeTaskCommand.SKIP_AD_ANALYSIS ||
+                        task.interruption == ItemInterruption.SKIP_AD_ANALYSIS) {
+                        TextButton(onClick = onSkipAdAnalysis, enabled = !busy && canSkipAdAnalysis(task)) {
+                            Text("略過分析")
+                        }
+                    } else if (task.status in setOf(DownloadStatus.QUEUED, DownloadStatus.EXTRACTING, DownloadStatus.DOWNLOADING)) {
+                        IconButton(onClick = onPause, enabled = !busy && canPauseTask(task)) {
+                            Icon(Icons.Filled.Pause, contentDescription = "暫停下載", modifier = Modifier.size(22.dp))
+                        }
+                    } else if (task.hasDownloadedFile) {
+                        FilledTonalIconButton(onClick = onOpen) {
+                            Icon(if (previewable) Icons.Filled.Visibility else Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = if (previewable) "預覽檔案" else "開啟檔案", modifier = Modifier.size(20.dp))
+                        }
+                    } else if (failed || task.status == DownloadStatus.CANCELED) {
+                        TextButton(onClick = onRetry) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("重試", modifier = Modifier.padding(start = 4.dp))
+                        }
                     }
                 }
             }

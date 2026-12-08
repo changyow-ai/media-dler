@@ -26,8 +26,12 @@ class DownloadObserver(
         if (output.mimeType.startsWith("video/")) {
             previews.generate(Uri.parse(output.uri), output.displayName)?.let { queue.setPreview(task.id, it) }
         }
-        queue.get(task.id)?.let { history.add(it) }
-        Notifications.completed(context, notificationId(task.id), task.title, output.uri, output.mimeType)
+        queue.get(task.id)?.let { completed ->
+            history.add(completed) { queue.get(task.id)?.outputUri == output.uri }
+        }
+        if (queue.get(task.id)?.outputUri == output.uri) {
+            Notifications.completed(context, notificationId(task.id), task.title, output.uri, output.mimeType)
+        }
     }
 
     override suspend fun onFailed(task: DownloadTask, error: Throwable) {

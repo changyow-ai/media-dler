@@ -10,6 +10,7 @@ import com.changyow.mediadler.core.model.ItemInterruption
 import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.isActive
 import com.changyow.mediadler.core.model.isTerminal
+import com.changyow.mediadler.data.history.DownloadHistoryFiles
 import com.changyow.mediadler.data.history.HistoryStore
 import com.changyow.mediadler.download.DownloadQueue
 import com.changyow.mediadler.download.PreviewStore
@@ -20,14 +21,20 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.URI
 
-class HomeViewModel(
+class HomeViewModel internal constructor(
     private val queue: DownloadQueue,
     private val history: HistoryStore,
     private val previewStore: PreviewStore,
+    private val files: DownloadHistoryFiles,
 ) : ViewModel() {
+    private val deletion = Mutex()
 
     /** Live in-memory tasks merged with persisted history (live wins on id collision). */
     val tasks: StateFlow<List<DownloadTask>> =
@@ -65,6 +72,28 @@ class HomeViewModel(
         tasks.value.filter { it.status.isTerminal }.forEach { previewStore.delete(it.previewPath) }
         queue.clearFinished()
         viewModelScope.launch { history.clear() }
+    }
+
+    fun deleteDownloadsWithFiles(ids: Set<String>) = viewModelScope.async(Dispatchers.IO) {
+        deletion.withLock {
+            val removed = mutableSetOf<String>()
+            for (task in tasks.value.filter { it.id in ids && it.hasDownloadedFile }) {
+                val success = try {
+                    files.delete(requireNotNull(task.outputUri))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (success) {
+                    queue.remove(task.id)
+                    previewStore.delete(task.previewPath)
+                    removed += task.id
+                }
+            }
+            history.remove(removed)
+            removed.toSet()
+        }
     }
 }
 

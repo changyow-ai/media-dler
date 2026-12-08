@@ -11,6 +11,7 @@ import com.changyow.mediadler.data.storage.PublicationTarget
 import com.changyow.mediadler.data.storage.SafStorage
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -72,6 +73,37 @@ internal class PostArchivePublisher(
         }
     }
 
+    suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!ARCHIVE_ID.matches(id)) return@withLock false
+            val directory = File(archiveRoot, id).canonicalFile
+            if (directory.parentFile != archiveRoot.canonicalFile) return@withLock false
+            val archive = archives.load(id) ?: return@withLock !directory.exists()
+
+            try {
+                val fileCount = archive.media.count(PostArchiveMedia::isVideo) + 1
+                for (index in 0 until fileCount) {
+                    val artifact = journal(index).read(id) ?: continue
+                    val removed = when (artifact.mode) {
+                        StorageMode.DOWNLOADS -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                            mediaStore.removeArchiveArtifact(artifact)
+                        StorageMode.SAF -> {
+                            val source = File(artifact.sourcePath).canonicalFile
+                            check(source.toPath().startsWith(directory.toPath()))
+                            saf.removeArchiveArtifact(artifact, source)
+                        }
+                    }
+                    if (!removed) return@withLock false
+                }
+                archives.delete(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     private fun journal(index: Int) = CompletedArtifactPublication(archiveRoot, "public-${index + 1}.json")
 
     private fun target(mode: StorageMode): PublicationTarget = when (mode) {
@@ -86,6 +118,7 @@ internal class PostArchivePublisher(
     private companion object {
         const val SOCIAL_POSTS = "Social Posts"
         const val MARKDOWN_MIME = "text/markdown"
+        val ARCHIVE_ID = Regex("[A-Za-z0-9_-]{1,128}")
         val unsafeNameCharacters = Regex("""[\p{Cc}\p{Cf}\\/:*?"<>|]""")
         val nameWhitespace = Regex("""\s+""")
 

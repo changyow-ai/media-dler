@@ -20,11 +20,40 @@ import java.io.FileOutputStream
 class MediaStoreStorage(private val context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.Q)
+    internal fun removeArchiveArtifact(artifact: CompletedArtifact): Boolean {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val recorded = artifact.uri?.let(Uri::parse)
+        val staging = stagingName(artifact)
+        if (recorded == null) {
+            val matching = resolver.query(
+                includePending(collection), arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.RELATIVE_PATH}=? AND ${MediaStore.Downloads.DISPLAY_NAME}=?",
+                arrayOf(relativePath(artifact), staging), null,
+            )?.use { rows ->
+                buildList<Uri> {
+                    while (rows.moveToNext()) add(ContentUris.withAppendedId(collection, rows.getLong(0)))
+                }
+            } ?: return false
+            return matching.all { resolver.delete(it, null, null) == 1 }
+        }
+
+        val columns = arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.RELATIVE_PATH)
+        val owned = resolver.query(includePending(recorded), columns, null, null, null)?.use { row ->
+            if (!row.moveToFirst()) return true
+            val name = row.getString(0)
+            (name == staging || name == artifact.displayName) &&
+                row.getString(1)?.trimEnd('/') == relativePath(artifact).trimEnd('/')
+        } ?: return false
+        return owned && resolver.delete(recorded, null, null) == 1
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
     internal fun publicationTarget(exactDisplayName: Boolean = false): PublicationTarget = object : PublicationTarget {
         override fun discard(artifact: CompletedArtifact): Boolean {
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            val staging = "media-dler-${artifact.token}.partial.${artifact.displayName.substringAfterLast('.', "bin")}"
+            val staging = stagingName(artifact)
             val owned = mutableListOf<Uri>()
             resolver.query(collection, arrayOf(MediaStore.Downloads._ID),
                 "${MediaStore.Downloads.RELATIVE_PATH}=? AND ${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.IS_PENDING}=1",
@@ -36,7 +65,7 @@ class MediaStoreStorage(private val context: Context) {
 
         override suspend fun findOrCreate(artifact: CompletedArtifact): String {
             val relative = relativePath(artifact)
-            val staging = "media-dler-${artifact.token}.partial.${artifact.displayName.substringAfterLast('.', "bin")}"
+            val staging = stagingName(artifact)
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
             val search = if (exactDisplayName) includePending(collection) else collection
@@ -158,6 +187,9 @@ class MediaStoreStorage(private val context: Context) {
 
     private fun relativePath(artifact: CompletedArtifact): String =
         (listOf(Environment.DIRECTORY_DOWNLOADS, "media-dler") + artifact.folders).joinToString("/", postfix = "/")
+
+    private fun stagingName(artifact: CompletedArtifact): String =
+        "media-dler-${artifact.token}.partial.${artifact.displayName.substringAfterLast('.', "bin")}"
 
     private fun availableName(name: String, used: Set<String>): String {
         if (name !in used) return name

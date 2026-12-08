@@ -35,7 +35,8 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         val archivesIntent = Intent(applicationContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_OPEN_POST_ARCHIVES, true)
-        val archiveId = inputData.getString(ARCHIVE_ID) ?: id.toString()
+        val retryArchiveId = inputData.getString(ARCHIVE_ID)
+        val archiveId = retryArchiveId ?: id.toString()
         var saved = false
 
         try {
@@ -52,6 +53,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             }
 
             val archive = container.postArchives.load(archiveId) ?: run {
+                if (retryArchiveId != null) return Result.success()
                 setProgress(workDataOf(PLATFORM to platform.label))
                 val post = container.postExtractors.getValue(platform).extract(url).withMediaSelection(selection)
                 container.postArchives.save(post, note, archiveId)
@@ -65,6 +67,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            if (saved && container.postArchives.load(archiveId) == null) return Result.success()
             val message = error.localizedMessage?.take(400) ?: "無法讀取或儲存貼文"
             val title = if (saved) "貼文已存於 App，無法寫入備份資料夾" else "${platform.label} 貼文備份失敗"
             report(notificationId, title, archivesIntent, message)

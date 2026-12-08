@@ -102,4 +102,38 @@ class PostArchiveFormatTest {
         assertEquals("測試", header.note)
         assertEquals(source, header.sourceUrl)
     }
+
+    @Test
+    fun `legacy deletion recognizes only generated relative video links after inline images`() = runBlocking {
+        val image = "![圖片 1](data:image/png;base64," + "A".repeat(160_000) + ")"
+        val markdown = listOf(
+            "來源：<https://www.instagram.com/p/example/>",
+            image,
+            "[影片 1](media/video-01.mp4)",
+            "[影片 2](../media/video-02.mp4)",
+            "[影片 3](media/other.mp4)",
+            "[影片 4](media/video-04.mp4)",
+        ).joinToString("\r\n")
+
+        assertEquals(setOf("video-01.mp4", "video-04.mp4"), readOwnedPostVideoNames(markdown.byteInputStream()))
+        assertEquals(emptySet(), readOwnedPostVideoNames(markdown.substringAfter("\r\n").byteInputStream()))
+    }
+
+    @Test
+    fun `legacy deletion keeps videos linked by sibling archives across reader chunk boundaries`() = runBlocking {
+        val sibling = "A".repeat(4_083) + """<video src="./media/video-01.mp4"></video>"""
+        val candidates = setOf("video-01.mp4", "video-02.mp4")
+
+        assertEquals(setOf("video-01.mp4"), sharedPostVideoNames(sibling.byteInputStream(), candidates))
+    }
+
+    @Test
+    fun `finds the managed post ID in either generated archive layout`() {
+        val id = "56f8f86d-0a9d-4879-8de8-25cfd7d02b32"
+        val title = "貼文作者 貼文摘要 [$id]"
+
+        assertEquals(id, managedArchiveId("$title.md", "Social Posts"))
+        assertEquals(id, managedArchiveId("post.md", title))
+        assertEquals(null, managedArchiveId("貼文作者 貼文摘要.md", title))
+    }
 }

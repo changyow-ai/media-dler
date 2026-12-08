@@ -11,6 +11,26 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HomeTaskActionsTest {
+    @Test fun downloadCategoriesUseSavedMediaAndFallbackForLegacyAndQueuedRecords() {
+        val video = task().copy(mimeType = "video/mp4", formatLabel = "Image")
+        val image = task().copy(mimeType = "application/octet-stream", outputUri = "content://provider/document/photo.jpg?key=1")
+        val audio = task().copy(formatLabel = "M4A")
+        assertEquals(DownloadContent.VIDEO, video.contentType)
+        assertEquals(DownloadContent.IMAGE, image.contentType)
+        assertEquals(DownloadContent.IMAGE, task().copy(formatLabel = "Image").contentType)
+        assertEquals(DownloadContent.AUDIO, audio.contentType)
+        assertTrue(DownloadContent.ALL.includes(video))
+        assertFalse(DownloadContent.POSTS.includes(video))
+        assertFalse(DownloadContent.VIDEO.includes(image))
+    }
+
+    @Test fun onlyCompletedTasksWithAnOutputCanSelectAndDeleteTheirFile() {
+        val downloaded = task().copy(outputUri = "content://media/external/downloads/42", status = DownloadStatus.COMPLETED)
+        assertTrue(downloaded.hasDownloadedFile)
+        assertFalse(downloaded.copy(outputUri = null).hasDownloadedFile)
+        assertFalse(downloaded.copy(status = DownloadStatus.FAILED).hasDownloadedFile)
+    }
+
     @Test fun unfinishedTasksAppearInFifoOrderBeforeNewestFirstHistoryAndLiveRecordsWin() {
         val first = task("first").copy(queuePosition = 1, createdAt = 10)
         val second = task("second").copy(queuePosition = 2, createdAt = 20)

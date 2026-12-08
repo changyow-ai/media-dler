@@ -3,6 +3,7 @@ package com.changyow.mediadler.data.storage
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,9 +11,46 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.changyow.mediadler.core.repo.DownloadOutput
 import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
 
 /** Saves files into a user-picked directory via the Storage Access Framework. */
 class SafStorage(private val context: Context) {
+
+    internal suspend fun removeArchiveArtifact(artifact: CompletedArtifact, source: File): Boolean {
+        val resolver = context.contentResolver
+        var parent = requireWritableTree(artifact.treeUri).uri
+        for (folder in artifact.folders) {
+            val matching = resolver.requireSafChildren(parent).filter { it.name == folder }
+            if (matching.isEmpty()) return true
+            val directory = matching.singleOrNull()?.takeIf(SafChildDocument::isDirectory) ?: return false
+            parent = directory.uri
+        }
+
+        val entries = resolver.requireSafChildren(parent)
+        val recorded = artifact.uri?.let(Uri::parse)
+        val stagingName = stagingName(artifact)
+        val owned = entries.firstOrNull { it.uri == recorded }
+        val document = when {
+            owned != null -> owned.takeIf { it.name == stagingName || it.name == artifact.displayName }
+                ?: return false
+            artifact.published -> return true
+            else -> {
+                val staging = entries.filter { it.name == stagingName }
+                if (staging.size > 1) return false
+                staging.singleOrNull() ?: run {
+                    if (!artifact.copied) return true
+                    val final = entries.filter { it.name == artifact.displayName }
+                    if (final.isEmpty()) return true
+                    val candidate = final.singleOrNull()?.takeUnless(SafChildDocument::isDirectory) ?: return false
+                    val bytes = checkNotNull(resolver.openInputStream(candidate.uri)).use { it.sha256() }
+                    if (!bytes.contentEquals(source.inputStream().use { it.sha256() })) return false
+                    candidate
+                }
+            }
+        }
+        return !document.isDirectory && document.canDelete && DocumentsContract.deleteDocument(resolver, document.uri)
+    }
 
     internal val publicationTarget = object : PublicationTarget {
         override fun discard(artifact: CompletedArtifact): Boolean {
@@ -96,6 +134,17 @@ class SafStorage(private val context: Context) {
 
     private fun stagingName(artifact: CompletedArtifact): String =
         "media-dler-${artifact.token}.partial.${artifact.displayName.substringAfterLast('.', "bin")}"
+
+    private suspend fun InputStream.sha256(): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val count = read(buffer)
+            if (count < 0) return digest.digest()
+            digest.update(buffer, 0, count)
+        }
+    }
 
     internal fun requireWritableTree(treeUri: String?): DocumentFile {
         val tree = treeUri?.let(Uri::parse) ?: error("請先到設定選擇儲存資料夾後重試")

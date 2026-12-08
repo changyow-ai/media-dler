@@ -28,8 +28,9 @@ class HistoryStore(private val context: Context) {
             .map { it.toTask() }
     }
 
-    suspend fun add(task: DownloadTask) {
+    suspend fun add(task: DownloadTask, isCurrent: () -> Boolean = { true }) {
         context.historyDataStore.edit { p ->
+            if (!isCurrent()) return@edit
             val existing = p[key]?.let {
                 runCatching { json.decodeFromString<List<Record>>(it) }.getOrDefault(emptyList())
             } ?: emptyList()
@@ -42,12 +43,15 @@ class HistoryStore(private val context: Context) {
         context.historyDataStore.edit { it.remove(key) }
     }
 
-    suspend fun remove(id: String) {
+    suspend fun remove(id: String) = remove(setOf(id))
+
+    suspend fun remove(ids: Set<String>) {
+        if (ids.isEmpty()) return
         context.historyDataStore.edit { p ->
             val existing = p[key]?.let {
                 runCatching { json.decodeFromString<List<Record>>(it) }.getOrDefault(emptyList())
             } ?: emptyList()
-            p[key] = json.encodeToString(existing.filter { it.id != id })
+            p[key] = json.encodeToString(existing.filterNot { it.id in ids })
         }
     }
 
