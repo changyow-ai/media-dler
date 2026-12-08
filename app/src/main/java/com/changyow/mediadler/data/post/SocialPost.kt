@@ -1,6 +1,8 @@
 package com.changyow.mediadler.data.post
 
 import com.changyow.mediadler.core.extract.ThreadsUrl
+import java.security.MessageDigest
+import java.util.Base64
 
 data class SocialPost(
     val sourceUrl: String,
@@ -15,9 +17,36 @@ data class PostMedia(
     val headers: Map<String, String> = emptyMap(),
     val mimeType: String? = null,
     val downloadWithYtDlp: Boolean = false,
+    val thumbnailUrl: String? = null,
 )
 
 enum class PostMediaKind { IMAGE, VIDEO }
+
+internal fun SocialPost.mediaSelection(excluded: IntArray): String? =
+    if (excluded.isEmpty()) null else media.mapIndexed { index, item ->
+        val kind = if (item.kind == PostMediaKind.IMAGE) 'I' else 'V'
+        if (index in excluded) kind.lowercaseChar() else kind
+    }.joinToString("") + ":" + mediaSelectionFingerprint()
+
+internal fun SocialPost.withMediaSelection(selection: String?): SocialPost {
+    if (selection == null) return this
+    val choices = selection.substringBefore(':')
+    check(selection.substringAfter(':', "") == mediaSelectionFingerprint() && choices.length == media.size && media.indices.all { index ->
+        when (choices[index].uppercaseChar()) {
+            'I' -> media[index].kind == PostMediaKind.IMAGE
+            'V' -> media[index].kind == PostMediaKind.VIDEO
+            else -> false
+        }
+    }) { "貼文的媒體已變更，請再次分享貼文以確認備份項目" }
+    return copy(media = media.filterIndexed { index, _ -> choices[index].isUpperCase() })
+}
+
+private fun SocialPost.mediaSelectionFingerprint(): String {
+    // Ignore signed query strings. A changed asset path or order needs a fresh preview.
+    val assets = media.joinToString("\n") { it.url.substringBefore('?').substringBefore('#') }
+    val digest = MessageDigest.getInstance("SHA-256").digest(assets.toByteArray(Charsets.UTF_8))
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+}
 
 fun interface PostExtractor {
     suspend fun extract(url: String): SocialPost

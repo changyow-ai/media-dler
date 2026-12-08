@@ -148,6 +148,7 @@ private fun parseThreadsEmbed(embed: String, permalink: String): ParsedThreadsPo
                 kind = if (item.isImage) PostMediaKind.IMAGE else PostMediaKind.VIDEO,
                 headers = if (item.downloadTarget == DownloadTarget.DIRECT) headers else emptyMap(),
                 downloadWithYtDlp = item.downloadTarget == DownloadTarget.PAGE,
+                thumbnailUrl = item.thumbnailUrl,
             )
         }
     if (text.isBlank() && media.isEmpty()) return null
@@ -171,10 +172,10 @@ private fun threadsObjects(root: JsonObject): Sequence<JsonObject> = sequence {
 
 private fun JsonObject.media(headers: Map<String, String>): PostMedia? {
     val video = array("video_versions")?.bestVariant(setOf("mp4"))
-    if (video != null) return PostMedia(video, PostMediaKind.VIDEO, headers, "video/mp4")
+    val image = obj("image_versions2")?.array("candidates")?.bestVariant(threadsImageExtensions)
+    if (video != null) return PostMedia(video, PostMediaKind.VIDEO, headers, "video/mp4", thumbnailUrl = image)
     if (number("media_type") == 2) return null
-    val image = obj("image_versions2")?.array("candidates")?.bestVariant(threadsImageExtensions) ?: return null
-    return PostMedia(image, PostMediaKind.IMAGE, headers)
+    return image?.let { PostMedia(it, PostMediaKind.IMAGE, headers) }
 }
 
 private fun JsonArray.bestVariant(extensions: Set<String>): String? = mapNotNull { it as? JsonObject }

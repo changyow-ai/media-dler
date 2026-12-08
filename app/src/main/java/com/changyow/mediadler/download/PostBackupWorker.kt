@@ -21,18 +21,22 @@ import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.R
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.data.post.SocialPostPlatform
+import com.changyow.mediadler.data.post.withMediaSelection
 import kotlinx.coroutines.CancellationException
 
 class PostBackupWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val url = inputData.getString(URL) ?: return Result.failure()
         val note = inputData.getString(NOTE)
+        val selection = inputData.getString(SELECTION)
         val platform = SocialPostPlatform.fromUrl(url) ?: return Result.failure()
         val container = applicationContext.appContainer
         val notificationId = id.hashCode()
         val archivesIntent = Intent(applicationContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_OPEN_POST_ARCHIVES, true)
+        val archiveId = inputData.getString(ARCHIVE_ID) ?: id.toString()
+        var saved = false
 
         try {
             try {
@@ -47,20 +51,25 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 // An ordinary worker can still complete inside its system-assigned window.
             }
 
-            val archiveId = id.toString()
-            if (container.postArchives.load(archiveId) == null) {
+            val archive = container.postArchives.load(archiveId) ?: run {
                 setProgress(workDataOf(PLATFORM to platform.label))
-                val post = container.postExtractors.getValue(platform).extract(url)
+                val post = container.postExtractors.getValue(platform).extract(url).withMediaSelection(selection)
                 container.postArchives.save(post, note, archiveId)
             }
-            report(notificationId, "${platform.label} 貼文已備份", PostMarkdownActivity.intent(applicationContext, archiveId))
+            saved = true
+            setProgress(workDataOf(PLATFORM to platform.label, PUBLISHING to true))
+            container.postArchivePublisher.publish(archive)
+            report(notificationId, "${platform.label} 貼文已備份", PostMarkdownActivity.intent(applicationContext, archiveId),
+                archive.mediaWarning)
             return Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            val message = error.localizedMessage?.take(500) ?: "無法讀取或儲存貼文"
-            report(notificationId, "${platform.label} 貼文備份失敗", archivesIntent, message)
-            return Result.failure(workDataOf(URL to url, NOTE to note, FAILURE to message, PLATFORM to platform.label))
+            val message = error.localizedMessage?.take(400) ?: "無法讀取或儲存貼文"
+            val title = if (saved) "貼文已存於 App，無法寫入備份資料夾" else "${platform.label} 貼文備份失敗"
+            report(notificationId, title, archivesIntent, message)
+            return Result.failure(workDataOf(URL to url, NOTE to note, SELECTION to selection, FAILURE to message,
+                PLATFORM to platform.label, ARCHIVE_ID to archiveId.takeIf { saved }))
         }
     }
 
@@ -88,12 +97,17 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         const val NOTE = "postNote"
         const val FAILURE = "postFailure"
         const val PLATFORM = "postPlatform"
+        const val SELECTION = "postMediaSelection"
+        const val ARCHIVE_ID = "postArchiveId"
+        const val PUBLISHING = "postPublishing"
         const val NOTE_LIMIT = 500
 
-        fun enqueue(context: Context, url: String, note: String?): Operation {
+        fun enqueue(context: Context, url: String, note: String?, selection: String? = null, retryArchiveId: String? = null): Operation {
             requireNotNull(SocialPostPlatform.fromUrl(url)) { "不支援這個貼文連結" }
+            require(selection == null || selection.length <= 1_024) { "貼文媒體項目過多" }
             val request = OneTimeWorkRequestBuilder<PostBackupWorker>()
-                .setInputData(workDataOf(URL to url, NOTE to note?.trim()?.take(NOTE_LIMIT)))
+                .setInputData(workDataOf(URL to url, NOTE to note?.trim()?.take(NOTE_LIMIT), SELECTION to selection,
+                    ARCHIVE_ID to retryArchiveId))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG)
                 .build()

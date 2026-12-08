@@ -138,7 +138,9 @@ private fun instagramMedia(node: JsonObject): PostMedia? = when (instagramMediaT
     2 -> {
         val url = instagramVariant(node.postArray("video_versions"))
             ?: instagramCdnUrl(node.postString("video_url"))
-        url?.let { PostMedia(it, PostMediaKind.VIDEO, instagramMediaHeaders, "video/mp4") }
+        val thumbnail = instagramVariant(node.postObject("image_versions2")?.postArray("candidates").orEmpty())
+            ?: instagramCdnUrl(node.postString("display_url"))
+        url?.let { PostMedia(it, PostMediaKind.VIDEO, instagramMediaHeaders, "video/mp4", thumbnailUrl = thumbnail) }
     }
     else -> null
 }

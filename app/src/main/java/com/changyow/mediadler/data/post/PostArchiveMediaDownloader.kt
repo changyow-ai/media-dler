@@ -11,6 +11,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -22,27 +23,51 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
 
     private suspend fun saveImage(media: PostMedia, directory: File, name: String): PostArchiveMedia {
         val pending = File(directory, ".$name.part")
-        download(media, pending)
-        val extension = MimeTypes.imageExtensionFromContent(pending) ?: when (val brand = pending.fileTypeBrand()) {
-            "avif", "avis" -> "avif"
-            in HEIF_BRANDS -> "heic"
-            else -> error("下載的內容不是支援的圖片（${brand.orEmpty().ifBlank { "無法識別格式" }}）")
+        try {
+            download(media, pending)
+            val extension = MimeTypes.imageExtensionFromContent(pending) ?: when (val brand = pending.fileTypeBrand()) {
+                "avif", "avis" -> "avif"
+                in HEIF_BRANDS -> "heic"
+                else -> error("下載的內容不是支援的圖片（${brand.orEmpty().ifBlank { "無法識別格式" }}）")
+            }
+            val destination = File(directory, "$name.$extension")
+            check(pending.renameTo(destination)) { "無法儲存貼文圖片" }
+            val mime = if (extension == "avif") "image/avif" else MimeTypes.fromExtension(extension)
+            return PostArchiveMedia("media/${destination.name}", mime)
+        } finally {
+            pending.delete()
         }
-        val destination = File(directory, "$name.$extension")
-        check(pending.renameTo(destination)) { "無法儲存貼文圖片" }
-        val mime = if (extension == "avif") "image/avif" else MimeTypes.fromExtension(extension)
-        return PostArchiveMedia("media/${destination.name}", mime)
     }
 
     private suspend fun saveVideo(media: PostMedia, directory: File, name: String): PostArchiveMedia {
         val destination = File(directory, "$name.mp4")
         val stream = media.downloadWithYtDlp || media.mimeType?.substringBefore(';') in STREAM_MIME_TYPES
-        if (!stream) download(media, destination)
-        if (stream || !destination.isMp4Video()) {
+        try {
+            if (stream) {
+                downloadVideoWithYtDlp(media, destination)
+            } else {
+                try {
+                    download(media, destination)
+                    check(destination.isMp4Video()) { "來源沒有可播放的 MP4 影片" }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (directError: Exception) {
+                    destination.delete()
+                    try {
+                        downloadVideoWithYtDlp(media, destination)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (fallbackError: Exception) {
+                        directError.addSuppressed(fallbackError)
+                        throw directError
+                    }
+                }
+            }
+            return PostArchiveMedia("media/${destination.name}", "video/mp4")
+        } catch (error: Exception) {
             destination.delete()
-            downloadVideoWithYtDlp(media, destination)
+            throw error
         }
-        return PostArchiveMedia("media/${destination.name}", "video/mp4")
     }
 
     private suspend fun download(media: PostMedia, destination: File) {

@@ -102,7 +102,8 @@ open class ShareReceiverActivity : ComponentActivity() {
                 if (!download && socialPlatform != null) {
                     SocialPostShareSheet(
                         platform = socialPlatform.label,
-                        onBackup = { note -> enqueuePostBackup(url, note) },
+                        loadPost = { appContainer.postExtractors.getValue(socialPlatform).extract(url) },
+                        onBackup = { note, selection -> enqueuePostBackup(url, note, selection) },
                         onDownload = { download = true },
                         onTranscribe = transcribe,
                         onClose = { finish() },
@@ -120,9 +121,9 @@ open class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun enqueuePostBackup(url: String, note: String?): String? {
+    private suspend fun enqueuePostBackup(url: String, note: String?, selection: String?): String? {
         return try {
-            val operation = PostBackupWorker.enqueue(this, url, note)
+            val operation = PostBackupWorker.enqueue(this, url, note, selection)
             withContext(Dispatchers.IO) { operation.result.get() }
             Toast.makeText(this, "已加入貼文備份", Toast.LENGTH_SHORT).show()
             finish()

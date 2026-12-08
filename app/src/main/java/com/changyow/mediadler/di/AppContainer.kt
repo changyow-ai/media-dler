@@ -6,6 +6,7 @@ import com.changyow.mediadler.core.repo.MediaExtractor
 import com.changyow.mediadler.core.repo.SettingsRepository
 import com.changyow.mediadler.data.history.HistoryStore
 import com.changyow.mediadler.data.post.InstagramPostExtractor
+import com.changyow.mediadler.data.post.PostArchivePublisher
 import com.changyow.mediadler.data.post.PostArchiveStore
 import com.changyow.mediadler.data.post.RedditPostExtractor
 import com.changyow.mediadler.data.post.SocialPostPlatform
@@ -92,7 +93,11 @@ class AppContainer(application: Application, isAppForeground: () -> Boolean = { 
         eightMaple = EightMapleExtractor(),
         gimy = GimyExtractor(),
     )
-    val postArchives = PostArchiveStore(File(application.filesDir, "post-archives"), engine)
+    private val postArchiveRoot = File(application.filesDir, "post-archives").canonicalFile
+    val postArchives = PostArchiveStore(postArchiveRoot, engine)
+    internal val postArchivePublisher = PostArchivePublisher(
+        settingsRepository, mediaStoreStorage, safStorage, postArchiveRoot, postArchives,
+    )
     internal val postExtractors = mapOf(
         SocialPostPlatform.THREADS to ThreadsPostExtractor(threads = threads),
         SocialPostPlatform.INSTAGRAM to InstagramPostExtractor(fetchInfo = ytDlp::extractInfo),

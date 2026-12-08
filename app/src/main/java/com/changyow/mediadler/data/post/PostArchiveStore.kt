@@ -8,6 +8,7 @@ import java.util.UUID
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -32,7 +33,15 @@ data class PostArchive(
     val note: String?,
     val createdAt: Long,
     val media: List<PostArchiveMedia>,
-)
+    val missingImages: Int = 0,
+    val missingVideos: Int = 0,
+) {
+    val mediaWarning: String?
+        get() = listOfNotNull(
+            "${missingImages} 張圖片".takeIf { missingImages > 0 },
+            "${missingVideos} 部影片".takeIf { missingVideos > 0 },
+        ).takeIf(List<String>::isNotEmpty)?.joinToString("、", postfix = "未能儲存，請重新分享貼文以重試。")
+}
 
 /** Publishes each archive as a directory once its Markdown and media are complete. */
 class PostArchiveStore(private val root: File, engine: EngineInitializer) {
@@ -53,16 +62,31 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
                 if (post.media.isNotEmpty()) check(mediaDir.mkdir()) { "無法建立媒體資料夾" }
                 var imageCount = 0
                 var videoCount = 0
-                val attachments = post.media.map { media ->
+                var missingImages = 0
+                var missingVideos = 0
+                var mediaError: Exception? = null
+                val attachments = post.media.mapNotNull { media ->
                     ensureActive()
                     val name = when (media.kind) {
                         PostMediaKind.IMAGE -> "image-${(++imageCount).toString().padStart(2, '0')}"
                         PostMediaKind.VIDEO -> "video-${(++videoCount).toString().padStart(2, '0')}"
                     }
-                    downloader.save(media, mediaDir, name)
+                    try {
+                        downloader.save(media, mediaDir, name)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        mediaError = mediaError ?: error
+                        when (media.kind) {
+                            PostMediaKind.IMAGE -> missingImages++
+                            PostMediaKind.VIDEO -> missingVideos++
+                        }
+                        null
+                    }
                 }
+                if (post.text.isBlank() && attachments.isEmpty()) throw mediaError ?: error("找不到可備份的貼文內容")
                 val archive = PostArchive(id, post.sourceUrl, post.text, post.author, note?.trim()?.ifEmpty { null },
-                    System.currentTimeMillis(), attachments)
+                    System.currentTimeMillis(), attachments, missingImages, missingVideos)
                 File(staged, MARKDOWN_NAME).outputStream().use { output ->
                     val buffered = output.buffered()
                     PostArchiveMarkdown.write(archive, staged, buffered)

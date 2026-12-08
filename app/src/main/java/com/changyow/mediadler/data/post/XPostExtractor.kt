@@ -175,6 +175,7 @@ private fun xVisibleText(text: String, details: JsonObject): String {
 private fun xNativeMedia(node: JsonObject): PostMedia? = when (node.postString("type")) {
     "photo" -> xPhoto(node.postString("media_url_https") ?: node.postString("url"))
     "video", "animated_gif" -> xVideo(node.postObject("video_info") ?: node)
+        ?.copy(thumbnailUrl = node.postString("media_url_https"))
     else -> null
 }
 

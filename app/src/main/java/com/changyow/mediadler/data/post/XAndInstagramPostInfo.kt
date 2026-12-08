@@ -91,7 +91,7 @@ internal suspend fun readYtDlpPost(reader: PostInfoReader?, url: String): Social
         val uniquePages = items.groupingBy { it.source.pageUrl }.eachCount()
         val media = items.mapNotNull { item ->
             val page = item.source.pageUrl.takeIf { uniquePages[it] == 1 && postHttpsUri(it) != null }
-            item.postMedia(page)
+            item.postMedia(page)?.copy(thumbnailUrl = item.thumbnailUrl)
         }.distinctBy(PostMedia::url)
         SocialPost(sourceUrl = url, text = text, author = author, media = media)
             .takeIf { it.text.isNotBlank() || it.media.isNotEmpty() }

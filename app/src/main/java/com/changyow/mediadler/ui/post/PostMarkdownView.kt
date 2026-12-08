@@ -16,14 +16,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -44,7 +41,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -56,6 +52,7 @@ import com.changyow.mediadler.data.post.isWebLink
 internal fun PostMarkdownView(document: PostMarkdownDocument) {
     val uriHandler = LocalUriHandler.current
     var videoUri by rememberSaveable(document) { mutableStateOf<String?>(null) }
+    var imageIndex by rememberSaveable(document) { mutableStateOf<Int?>(null) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
@@ -84,8 +81,11 @@ internal fun PostMarkdownView(document: PostMarkdownDocument) {
                     }
                     if (openError) Text("無法開啟原始連結", color = MaterialTheme.colorScheme.error)
                 }
+                document.mediaWarning?.let { warning ->
+                    Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
             }
-            items(document.attachments) { attachment ->
+            itemsIndexed(document.attachments) { index, attachment ->
                 val uri = attachment.uri
                 when {
                     uri == null -> Text("${attachment.label}無法開啟", color = MaterialTheme.colorScheme.error)
@@ -96,7 +96,8 @@ internal fun PostMarkdownView(document: PostMarkdownDocument) {
                     else -> AsyncImage(
                         model = uri,
                         contentDescription = attachment.label,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp)
+                            .clickable(onClickLabel = "放大") { imageIndex = index },
                         contentScale = ContentScale.Fit,
                     )
                 }
@@ -104,23 +105,9 @@ internal fun PostMarkdownView(document: PostMarkdownDocument) {
         }
     }
     videoUri?.let { VideoDialog(Uri.parse(it), onClose = { videoUri = null }) }
-}
-
-@Composable
-internal fun PostArchiveFolderView(entries: List<DocumentFile>, onOpen: (DocumentFile) -> Unit) {
-    if (entries.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) { Text("這個資料夾沒有 Markdown 備份") }
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-        items(entries, key = { it.uri.toString() }) { entry ->
-            ListItem(
-                headlineContent = { Text(entry.name.orEmpty()) },
-                leadingContent = {
-                    Icon(if (entry.isDirectory) Icons.Outlined.FolderOpen else Icons.Outlined.Description, contentDescription = null)
-                },
-                modifier = Modifier.clickable { onOpen(entry) },
-            )
+    imageIndex?.let { document.attachments.getOrNull(it) }?.takeUnless { it.isVideo }?.let { image ->
+        image.uri?.let { uri ->
+            PostImagePreview(uri, image.label, onDismiss = { imageIndex = null })
         }
     }
 }

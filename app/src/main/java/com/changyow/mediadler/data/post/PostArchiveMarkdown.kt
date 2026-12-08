@@ -27,6 +27,7 @@ internal object PostArchiveMarkdown {
             output.text("作者：${plain(author.lineSequence().joinToString(" "))}  \n")
         }
         output.text("來源：<${source.toASCIIString()}>\n\n")
+        archive.mediaWarning?.let { output.text("> ${plain(it)}\n\n") }
         val (videos, images) = archive.media.partition(PostArchiveMedia::isVideo)
         val context = currentCoroutineContext()
         images.forEachIndexed { index, image ->

@@ -20,7 +20,7 @@ import java.io.FileOutputStream
 class MediaStoreStorage(private val context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    internal fun publicationTarget(): PublicationTarget = object : PublicationTarget {
+    internal fun publicationTarget(exactDisplayName: Boolean = false): PublicationTarget = object : PublicationTarget {
         override fun discard(artifact: CompletedArtifact): Boolean {
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -39,7 +39,8 @@ class MediaStoreStorage(private val context: Context) {
             val staging = "media-dler-${artifact.token}.partial.${artifact.displayName.substringAfterLast('.', "bin")}"
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            resolver.query(collection, arrayOf(MediaStore.Downloads._ID),
+            val search = if (exactDisplayName) includePending(collection) else collection
+            resolver.query(search, arrayOf(MediaStore.Downloads._ID),
                 "${MediaStore.Downloads.RELATIVE_PATH}=? AND ${MediaStore.Downloads.DISPLAY_NAME}=?",
                 arrayOf(relative, staging), null)?.use { cursor ->
                 if (cursor.moveToFirst()) return ContentUris.withAppendedId(collection, cursor.getLong(0)).toString()
@@ -98,24 +99,47 @@ class MediaStoreStorage(private val context: Context) {
                 check(cursor.getString(2).trimEnd('/') == relativePath(artifact).trimEnd('/')) {
                     "Downloads 輸出檔案位置已變更"
                 }
-                if (pending) check(requireNotNull(currentName).startsWith("media-dler-${artifact.token}.partial.")) {
+                if (pending) check(requireNotNull(currentName).startsWith("media-dler-${artifact.token}.partial.") ||
+                    exactDisplayName && currentName == artifact.displayName) {
                     "Downloads 暫存檔案識別不符"
                 }
             }
             check(currentName != null) { "無法讀取 Downloads 輸出檔案" }
             if (pending) {
                 val used = mutableSetOf<String>()
-                resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val search = if (exactDisplayName) includePending(collection) else collection
+                resolver.query(search,
                     arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
                     "${MediaStore.Downloads.RELATIVE_PATH}=?", arrayOf(relativePath(artifact)), null)?.use { cursor ->
                     while (cursor.moveToNext()) {
-                        if (ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                                cursor.getLong(0)) != parsed) used += cursor.getString(1)
+                        if (ContentUris.withAppendedId(collection, cursor.getLong(0)) != parsed) used += cursor.getString(1)
                     }
                 }
-                val name = availableName(artifact.displayName, used)
+                val name = if (exactDisplayName) {
+                    check(artifact.displayName !in used) { "貼文備份名稱已被其他檔案使用" }
+                    artifact.displayName
+                } else availableName(artifact.displayName, used)
+                if (exactDisplayName && currentName != name) {
+                    // An exact name is required by the Markdown's relative links. Check
+                    // provider renaming while the file is still pending and hidden.
+                    val staging = requireNotNull(currentName)
+                    check(resolver.update(parsed, ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    }, null, null) == 1) { "無法重新命名貼文備份" }
+                    resolver.query(parsed, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
+                        check(it.moveToFirst()) { "無法讀取貼文備份名稱" }
+                        currentName = it.getString(0)
+                    } ?: error("無法讀取貼文備份名稱")
+                    if (currentName != name) {
+                        resolver.update(parsed, ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, staging)
+                        }, null, null)
+                        error("Downloads 無法使用貼文備份的原始檔名")
+                    }
+                }
                 check(resolver.update(parsed, ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    if (!exactDisplayName) put(MediaStore.Downloads.DISPLAY_NAME, name)
                     put(MediaStore.Downloads.IS_PENDING, 0)
                 }, null, null) == 1) { "無法發布 Downloads 輸出檔案" }
                 resolver.query(parsed, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
@@ -123,9 +147,14 @@ class MediaStoreStorage(private val context: Context) {
                     currentName = it.getString(0)
                 }
             }
+            if (exactDisplayName) check(currentName == artifact.displayName) { "貼文備份名稱已變更" }
             return DownloadOutput(uri, requireNotNull(currentName), artifact.mimeType)
         }
     }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    @Suppress("DEPRECATION") // Also supported on Android 10, before QUERY_ARG_MATCH_PENDING.
+    private fun includePending(collection: Uri): Uri = MediaStore.setIncludePending(collection)
 
     private fun relativePath(artifact: CompletedArtifact): String =
         (listOf(Environment.DIRECTORY_DOWNLOADS, "media-dler") + artifact.folders).joinToString("/", postfix = "/")

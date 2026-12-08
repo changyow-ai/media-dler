@@ -119,6 +119,31 @@ class CompletedArtifactPublicationTest {
         assertTrue(requireNotNull(journal.read(taskId)).published)
     }
 
+    @Test fun separateArtifactsInOneArchiveRecoverIndependently() = runTest {
+        val video = source(temporary.root)
+        val markdown = File(video.parentFile, "post.md").apply { writeText("[影片](media/video-01.mp4)") }
+        val videoJournal = CompletedArtifactPublication(temporary.root, "public-1.json")
+        val markdownJournal = CompletedArtifactPublication(temporary.root, "public-2.json")
+        videoJournal.write(taskId, artifact(video).copy(displayName = "video-01.mp4"))
+        markdownJournal.write(taskId, artifact(markdown).copy(displayName = "post.md", mimeType = "text/markdown"))
+        val videoTarget = FakeTarget()
+        val markdownTarget = FakeTarget().apply { failCopy = true }
+
+        assertEquals("video-01.mp4", videoJournal.recover(taskId) { videoTarget }?.displayName)
+        assertFailsWith<IllegalStateException> { markdownJournal.recover(taskId) { markdownTarget } }
+        assertTrue(videoTarget.visible)
+        assertFalse(markdownTarget.visible)
+
+        CompletedArtifactPublication(temporary.root, "public-1.json").recover(taskId) { videoTarget }
+        val recovered = CompletedArtifactPublication(temporary.root, "public-2.json").recover(taskId) { markdownTarget }
+        assertEquals("post.md", recovered?.displayName)
+        assertEquals(1, videoTarget.creates)
+        assertEquals(1, videoTarget.copies)
+        assertEquals(1, markdownTarget.creates)
+        assertEquals(2, markdownTarget.copies)
+        assertNull(CompletedArtifactPublication(temporary.root).read(taskId))
+    }
+
     @Test fun corruptedOrUnownedPrivateArtifactIsNotCopiedAndCannotFallBackToDownload() = runTest {
         val file = source(temporary.root)
         val journal = CompletedArtifactPublication(temporary.root)

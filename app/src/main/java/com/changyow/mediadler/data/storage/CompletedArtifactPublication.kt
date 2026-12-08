@@ -37,8 +37,15 @@ internal interface PublicationTarget {
     fun discard(artifact: CompletedArtifact): Boolean
 }
 
-internal class CompletedArtifactPublication(private val workRoot: File) {
+internal class CompletedArtifactPublication(
+    private val workRoot: File,
+    private val recordName: String = "publication.json",
+) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    init {
+        require(recordName.matches(Regex("[a-z0-9-]+\\.json")))
+    }
 
     // Even an unreadable record may own recovery data; absence is required before disposal.
     fun hasRecord(taskId: String): Boolean = recordFile(taskId).exists()
@@ -57,7 +64,7 @@ internal class CompletedArtifactPublication(private val workRoot: File) {
     fun write(taskId: String, artifact: CompletedArtifact) {
         val target = recordFile(taskId)
         check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs()) { "無法保存下載完成紀錄" }
-        val temporary = File(target.parentFile, "publication.json.new")
+        val temporary = File(target.parentFile, "${target.name}.new")
         FileOutputStream(temporary).use { output ->
             output.write(json.encodeToString(artifact).toByteArray(Charsets.UTF_8))
             output.fd.sync()
@@ -95,6 +102,6 @@ internal class CompletedArtifactPublication(private val workRoot: File) {
 
     private fun recordFile(taskId: String): File {
         require(taskId.matches(Regex("[A-Za-z0-9_-]+")))
-        return File(File(workRoot, taskId), "publication.json")
+        return File(File(workRoot, taskId), recordName)
     }
 }

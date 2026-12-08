@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -56,5 +57,49 @@ class PostArchiveFormatTest {
         for ((url, platform) in shares) assertEquals(platform, SocialPostPlatform.fromUrl(url), url)
         assertEquals(null, SocialPostPlatform.fromUrl("https://reddit.com.example.net/comments/1abcdef/"))
         assertEquals(null, SocialPostPlatform.fromUrl("https://x.com/example"))
+    }
+
+    @Test
+    fun `filters background attachments using the selection made in the preview`() {
+        val image = PostMedia("https://example.test/image.jpg", PostMediaKind.IMAGE)
+        val video = PostMedia("https://example.test/video.mp4", PostMediaKind.VIDEO)
+        val post = SocialPost("https://x.com/example/status/1", "貼文", media = listOf(image, video))
+        val selection = post.mediaSelection(intArrayOf(1))
+
+        assertEquals(listOf(image), post.withMediaSelection(selection).media)
+        assertEquals(listOf(image), post.copy(media = listOf(image, video.copy(url = "${video.url}?signature=new")))
+            .withMediaSelection(selection).media)
+        assertEquals(emptyList(), post.withMediaSelection(post.mediaSelection(intArrayOf(0, 1))).media)
+        assertFailsWith<IllegalStateException> {
+            post.copy(media = listOf(video, image)).withMediaSelection(selection)
+        }
+        assertFailsWith<IllegalStateException> {
+            post.copy(media = listOf(image.copy(url = "https://example.test/new-image.jpg"), video)).withMediaSelection(selection)
+        }
+    }
+
+    @Test
+    fun `records missing media without creating broken Markdown links`() = runBlocking {
+        val archive = PostArchive("post1", "https://x.com/example/status/1", "貼文", null, null, 0L,
+            emptyList(), missingImages = 2, missingVideos = 1)
+        val output = ByteArrayOutputStream()
+        PostArchiveMarkdown.write(archive, File("."), output)
+        val markdown = output.toString(Charsets.UTF_8.name())
+
+        assertTrue(markdown.contains("貼文"))
+        assertTrue(markdown.contains("> 2 張圖片、1 部影片未能儲存"))
+        assertFalse(markdown.contains("media/video-"))
+    }
+
+    @Test
+    fun `indexes original v0_2_4 attribution separated by blank lines`() = runBlocking {
+        val source = "https://www.instagram.com/p/example/"
+        val markdown = "貼文\n\n\\#hashtag\n\n> **我的備註**\n>\n> 測試  \n\n作者：作者名\n\n來源：<$source>\n\n"
+        val header = readIndexedArchiveHeader(markdown.byteInputStream(), limit = 1_000)
+
+        assertEquals("貼文\n\n#hashtag", header.text)
+        assertEquals("作者名", header.author)
+        assertEquals("測試", header.note)
+        assertEquals(source, header.sourceUrl)
     }
 }

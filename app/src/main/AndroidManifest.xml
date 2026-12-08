@@ -72,6 +72,26 @@
             android:theme="@style/Theme.MediaDler" />
 
         <activity
+            android:name=".OpenPostMarkdownActivity"
+            android:exported="true"
+            android:theme="@style/Theme.MediaDler">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="text/markdown" />
+                <data android:mimeType="text/x-markdown" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:host="*" android:pathSuffix=".md" android:pathPattern=".*\\.md" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".TaskTranscribeActivity"
             android:exported="false"
             android:excludeFromRecents="true"
@@ -89,6 +109,16 @@
             tools:node="merge" />
 
         <receiver android:name=".download.DownloadActionReceiver" android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.post-share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/post_share_paths" />
+        </provider>
 
         <service
             android:name=".sharing.SharingService"
