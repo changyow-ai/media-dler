@@ -16,6 +16,11 @@ class MimeTypesTest {
         }
     }
 
+    @Test fun jpegWithAnInitialQuantizationTableIsRecognized() {
+        val header = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xdb.toByte(), 0, 67)
+        withFile(header) { assertEquals("jpg", MimeTypes.imageExtensionFromContent(it)) }
+    }
+
     @Test fun webpIsRecognizedWithoutAFileExtension() {
         withFile("RIFF1234WEBPVP8 ".toByteArray()) { assertEquals("webp", MimeTypes.imageExtensionFromContent(it)) }
     }

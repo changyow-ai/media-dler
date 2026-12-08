@@ -6,6 +6,7 @@ import android.widget.VideoView
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -31,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -128,6 +130,7 @@ private fun VideoDialog(uri: Uri, onClose: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var player by remember(uri) { mutableStateOf<VideoView?>(null) }
     var failed by remember(uri) { mutableStateOf(false) }
+    var videoAspect by remember(uri) { mutableFloatStateOf(16f / 9f) }
     DisposableEffect(lifecycle, player) {
         val video = player
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) video?.pause() }
@@ -135,27 +138,34 @@ private fun VideoDialog(uri: Uri, onClose: () -> Unit) {
         onDispose { lifecycle.removeObserver(observer) }
     }
     Dialog(onDismissRequest = onClose) {
-        Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.End) {
-                AndroidView(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).aspectRatio(16f / 9f),
-                    factory = { context ->
-                        VideoView(context).apply {
-                            setMediaController(MediaController(context).also { it.setAnchorView(this) })
-                            setOnErrorListener { _, _, _ ->
-                                failed = true
-                                true
-                            }
-                            setOnPreparedListener {
-                                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) start()
-                            }
-                            setVideoURI(uri)
-                        }.also { player = it }
-                    },
-                    onRelease = { it.stopPlayback() },
-                )
-                if (failed) Text("無法播放這個影片", color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onClose) { Text("關閉") }
+        BoxWithConstraints {
+            val playerHeight = minOf(maxHeight * 0.75f, 480.dp)
+            Surface(shape = MaterialTheme.shapes.large) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.End) {
+                    AndroidView(
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                            .heightIn(max = playerHeight).aspectRatio(videoAspect),
+                        factory = { context ->
+                            VideoView(context).apply {
+                                setMediaController(MediaController(context).also { it.setAnchorView(this) })
+                                setOnErrorListener { _, _, _ ->
+                                    failed = true
+                                    true
+                                }
+                                setOnPreparedListener { media ->
+                                    if (media.videoWidth > 0 && media.videoHeight > 0) {
+                                        videoAspect = media.videoWidth.toFloat() / media.videoHeight
+                                    }
+                                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) start()
+                                }
+                                setVideoURI(uri)
+                            }.also { player = it }
+                        },
+                        onRelease = { it.stopPlayback() },
+                    )
+                    if (failed) Text("無法播放這個影片", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onClose) { Text("關閉") }
+                }
             }
         }
     }

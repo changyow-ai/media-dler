@@ -10,6 +10,10 @@ object MimeTypes {
         val header = ByteArray(12)
         val count = input.read(header)
         input.reset()
+        // JPEGs can start with a quantization table immediately after the start marker.
+        if (count >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte()) {
+            return@use "jpg"
+        }
         if (count == 12 && String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
             String(header, 8, 4, Charsets.US_ASCII) == "WEBP"
         ) return@use "webp"
