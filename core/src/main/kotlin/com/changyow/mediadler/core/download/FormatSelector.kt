@@ -7,6 +7,11 @@ object FormatSelector {
     fun args(selection: FormatSelection): List<String> = when (selection) {
         FormatSelection.ImageOriginal -> emptyList()
         FormatSelection.BestVideo -> listOf("-f", "bv*+ba/b")
+        is FormatSelection.PostVideo -> buildList {
+            addAll(listOf("-f", "bv[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv+ba/b/bv", "--merge-output-format", "mp4",
+                "--remux-video", "mp4"))
+            selection.quality.maxHeight?.let { addAll(listOf("-S", "res:$it")) }
+        }
         is FormatSelection.CappedVideo -> {
             val h = selection.maxHeight
             // Prefer best <= cap; otherwise fall back to an uncapped video+audio

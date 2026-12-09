@@ -73,6 +73,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.work.WorkInfo
 import com.changyow.mediadler.PostMarkdownActivity
+import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.post.IndexedPostArchive
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.SocialPostPlatform
@@ -238,10 +239,10 @@ internal fun PostArchiveScreen() {
                         )
                     }
                     items(visibleJobs, key = { "job-${it.id}" }) { job ->
-                        PostBackupStatus(job) { url, note, selection, retryArchiveId ->
+                        PostBackupStatus(job) { url, note, selection, retryArchiveId, videoQuality ->
                             scope.launch {
                                 try {
-                                    val operation = PostBackupWorker.enqueue(context, url, note, selection, retryArchiveId)
+                                    val operation = PostBackupWorker.enqueue(context, url, note, selection, retryArchiveId, videoQuality)
                                     withContext(Dispatchers.IO) { operation.result.get() }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
@@ -476,7 +477,7 @@ private fun IndexedPostArchive.toListItem(treeUri: Uri): ArchiveListItem = Archi
 )
 
 @Composable
-private fun PostBackupStatus(job: WorkInfo, onRetry: (String, String?, String?, String?) -> Unit) {
+private fun PostBackupStatus(job: WorkInfo, onRetry: (String, String?, String?, String?, VideoQuality) -> Unit) {
     val failed = job.state == WorkInfo.State.FAILED
     val details = if (failed) job.outputData else job.progress
     val platform = details.getString(PostBackupWorker.PLATFORM)?.let { "$it " }.orEmpty()
@@ -491,8 +492,15 @@ private fun PostBackupStatus(job: WorkInfo, onRetry: (String, String?, String?, 
                     details.getString(PostBackupWorker.FAILURE)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     details.getString(PostBackupWorker.URL)?.let { url ->
                         TextButton(onClick = {
-                            onRetry(url, details.getString(PostBackupWorker.NOTE),
-                                details.getString(PostBackupWorker.SELECTION), details.getString(PostBackupWorker.ARCHIVE_ID))
+                            val videoQuality = details.getString(PostBackupWorker.VIDEO_QUALITY)
+                                ?.let(VideoQuality::valueOf) ?: VideoQuality.BEST
+                            onRetry(
+                                url,
+                                details.getString(PostBackupWorker.NOTE),
+                                details.getString(PostBackupWorker.SELECTION),
+                                details.getString(PostBackupWorker.ARCHIVE_ID),
+                                videoQuality,
+                            )
                         }) { Text("重試") }
                     }
                 }

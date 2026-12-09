@@ -347,32 +347,34 @@ private fun ItemRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                OptionDropdown(options = options, chosen = chosen, onChoose = onChoose)
+                OptionDropdown(options = options.map { it.first }, chosen = chosen, onChoose = onChoose)
             }
         }
     }
 }
 
 @Composable
-private fun OptionDropdown(
-    options: List<Pair<String, FormatSelection>>,
+internal fun OptionDropdown(
+    options: List<String>,
     chosen: Int,
     onChoose: (Int) -> Unit,
+    enabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         TextButton(
             onClick = { expanded = true },
+            enabled = enabled,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            Text(options[chosen].first, modifier = Modifier.weight(1f))
+            Text(options[chosen], modifier = Modifier.weight(1f))
             Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 320.dp)) {
             options.forEachIndexed { index, option ->
                 DropdownMenuItem(
-                    text = { Text(option.first) },
+                    text = { Text(option) },
                     onClick = {
                         onChoose(index)
                         expanded = false

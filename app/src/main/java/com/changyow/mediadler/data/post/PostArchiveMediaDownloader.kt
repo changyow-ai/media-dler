@@ -2,6 +2,9 @@ package com.changyow.mediadler.data.post
 
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import com.changyow.mediadler.core.download.FormatSelector
+import com.changyow.mediadler.core.model.FormatSelection
+import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.ytdlp.EngineInitializer
 import com.changyow.mediadler.data.ytdlp.EngineState
 import com.changyow.mediadler.util.MimeTypes
@@ -16,9 +19,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal class PostArchiveMediaDownloader(private val engine: EngineInitializer) {
-    suspend fun save(media: PostMedia, directory: File, name: String): PostArchiveMedia = when (media.kind) {
+    suspend fun save(media: PostMedia, directory: File, name: String, videoQuality: VideoQuality): PostArchiveMedia = when (media.kind) {
         PostMediaKind.IMAGE -> saveImage(media, directory, name)
-        PostMediaKind.VIDEO -> saveVideo(media, directory, name)
+        PostMediaKind.VIDEO -> saveVideo(media, directory, name, videoQuality)
     }
 
     private suspend fun saveImage(media: PostMedia, directory: File, name: String): PostArchiveMedia {
@@ -39,12 +42,12 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
         }
     }
 
-    private suspend fun saveVideo(media: PostMedia, directory: File, name: String): PostArchiveMedia {
+    private suspend fun saveVideo(media: PostMedia, directory: File, name: String, videoQuality: VideoQuality): PostArchiveMedia {
         val destination = File(directory, "$name.mp4")
         val stream = media.downloadWithYtDlp || media.mimeType?.substringBefore(';') in STREAM_MIME_TYPES
         try {
             if (stream) {
-                downloadVideoWithYtDlp(media, destination)
+                downloadVideoWithYtDlp(media, destination, videoQuality)
             } else {
                 try {
                     download(media, destination)
@@ -54,7 +57,7 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
                 } catch (directError: Exception) {
                     destination.delete()
                     try {
-                        downloadVideoWithYtDlp(media, destination)
+                        downloadVideoWithYtDlp(media, destination, videoQuality)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (fallbackError: Exception) {
@@ -63,6 +66,7 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
                     }
                 }
             }
+            engine.capVideoResolution(destination, videoQuality)
             return PostArchiveMedia("media/${destination.name}", "video/mp4")
         } catch (error: Exception) {
             destination.delete()
@@ -119,7 +123,7 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
         error("貼文媒體轉址過多")
     }
 
-    private suspend fun downloadVideoWithYtDlp(media: PostMedia, destination: File) {
+    private suspend fun downloadVideoWithYtDlp(media: PostMedia, destination: File, videoQuality: VideoQuality) {
         requireHttps(URI(media.url))
         val state = engine.ensureInit()
         if (state is EngineState.Failed) error(state.message)
@@ -131,9 +135,7 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
                 addOption("--socket-timeout", "20")
                 addOption("--no-progress")
                 addOption("--no-warnings")
-                addOption("--format", "bv[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv+ba/b/bv")
-                addOption("--merge-output-format", "mp4")
-                addOption("--remux-video", "mp4")
+                addCommands(FormatSelector.args(FormatSelection.PostVideo(videoQuality)))
                 addOption("--output", File(working, "video.%(ext)s").absolutePath)
                 addCommands(media.headers.flatMap { (name, value) -> listOf("--add-headers", "$name:$value") })
             }

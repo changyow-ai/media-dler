@@ -41,6 +41,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.mediaSelection
@@ -54,7 +55,8 @@ import kotlinx.coroutines.launch
 internal fun SocialPostShareSheet(
     platform: String,
     loadPost: suspend () -> SocialPost,
-    onBackup: suspend (String?, String?) -> String?,
+    onBackup: suspend (String?, String?, VideoQuality) -> String?,
+    onDownloadVideos: suspend (SocialPost, VideoQuality) -> String?,
     onDownload: () -> Unit,
     onTranscribe: () -> Unit,
     onClose: () -> Unit,
@@ -62,6 +64,7 @@ internal fun SocialPostShareSheet(
     var note by rememberSaveable { mutableStateOf("") }
     var showNote by rememberSaveable { mutableStateOf(false) }
     var excluded by rememberSaveable { mutableStateOf(intArrayOf()) }
+    var videoQuality by rememberSaveable { mutableStateOf(VideoQuality.BEST) }
     var attempt by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var enqueueError by remember { mutableStateOf<String?>(null) }
@@ -78,6 +81,18 @@ internal fun SocialPostShareSheet(
     }
     val post = result?.getOrNull()
     val picked = post?.media?.indices?.count { it !in excluded } ?: 0
+    val videos = post?.media.orEmpty().filterIndexed { index, media ->
+        index !in excluded && media.kind == PostMediaKind.VIDEO
+    }
+
+    fun submit(action: suspend () -> String?) {
+        busy = true
+        enqueueError = null
+        scope.launch {
+            enqueueError = action()
+            busy = false
+        }
+    }
 
     RequestNotificationPermission()
 
@@ -158,6 +173,14 @@ internal fun SocialPostShareSheet(
         }
         HorizontalDivider()
         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (videos.isNotEmpty()) {
+                OptionDropdown(
+                    options = VideoQuality.entries.map { quality -> quality.maxHeight?.let { "${it}p" } ?: "最佳畫質" },
+                    chosen = videoQuality.ordinal,
+                    onChoose = { videoQuality = VideoQuality.entries[it] },
+                    enabled = !busy,
+                )
+            }
             if (post != null) {
                 if (showNote) {
                     OutlinedTextField(
@@ -173,19 +196,28 @@ internal fun SocialPostShareSheet(
                 }
             }
             enqueueError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(
-                onClick = {
-                    val ready = post ?: return@Button
-                    busy = true
-                    enqueueError = null
-                    scope.launch {
-                        enqueueError = onBackup(note.takeIf(String::isNotBlank), ready.mediaSelection(excluded))
-                        busy = false
-                    }
-                },
-                enabled = !busy && post != null && (post.text.isNotBlank() || picked > 0),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (busy) "排程中…" else "儲存貼文") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val ready = checkNotNull(post)
+                        submit {
+                            onBackup(note.takeIf(String::isNotBlank), ready.mediaSelection(excluded), videoQuality)
+                        }
+                    },
+                    enabled = !busy && post != null && (post.text.isNotBlank() || picked > 0),
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (busy) "排程中…" else "儲存貼文") }
+                if (videos.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            val selected = checkNotNull(post).copy(media = videos)
+                            submit { onDownloadVideos(selected, videoQuality) }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("只下載影片") }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onDownload, enabled = !busy, modifier = Modifier.weight(1f)) { Text("下載媒體") }
                 OutlinedButton(onClick = onTranscribe, enabled = !busy, modifier = Modifier.weight(1f)) { Text("轉文字") }

@@ -15,6 +15,13 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.changyow.mediadler.core.extract.UrlExtractor
 import com.changyow.mediadler.core.extract.SeriesCatalogParser
+import com.changyow.mediadler.core.model.DownloadRequest
+import com.changyow.mediadler.core.model.DownloadTarget
+import com.changyow.mediadler.core.model.FormatSelection
+import com.changyow.mediadler.core.model.MediaItem
+import com.changyow.mediadler.core.model.SourceContext
+import com.changyow.mediadler.core.model.VideoQuality
+import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.download.DownloadService
 import com.changyow.mediadler.download.PostBackupWorker
@@ -103,7 +110,8 @@ open class ShareReceiverActivity : ComponentActivity() {
                     SocialPostShareSheet(
                         platform = socialPlatform.label,
                         loadPost = { appContainer.postExtractors.getValue(socialPlatform).extract(url) },
-                        onBackup = { note, selection -> enqueuePostBackup(url, note, selection) },
+                        onBackup = { note, selection, quality -> enqueuePostBackup(url, note, selection, quality) },
+                        onDownloadVideos = { post, quality -> enqueuePostVideos(post, quality, socialPlatform) },
                         onDownload = { download = true },
                         onTranscribe = transcribe,
                         onClose = { finish() },
@@ -121,9 +129,9 @@ open class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun enqueuePostBackup(url: String, note: String?, selection: String?): String? {
+    private suspend fun enqueuePostBackup(url: String, note: String?, selection: String?, quality: VideoQuality): String? {
         return try {
-            val operation = PostBackupWorker.enqueue(this, url, note, selection)
+            val operation = PostBackupWorker.enqueue(this, url, note, selection, videoQuality = quality)
             withContext(Dispatchers.IO) { operation.result.get() }
             Toast.makeText(this, "已加入貼文備份", Toast.LENGTH_SHORT).show()
             finish()
@@ -132,6 +140,39 @@ open class ShareReceiverActivity : ComponentActivity() {
             throw cancelled
         } catch (_: Exception) {
             "無法開始貼文備份，請再試一次"
+        }
+    }
+
+    private suspend fun enqueuePostVideos(post: SocialPost, quality: VideoQuality, platform: SocialPostPlatform): String? {
+        val title = post.text.lineSequence().firstOrNull(String::isNotBlank)?.trim()?.take(80) ?: "${platform.label} 貼文"
+        val selection = FormatSelection.PostVideo(quality)
+        val source = SourceContext(post.sourceUrl, post.sourceUrl)
+        val requests = post.media.mapIndexed { index, video ->
+            val item = MediaItem(
+                sourceUrl = video.url,
+                playlistIndex = 1.takeIf { video.downloadWithYtDlp },
+                id = (index + 1).toString(),
+                title = if (post.media.size == 1) title else "$title - 影片 ${index + 1}",
+                thumbnailUrl = video.thumbnailUrl,
+                durationSeconds = null,
+                isImage = false,
+                formats = emptyList(),
+                source = source,
+                downloadTarget = if (video.downloadWithYtDlp) DownloadTarget.PAGE else DownloadTarget.DIRECT,
+                httpHeaders = video.headers,
+            )
+            DownloadRequest(item, selection)
+        }
+        return try {
+            val ids = withContext(Dispatchers.IO) { appContainer.downloadQueue.submitRequests(requests) }
+            DownloadService.start(this)
+            Toast.makeText(this, "已加入 ${ids.size} 個下載", Toast.LENGTH_SHORT).show()
+            finish()
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            "無法保存下載任務"
         }
     }
 

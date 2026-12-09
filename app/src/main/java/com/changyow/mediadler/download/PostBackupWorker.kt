@@ -20,6 +20,7 @@ import com.changyow.mediadler.MainActivity
 import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.R
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.withMediaSelection
 import kotlinx.coroutines.CancellationException
@@ -29,6 +30,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         val url = inputData.getString(URL) ?: return Result.failure()
         val note = inputData.getString(NOTE)
         val selection = inputData.getString(SELECTION)
+        val videoQuality = inputData.getString(VIDEO_QUALITY)?.let(VideoQuality::valueOf) ?: VideoQuality.BEST
         val platform = SocialPostPlatform.fromUrl(url) ?: return Result.failure()
         val container = applicationContext.appContainer
         val notificationId = id.hashCode()
@@ -56,7 +58,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 if (retryArchiveId != null) return Result.success()
                 setProgress(workDataOf(PLATFORM to platform.label))
                 val post = container.postExtractors.getValue(platform).extract(url).withMediaSelection(selection)
-                container.postArchives.save(post, note, archiveId)
+                container.postArchives.save(post, note, archiveId, videoQuality)
             }
             saved = true
             setProgress(workDataOf(PLATFORM to platform.label, PUBLISHING to true))
@@ -72,7 +74,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             val title = if (saved) "貼文已存於 App，無法寫入備份資料夾" else "${platform.label} 貼文備份失敗"
             report(notificationId, title, archivesIntent, message)
             return Result.failure(workDataOf(URL to url, NOTE to note, SELECTION to selection, FAILURE to message,
-                PLATFORM to platform.label, ARCHIVE_ID to archiveId.takeIf { saved }))
+                PLATFORM to platform.label, ARCHIVE_ID to archiveId.takeIf { saved }, VIDEO_QUALITY to videoQuality.name))
         }
     }
 
@@ -103,14 +105,22 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         const val SELECTION = "postMediaSelection"
         const val ARCHIVE_ID = "postArchiveId"
         const val PUBLISHING = "postPublishing"
+        const val VIDEO_QUALITY = "postVideoQuality"
         const val NOTE_LIMIT = 500
 
-        fun enqueue(context: Context, url: String, note: String?, selection: String? = null, retryArchiveId: String? = null): Operation {
+        fun enqueue(
+            context: Context,
+            url: String,
+            note: String?,
+            selection: String? = null,
+            retryArchiveId: String? = null,
+            videoQuality: VideoQuality = VideoQuality.BEST,
+        ): Operation {
             requireNotNull(SocialPostPlatform.fromUrl(url)) { "不支援這個貼文連結" }
             require(selection == null || selection.length <= 1_024) { "貼文媒體項目過多" }
             val request = OneTimeWorkRequestBuilder<PostBackupWorker>()
                 .setInputData(workDataOf(URL to url, NOTE to note?.trim()?.take(NOTE_LIMIT), SELECTION to selection,
-                    ARCHIVE_ID to retryArchiveId))
+                    ARCHIVE_ID to retryArchiveId, VIDEO_QUALITY to videoQuality.name))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG)
                 .build()

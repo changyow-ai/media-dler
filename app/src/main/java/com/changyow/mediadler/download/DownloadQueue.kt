@@ -519,6 +519,7 @@ class DownloadQueue(
     private fun labelFor(selection: FormatSelection): String = when (selection) {
         FormatSelection.BestVideo -> "Best"
         is FormatSelection.CappedVideo -> "${selection.maxHeight}p"
+        is FormatSelection.PostVideo -> selection.quality.maxHeight?.let { "${it}p" } ?: "Best"
         is FormatSelection.Audio -> selection.audioFormat.ext.uppercase()
         is FormatSelection.SpecificFormat -> selection.format.label
         FormatSelection.ImageOriginal -> "Image"

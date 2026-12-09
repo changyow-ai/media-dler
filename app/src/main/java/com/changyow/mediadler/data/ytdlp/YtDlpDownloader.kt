@@ -214,6 +214,12 @@ class YtDlpDownloader(
                 }
             } else AdCleanupResult(produced, 0, 0.0)
             cleaned.useForPublication(produced, { publisher.hasPublicationRecord(processId) }) { file ->
+                val selection = request.selection
+                if (selection is FormatSelection.PostVideo) {
+                    engine.capVideoResolution(file, selection.quality) {
+                        reportProgress(DownloadProgress(DownloadPhase.PROCESSING, detail = "正在調整影片畫質"))
+                    }
+                }
                 if (request.skipAdAnalysis) AdWorkPolicy.requireFullContentArtifact(taskDirectory, file.path)
                 AdWorkPolicy.requireRecoveryCompatible(workRoot, processId, request.skipAdAnalysis)
                 val saving = when {

@@ -1,5 +1,6 @@
 package com.changyow.mediadler.data.post
 
+import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.ytdlp.EngineInitializer
 import java.io.File
 import java.io.OutputStream
@@ -49,7 +50,12 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     private val mutations = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun save(post: SocialPost, note: String? = null, id: String = UUID.randomUUID().toString()): PostArchive =
+    suspend fun save(
+        post: SocialPost,
+        note: String? = null,
+        id: String = UUID.randomUUID().toString(),
+        videoQuality: VideoQuality = VideoQuality.BEST,
+    ): PostArchive =
         withContext(Dispatchers.IO) {
             require(ID.matches(id))
             val destination = File(root, id)
@@ -72,7 +78,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
                         PostMediaKind.VIDEO -> "video-${(++videoCount).toString().padStart(2, '0')}"
                     }
                     try {
-                        downloader.save(media, mediaDir, name)
+                        downloader.save(media, mediaDir, name, videoQuality)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {

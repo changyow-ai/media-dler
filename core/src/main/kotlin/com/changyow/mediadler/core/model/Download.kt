@@ -49,6 +49,7 @@ val DownloadStatus.isTerminal: Boolean
 @Serializable sealed interface FormatSelection {
     @Serializable data object BestVideo : FormatSelection
     @Serializable data class CappedVideo(val maxHeight: Int) : FormatSelection
+    @Serializable data class PostVideo(val quality: VideoQuality) : FormatSelection
     @Serializable data class SpecificFormat(val format: MediaFormat) : FormatSelection
     @Serializable data class Audio(val audioFormat: AudioFormat) : FormatSelection
     @Serializable data object ImageOriginal : FormatSelection

@@ -1,12 +1,17 @@
 package com.changyow.mediadler.data.ytdlp
 
 import android.app.Application
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.core.transcribe.FfmpegPcm
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.YoutubeDLResponse
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -220,10 +225,40 @@ class EngineInitializer(private val application: Application) {
     suspend fun decodeAudioRange(input: File, output: File, startMs: Long, endMs: Long) {
         require(input.isFile && input.canRead()) { "無法讀取轉錄音訊" }
         require(output.parentFile?.isDirectory == true) { "PCM 暫存目錄不存在" }
-        val arguments = FfmpegPcm.arguments(input, output, startMs, endMs)
+        executeFfmpeg(FfmpegPcm.arguments(input, output, startMs, endMs))
+    }
+
+    internal suspend fun capVideoResolution(file: File, quality: VideoQuality, onResizing: () -> Unit = {}) {
+        val limit = quality.maxHeight ?: return
+        val extractor = MediaExtractor()
+        val resolution = try {
+            extractor.setDataSource(file.absolutePath)
+            val video = (0 until extractor.trackCount).asSequence().map(extractor::getTrackFormat)
+                .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+            checkNotNull(video) { "無法讀取影片解析度" }
+            minOf(video.getInteger(MediaFormat.KEY_WIDTH), video.getInteger(MediaFormat.KEY_HEIGHT))
+        } finally {
+            extractor.release()
+        }
+        if (resolution <= limit) return
+        onResizing()
+        val output = File.createTempFile(".quality-", ".mp4", file.parentFile)
+        try {
+            val scale = "scale=w='if(lte(iw,ih),$limit,-2)':h='if(lte(iw,ih),-2,$limit)'"
+            executeFfmpeg(listOf("-nostdin", "-v", "error", "-y", "-i", file.absolutePath,
+                "-map", "0:V:0", "-map", "0:a?", "-vf", scale, "-c:v", "libx264", "-preset", "veryfast",
+                "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", output.absolutePath))
+            check(output.length() > 0) { "無法調整影片解析度" }
+            currentCoroutineContext().ensureActive()
+            Files.move(output.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            output.delete()
+        }
+    }
+
+    private suspend fun executeFfmpeg(arguments: List<String>) {
         executeNative { paths, process ->
-            check(paths.ffmpeg.canExecute()) { "音訊解碼引擎不完整" }
-            // No shell and no interpolated code: source/output paths are positional arguments.
+            check(paths.ffmpeg.canExecute()) { "FFmpeg 引擎不完整" }
             process.execute(listOf("-c", "import os, sys; os.execv(sys.argv[1], sys.argv[1:])",
                 paths.ffmpeg.absolutePath) + arguments) {}
         }
