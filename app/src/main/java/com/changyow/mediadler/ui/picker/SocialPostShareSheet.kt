@@ -121,6 +121,7 @@ internal fun SocialPostShareSheet(
             if (post != null) {
                 post.author?.let { author -> item { Text(author, style = MaterialTheme.typography.titleMedium) } }
                 if (post.text.isNotBlank()) item { Text(post.text, style = MaterialTheme.typography.bodyMedium) }
+                post.article?.let { article -> item { Text(article.title, style = MaterialTheme.typography.titleMedium) } }
                 if (post.media.isNotEmpty()) item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("媒體 · 已選 $picked / ${post.media.size}", modifier = Modifier.weight(1f))
@@ -204,7 +205,7 @@ internal fun SocialPostShareSheet(
                             onBackup(note.takeIf(String::isNotBlank), ready.mediaSelection(excluded), videoQuality)
                         }
                     },
-                    enabled = !busy && post != null && (post.text.isNotBlank() || picked > 0),
+                    enabled = !busy && post != null && (post.text.isNotBlank() || post.article != null || picked > 0),
                     modifier = Modifier.weight(1f),
                 ) { Text(if (busy) "排程中…" else "儲存貼文") }
                 if (videos.isNotEmpty()) {

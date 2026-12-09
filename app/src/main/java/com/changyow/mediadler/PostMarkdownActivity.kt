@@ -6,9 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
-import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -37,16 +37,19 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import androidx.documentfile.provider.DocumentFile
+import com.changyow.mediadler.data.post.POST_ARTICLE_MARKDOWN_NAME
 import com.changyow.mediadler.data.post.PostMarkdownDocument
+import com.changyow.mediadler.data.post.readOwnedPostVideoNames
 import com.changyow.mediadler.data.post.readPostMarkdown
 import com.changyow.mediadler.data.post.toDocument
+import com.changyow.mediadler.data.storage.requireSafChildren
 import com.changyow.mediadler.ui.post.PostMarkdownView
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import java.io.File
@@ -96,22 +99,35 @@ open class PostMarkdownActivity : ComponentActivity() {
     @Composable
     private fun ManagedArchive(id: String) {
         val store = appContainer.postArchives
+        var showingArticle by rememberSaveable(id) { mutableStateOf(false) }
+        var articleRequested by rememberSaveable(id) { mutableStateOf(false) }
         val document by produceState<Result<PostMarkdownDocument>?>(null, id) {
             value = readDocument {
                 checkNotNull(store.load(id)) { "找不到貼文備份" }.toDocument(store)
             }
         }
+        val article by produceState<Result<PostMarkdownDocument>?>(null, id, articleRequested) {
+            if (articleRequested) value = readDocument {
+                val file = checkNotNull(store.articleMarkdownFile(id)) { "找不到文章 Markdown" }
+                val images = createPreviewDirectory()
+                readPostMarkdown(file.inputStream(), file.name, images) { name ->
+                    store.mediaFile(id, "media/$name")?.let(Uri::fromFile)
+                }
+            }
+        }
+        BackHandler(enabled = showingArticle) { showingArticle = false }
+        val readerState = rememberSaveableStateHolder()
         val scope = rememberCoroutineScope()
         val messages = remember { SnackbarHostState() }
         var exporting by remember { mutableStateOf(false) }
-        val writeExport: (Uri?, Boolean) -> Unit = { uri, withVideos ->
+        val writeExport: (Uri?, Boolean) -> Unit = { uri, asZip ->
             if (uri != null) scope.launch {
                 exporting = true
                 var complete = false
                 val result = try {
                     readDocument {
                         checkNotNull(contentResolver.openOutputStream(uri)) { "無法開啟匯出檔案" }.use { output ->
-                            if (withVideos) store.exportZip(id, output)
+                            if (asZip) store.exportZip(id, output)
                             else checkNotNull(store.markdownFile(id)) { "找不到貼文備份的 Markdown" }
                                 .inputStream().use { it.copyTo(output) }
                         }
@@ -132,22 +148,26 @@ open class PostMarkdownActivity : ComponentActivity() {
         val exportMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
             writeExport(it, false)
         }
-        val withVideos = document?.getOrNull()?.attachments?.any { it.isVideo } == true
+        val opened = document?.getOrNull()
+        val asZip = opened?.let { it.articleTitle != null || it.attachments.any { item -> item.isVideo } } == true
         val name = "social-post-${id.take(8)}"
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("貼文備份") },
-                    navigationIcon = { BackButton(::finish) },
+                    title = {
+                        val title = if (showingArticle) article?.getOrNull()?.title ?: opened?.articleTitle else opened?.title
+                        Text(title ?: "貼文備份", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
                     actions = {
                         TextButton(
                             onClick = {
-                                if (withVideos) exportZip.launch("$name.zip") else exportMarkdown.launch("$name.md")
+                                if (asZip) exportZip.launch("$name.zip") else exportMarkdown.launch("$name.md")
                             },
                             enabled = document?.isSuccess == true && !exporting,
-                        ) { Text(if (exporting) "匯出中…" else if (withVideos) "匯出 ZIP" else "匯出 Markdown") }
-                        ShareBackupButton(name, withVideos, messages, enabled = document?.isSuccess == true && !exporting) { output ->
-                            if (withVideos) store.exportZip(id, output)
+                        ) { Text(if (exporting) "匯出中…" else if (asZip) "匯出 ZIP" else "匯出 Markdown") }
+                        ShareBackupButton(name, asZip, messages, enabled = document?.isSuccess == true && !exporting) { output ->
+                            if (asZip) store.exportZip(id, output)
                             else checkNotNull(store.markdownFile(id)) { "找不到貼文備份的 Markdown" }
                                 .inputStream().use { it.copyForShare(output) }
                         }
@@ -156,7 +176,14 @@ open class PostMarkdownActivity : ComponentActivity() {
             },
             snackbarHost = { SnackbarHost(messages) },
         ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) { DocumentContent(document) }
+            Box(Modifier.padding(padding).fillMaxSize()) {
+                readerState.SaveableStateProvider(showingArticle) {
+                    DocumentContent(if (showingArticle) article else document) {
+                        articleRequested = true
+                        showingArticle = true
+                    }
+                }
+            }
         }
     }
 
@@ -164,40 +191,75 @@ open class PostMarkdownActivity : ComponentActivity() {
     @Composable
     private fun ExternalDocument(markdown: Uri, parent: Uri?) {
         var selectedFolder by rememberSaveable(markdown) { mutableStateOf<Uri?>(null) }
+        var showingArticle by rememberSaveable(markdown) { mutableStateOf(false) }
+        var articleRequested by rememberSaveable(markdown) { mutableStateOf(false) }
+        var openArticleAfterPicking by rememberSaveable(markdown) { mutableStateOf(false) }
         val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null) selectedFolder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
-        }
-        val document by produceState<Result<PostMarkdownDocument>?>(null, markdown, selectedFolder) {
-            value = null
-            value = readDocument {
-                val name = contentResolver.query(markdown, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
-                }
-                check(name?.endsWith(".md", ignoreCase = true) == true || intent.type in MARKDOWN_TYPES) { "無法辨識 Markdown 檔案" }
-                val images = File(previewDirectory, UUID.randomUUID().toString())
-                check(images.mkdirs()) { "無法建立圖片預覽" }
-                readPostMarkdown(contentResolver, markdown, name ?: "貼文備份.md", images) {
-                    val folder = selectedFolder ?: parent
-                    if (folder == null) emptyMap()
-                    else videosIn(folder, markdownName = name, verifyFolder = selectedFolder != null)
+            if (uri != null) {
+                selectedFolder = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+                if (openArticleAfterPicking) {
+                    articleRequested = true
+                    showingArticle = true
                 }
             }
+            openArticleAfterPicking = false
         }
+        val files by produceState<Result<ExternalPost>?>(null, markdown, parent, selectedFolder) {
+            value = null
+            value = readDocument {
+                val displayName = contentResolver.query(markdown, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+                check(displayName?.endsWith(".md", ignoreCase = true) == true || intent.type in MARKDOWN_TYPES) { "無法辨識 Markdown 檔案" }
+                val name = displayName ?: "貼文備份.md"
+                val folder = selectedFolder ?: parent
+                val children = folder?.let { runCatching { contentResolver.requireSafChildren(it) }.getOrDefault(emptyList()) }.orEmpty()
+                val siblings = children.takeIf { selectedFolder == null || it.any { item -> item.name == name && !item.isDirectory } }.orEmpty()
+                val media = siblings.firstOrNull { it.name == "media" && it.isDirectory }
+                val videos = media?.let { runCatching { contentResolver.requireSafChildren(it.uri) }.getOrDefault(emptyList()) }.orEmpty()
+                    .filter { !it.isDirectory && SHARE_VIDEO_NAME.matches(it.name) }.associate { it.name to it.uri }
+                val document = readExternalMarkdown(markdown, name, videos)
+                val articleUri = document.articleTitle?.let {
+                    siblings.firstOrNull { it.name == POST_ARTICLE_MARKDOWN_NAME && !it.isDirectory }?.uri
+                }
+                ExternalPost(document, name, articleUri, videos)
+            }
+        }
+        val opened = files?.getOrNull()
+        val article by produceState<Result<PostMarkdownDocument>?>(null, articleRequested, files) {
+            value = null
+            if (articleRequested && files != null) value = readDocument {
+                val post = checkNotNull(opened) { "找不到貼文備份" }
+                val uri = checkNotNull(post.articleUri) { "找不到文章 Markdown" }
+                readExternalMarkdown(uri, POST_ARTICLE_MARKDOWN_NAME, post.videos)
+            }
+        }
+        BackHandler(enabled = showingArticle) { showingArticle = false }
+        val readerState = rememberSaveableStateHolder()
         val messages = remember { SnackbarHostState() }
-        val opened = document?.getOrNull()
-        val videos = opened?.attachments?.filter { it.isVideo }?.map { it.uri }.orEmpty()
+        val document = if (showingArticle) article else files?.map { it.document }
+        val missingVideo = (opened?.document?.attachments.orEmpty() + article?.getOrNull()?.attachments.orEmpty())
+            .any { it.isVideo && it.uri == null }
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(opened?.title ?: "貼文備份", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    navigationIcon = { BackButton(::finish) },
+                    title = {
+                        val title = document?.getOrNull()?.title ?: opened?.document?.articleTitle?.takeIf { showingArticle }
+                        Text(title ?: "貼文備份", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
                     actions = {
-                        if (videos.any { it == null }) {
-                            TextButton(onClick = { pickFolder.launch(null) }) { Text("選擇影片資料夾") }
+                        if (missingVideo || (showingArticle && article?.isFailure == true)) {
+                            TextButton(onClick = { pickFolder.launch(null) }) {
+                                Text(if (opened?.document?.articleTitle == null) "選擇影片資料夾" else "選擇備份資料夾")
+                            }
                         }
-                        if (opened != null && videos.none { it == null }) {
-                            ShareBackupButton(opened.title, videos.isNotEmpty(), messages) { output ->
-                                copyExternalForShare(markdown, videos.distinct(), output, opened.title)
+                        if (opened != null && !missingVideo && (opened.document.articleTitle == null || opened.articleUri != null)) {
+                            val withVideos = opened.document.attachments.any { it.isVideo }
+                            val shareName = if (opened.filename == POST_ARTICLE_MARKDOWN_NAME) opened.filename.substringBeforeLast('.')
+                                else opened.document.title
+                            ShareBackupButton(shareName, withVideos || opened.articleUri != null, messages) { output ->
+                                copyExternalForShare(markdown, opened, output, shareName)
                             }
                         }
                     },
@@ -206,38 +268,42 @@ open class PostMarkdownActivity : ComponentActivity() {
             snackbarHost = { SnackbarHost(messages) },
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
-                DocumentContent(document)
+                readerState.SaveableStateProvider(showingArticle) {
+                    DocumentContent(document) {
+                        if (opened?.articleUri != null) {
+                            articleRequested = true
+                            showingArticle = true
+                        } else {
+                            openArticleAfterPicking = true
+                            pickFolder.launch(null)
+                        }
+                    }
+                }
             }
         }
     }
 
-    private fun videosIn(folder: Uri, markdownName: String?, verifyFolder: Boolean): Map<String, Uri> = runCatching {
-        val children = documentChildren(folder)
-        if (verifyFolder && children.none { it.name == markdownName && !it.directory }) return emptyMap()
-        val media = children.firstOrNull { it.name == "media" && it.directory } ?: return emptyMap()
-        documentChildren(media.uri).filter { !it.directory && SHARE_VIDEO_NAME.matches(it.name) }.associate { it.name to it.uri }
-    }.getOrDefault(emptyMap())
-
-    private fun documentChildren(folder: Uri): List<ChildDocument> {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(folder))
-        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
-        return contentResolver.query(children, columns, null, null, null)?.use { rows ->
-            buildList {
-                while (rows.moveToNext()) {
-                    val name = rows.getString(1) ?: continue
-                    val uri = DocumentsContract.buildDocumentUriUsingTree(folder, rows.getString(0))
-                    add(ChildDocument(name, uri, rows.getString(2) == Document.MIME_TYPE_DIR))
-                }
-            }
-        }.orEmpty()
+    private suspend fun readExternalMarkdown(uri: Uri, name: String, videos: Map<String, Uri>): PostMarkdownDocument {
+        val images = createPreviewDirectory()
+        val input = checkNotNull(contentResolver.openInputStream(uri)) { "無法開啟 Markdown" }
+        return readPostMarkdown(input, name, images, videos::get)
     }
 
-    private data class ChildDocument(val name: String, val uri: Uri, val directory: Boolean)
+    private fun createPreviewDirectory(): File = File(previewDirectory, UUID.randomUUID().toString()).also {
+        check(it.mkdirs()) { "無法建立圖片預覽" }
+    }
+
+    private data class ExternalPost(
+        val document: PostMarkdownDocument,
+        val filename: String,
+        val articleUri: Uri?,
+        val videos: Map<String, Uri>,
+    )
 
     @Composable
     private fun ShareBackupButton(
         name: String,
-        withVideos: Boolean,
+        asZip: Boolean,
         messages: SnackbarHostState,
         enabled: Boolean = true,
         write: suspend (OutputStream) -> Unit,
@@ -250,15 +316,15 @@ open class PostMarkdownActivity : ComponentActivity() {
                 scope.launch {
                     sharing = true
                     val success = try {
-                        val file = withContext(Dispatchers.IO) { stageShareFile(name, withVideos, write) }
+                        val file = withContext(Dispatchers.IO) { stageShareFile(name, asZip, write) }
                         val uri = FileProvider.getUriForFile(this@PostMarkdownActivity, "$packageName.post-share", file)
                         val send = Intent(Intent.ACTION_SEND).apply {
-                            type = if (withVideos) "application/zip" else "text/markdown"
+                            type = if (asZip) "application/zip" else "text/markdown"
                             putExtra(Intent.EXTRA_STREAM, uri)
                             clipData = ClipData.newRawUri(file.name, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        startActivity(Intent.createChooser(send, if (withVideos) "分享貼文存檔" else "分享 Markdown"))
+                        startActivity(Intent.createChooser(send, if (asZip) "分享貼文存檔" else "分享 Markdown"))
                         true
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -276,14 +342,14 @@ open class PostMarkdownActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun stageShareFile(name: String, withVideos: Boolean, write: suspend (OutputStream) -> Unit): File {
+    private suspend fun stageShareFile(name: String, asZip: Boolean, write: suspend (OutputStream) -> Unit): File {
         val root = File(cacheDir, "post-shares")
         check(root.mkdirs() || root.isDirectory) { "無法建立分享資料夾" }
         val staleBefore = System.currentTimeMillis() - SHARE_CACHE_AGE_MS
         root.listFiles().orEmpty().filter { it.name.startsWith("share-") && it.lastModified() < staleBefore }
             .forEach(File::deleteRecursively)
         val directory = Files.createTempDirectory(root.toPath(), "share-").toFile()
-        val extension = if (withVideos) "zip" else "md"
+        val extension = if (asZip) "zip" else "md"
         val destination = File(directory, "${safeShareName(name)}.$extension")
         var complete = false
         try {
@@ -297,29 +363,34 @@ open class PostMarkdownActivity : ComponentActivity() {
 
     private suspend fun copyExternalForShare(
         markdown: Uri,
-        videos: List<Uri?>,
+        post: ExternalPost,
         output: OutputStream,
-        title: String = "post",
+        name: String,
     ) {
-        val input = checkNotNull(contentResolver.openInputStream(markdown)) { "找不到貼文備份的 Markdown" }
-        input.use {
-            if (videos.isEmpty()) {
-                input.copyForShare(output)
-                return
-            }
-            ZipOutputStream(output).use { zip ->
-                zip.putNextEntry(ZipEntry("${safeShareName(title)}.md"))
-                input.copyForShare(zip)
+        val videos = post.document.attachments.mapNotNull { it.videoName }.toMutableSet()
+        val article = post.articleUri
+        if (article != null) {
+            videos += readOwnedPostVideoNames(checkNotNull(contentResolver.openInputStream(article)) { "找不到文章 Markdown" })
+        }
+        if (article == null && videos.isEmpty()) {
+            checkNotNull(contentResolver.openInputStream(markdown)) { "找不到貼文備份的 Markdown" }.use { it.copyForShare(output) }
+            return
+        }
+        ZipOutputStream(output).use { zip ->
+            zip.putNextEntry(ZipEntry(if (article != null) "post.md" else "${safeShareName(name)}.md"))
+            checkNotNull(contentResolver.openInputStream(markdown)) { "找不到貼文備份的 Markdown" }.use { it.copyForShare(zip) }
+            zip.closeEntry()
+            if (article != null) {
+                zip.putNextEntry(ZipEntry(POST_ARTICLE_MARKDOWN_NAME))
+                checkNotNull(contentResolver.openInputStream(article)) { "找不到文章 Markdown" }.use { it.copyForShare(zip) }
                 zip.closeEntry()
-                zip.setLevel(Deflater.NO_COMPRESSION)
-                for (attachment in videos) {
-                    val uri = checkNotNull(attachment) { "找不到貼文備份的影片" }
-                    val name = DocumentFile.fromSingleUri(this, uri)?.name?.takeIf(SHARE_VIDEO_NAME::matches)
-                    checkNotNull(name) { "無法確認貼文影片檔名" }
-                    zip.putNextEntry(ZipEntry("media/$name"))
-                    checkNotNull(contentResolver.openInputStream(uri)) { "無法開啟貼文影片" }.use { it.copyForShare(zip) }
-                    zip.closeEntry()
-                }
+            }
+            zip.setLevel(Deflater.NO_COMPRESSION)
+            for (videoName in videos) {
+                val uri = checkNotNull(post.videos[videoName]) { "找不到貼文備份的影片" }
+                zip.putNextEntry(ZipEntry("media/$videoName"))
+                checkNotNull(contentResolver.openInputStream(uri)) { "無法開啟貼文影片" }.use { it.copyForShare(zip) }
+                zip.closeEntry()
             }
         }
     }
@@ -344,9 +415,9 @@ open class PostMarkdownActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun DocumentContent(result: Result<PostMarkdownDocument>?) {
+    private fun DocumentContent(result: Result<PostMarkdownDocument>?, onOpenArticle: () -> Unit) {
         val document = result?.getOrNull()
-        if (document != null) PostMarkdownView(document)
+        if (document != null) PostMarkdownView(document, onOpenArticle)
         else StatusContent(result?.exceptionOrNull()?.message)
     }
 

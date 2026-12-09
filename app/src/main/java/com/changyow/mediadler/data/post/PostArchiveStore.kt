@@ -26,6 +26,9 @@ data class PostArchiveMedia(val relativePath: String, val mimeType: String) {
 }
 
 @Serializable
+data class PostArchiveArticle(val title: String, val mediaPaths: List<String>)
+
+@Serializable
 data class PostArchive(
     val id: String,
     val sourceUrl: String,
@@ -36,7 +39,11 @@ data class PostArchive(
     val media: List<PostArchiveMedia>,
     val missingImages: Int = 0,
     val missingVideos: Int = 0,
+    val article: PostArchiveArticle? = null,
 ) {
+    val mainMedia: List<PostArchiveMedia>
+        get() = if (article == null) media else media.filter { it.relativePath !in article.mediaPaths }
+
     val mediaWarning: String?
         get() = listOfNotNull(
             "${missingImages} 張圖片".takeIf { missingImages > 0 },
@@ -60,7 +67,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
             require(ID.matches(id))
             val destination = File(root, id)
             readArchive(destination)?.let { return@withContext it }
-            check(post.text.isNotBlank() || post.media.isNotEmpty()) { "找不到可備份的貼文內容" }
+            check(post.text.isNotBlank() || post.media.isNotEmpty() || post.article != null) { "找不到可備份的貼文內容" }
             check(root.mkdirs() || root.isDirectory) { "無法建立貼文備份資料夾" }
             val staged = Files.createTempDirectory(root.toPath(), ".pending-").toFile()
             try {
@@ -78,7 +85,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
                         PostMediaKind.VIDEO -> "video-${(++videoCount).toString().padStart(2, '0')}"
                     }
                     try {
-                        downloader.save(media, mediaDir, name, videoQuality)
+                        media.url to downloader.save(media, mediaDir, name, videoQuality)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
@@ -90,15 +97,29 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
                         null
                     }
                 }
-                if (post.text.isBlank() && attachments.isEmpty()) throw mediaError ?: error("找不到可備份的貼文內容")
-                val archive = PostArchive(id, post.sourceUrl, post.text, post.author, note?.trim()?.ifEmpty { null },
-                    System.currentTimeMillis(), attachments, missingImages, missingVideos)
-                File(staged, MARKDOWN_NAME).outputStream().use { output ->
-                    val buffered = output.buffered()
-                    PostArchiveMarkdown.write(archive, staged, buffered)
-                    buffered.flush()
-                    output.fd.sync()
+                val article = post.article
+                if (post.text.isBlank() && attachments.isEmpty() && article == null) {
+                    throw mediaError ?: error("找不到可備份的貼文內容")
                 }
+                val articleUrls = article?.blocks.orEmpty().filterIsInstance<PostArticleBlock.Media>()
+                    .mapTo(mutableSetOf(), PostArticleBlock.Media::url)
+                val (articleMedia, mainMedia) = attachments.partition { (url, _) -> url in articleUrls }
+                val articleVideos = articleMedia.map { it.second }.filter(PostArchiveMedia::isVideo)
+                val archiveArticle = article?.let { PostArchiveArticle(it.title, articleVideos.map(PostArchiveMedia::relativePath)) }
+                val archive = PostArchive(id, post.sourceUrl, post.text, post.author, note?.trim()?.ifEmpty { null },
+                    System.currentTimeMillis(), mainMedia.map { it.second } + articleVideos, missingImages, missingVideos, archiveArticle)
+                if (article != null) {
+                    File(staged, POST_ARTICLE_MARKDOWN_NAME).writeMarkdown { output ->
+                        PostArchiveMarkdown.writeArticle(article, articleMedia.toMap(), staged, output)
+                    }
+                    articleMedia.map { it.second }.filterNot(PostArchiveMedia::isVideo).forEach { image ->
+                        check(File(staged, image.relativePath).delete()) { "無法清除文章圖片暫存" }
+                    }
+                    if (archive.media.isEmpty() && mediaDir.isDirectory) {
+                        check(mediaDir.delete()) { "無法清除空的媒體資料夾" }
+                    }
+                }
+                File(staged, MARKDOWN_NAME).writeMarkdown { output -> PostArchiveMarkdown.write(archive, staged, output) }
                 File(staged, METADATA_NAME).outputStream().use { output ->
                     output.write(json.encodeToString(archive).toByteArray(Charsets.UTF_8))
                     output.fd.sync()
@@ -129,6 +150,9 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     fun markdownFile(id: String): File? =
         if (ID.matches(id)) File(File(root, id), MARKDOWN_NAME).takeIf(File::isFile) else null
 
+    fun articleMarkdownFile(id: String): File? =
+        if (ID.matches(id)) File(File(root, id), POST_ARTICLE_MARKDOWN_NAME).takeIf(File::isFile) else null
+
     fun mediaFile(id: String, relativePath: String): File? =
         if (ID.matches(id) && MEDIA_PATH.matches(relativePath)) {
             File(File(root, id), relativePath).takeIf(File::isFile)
@@ -142,6 +166,10 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
             val source = checkNotNull(markdownFile(id)) { "找不到貼文備份的 Markdown" }
             ZipOutputStream(output.buffered()).use { zip ->
                 zip.copyFile(MARKDOWN_NAME, source)
+                if (archive.article != null) {
+                    val article = checkNotNull(articleMarkdownFile(id)) { "找不到文章的 Markdown" }
+                    zip.copyFile(POST_ARTICLE_MARKDOWN_NAME, article)
+                }
                 zip.setLevel(Deflater.NO_COMPRESSION)
                 archive.media.filter(PostArchiveMedia::isVideo).forEach { media ->
                     val file = checkNotNull(mediaFile(id, media.relativePath)) { "找不到貼文備份的影片" }
@@ -164,8 +192,15 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     private fun readArchive(directory: File): PostArchive? = runCatching {
         if (!File(directory, MARKDOWN_NAME).isFile) return@runCatching null
         json.decodeFromString<PostArchive>(File(directory, METADATA_NAME).readText())
-            .takeIf { it.id == directory.name }
+            .takeIf { it.id == directory.name && (it.article == null || File(directory, POST_ARTICLE_MARKDOWN_NAME).isFile) }
     }.getOrNull()
+
+    private suspend fun File.writeMarkdown(write: suspend (OutputStream) -> Unit) = outputStream().use { output ->
+        val buffered = output.buffered()
+        write(buffered)
+        buffered.flush()
+        output.fd.sync()
+    }
 
     private suspend fun ZipOutputStream.copyFile(path: String, file: File) {
         putNextEntry(ZipEntry(path))

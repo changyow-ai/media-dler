@@ -36,11 +36,16 @@ internal class PostArchivePublisher(
             val markdown = requireNotNull(archives.markdownFile(id)) { "找不到貼文備份的 Markdown" }
             val videos = archive.media.filter(PostArchiveMedia::isVideo)
             val title = archiveDisplayName(archive)
-            val folders = if (videos.isEmpty()) listOf(SOCIAL_POSTS) else listOf(SOCIAL_POSTS, title)
+            val grouped = videos.isNotEmpty() || archive.article != null
+            val folders = if (grouped) listOf(SOCIAL_POSTS, title) else listOf(SOCIAL_POSTS)
+            val article = archive.article?.let {
+                val source = requireNotNull(archives.articleMarkdownFile(id)) { "找不到 X 文章的 Markdown" }
+                Artifact(source, folders, POST_ARTICLE_MARKDOWN_NAME, MARKDOWN_MIME)
+            }
             val files = videos.map { video ->
                 val source = requireNotNull(archives.mediaFile(id, video.relativePath)) { "找不到貼文備份的影片" }
                 Artifact(source, folders + "media", source.name, video.mimeType)
-            } + Artifact(markdown, folders, if (videos.isEmpty()) "$title.md" else "post.md", MARKDOWN_MIME)
+            } + listOfNotNull(article, Artifact(markdown, folders, if (grouped) "post.md" else "$title.md", MARKDOWN_MIME))
 
             // The first file's durable record also pins the destination for the full archive.
             // A settings change cannot split a recovering archive across public directories.
@@ -81,7 +86,7 @@ internal class PostArchivePublisher(
             val archive = archives.load(id) ?: return@withLock !directory.exists()
 
             try {
-                val fileCount = archive.media.count(PostArchiveMedia::isVideo) + 1
+                val fileCount = archive.media.count(PostArchiveMedia::isVideo) + if (archive.article == null) 1 else 2
                 for (index in 0 until fileCount) {
                     val artifact = journal(index).read(id) ?: continue
                     val removed = when (artifact.mode) {
@@ -123,7 +128,7 @@ internal class PostArchivePublisher(
         val nameWhitespace = Regex("""\s+""")
 
         fun archiveDisplayName(archive: PostArchive): String {
-            val summary = archive.text.lineSequence().firstOrNull(String::isNotBlank)
+            val summary = archive.text.lineSequence().firstOrNull(String::isNotBlank) ?: archive.article?.title
             val title = listOfNotNull(archive.author, summary).joinToString(" ")
                 .replace(unsafeNameCharacters, " ").replace(nameWhitespace, " ")
                 .trim().take(64).trimEnd { it.isHighSurrogate() || it == ' ' || it == '.' }.trimStart('.')

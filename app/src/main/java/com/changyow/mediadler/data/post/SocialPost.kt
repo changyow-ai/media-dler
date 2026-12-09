@@ -9,7 +9,15 @@ data class SocialPost(
     val text: String,
     val author: String? = null,
     val media: List<PostMedia> = emptyList(),
+    val article: PostArticle? = null,
 )
+
+data class PostArticle(val sourceUrl: String, val title: String, val blocks: List<PostArticleBlock>)
+
+sealed interface PostArticleBlock {
+    data class Text(val markdown: String) : PostArticleBlock
+    data class Media(val url: String) : PostArticleBlock
+}
 
 data class PostMedia(
     val url: String,

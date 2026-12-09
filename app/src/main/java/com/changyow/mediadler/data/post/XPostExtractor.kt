@@ -1,6 +1,7 @@
 package com.changyow.mediadler.data.post
 
 import com.changyow.mediadler.data.web.SitePageClient
+import java.net.URI
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -11,13 +12,22 @@ internal class XPostExtractor(
     private val fetchInfo: PostInfoReader? = null,
 ) : PostExtractor {
     override suspend fun extract(url: String): SocialPost {
-        val id = requireNotNull(xPostId(url)) { "無法辨識 X 貼文連結" }
+        xStandaloneArticleId(url)?.let { id ->
+            val source = "https://x.com/i/article/$id"
+            val article = readArticle(source, id)
+                ?: error("無法取得 X 文章全文。請改從發佈這篇文章的公開貼文分享連結。")
+            return SocialPost(source, "", media = article.media, article = article.document)
+        }
+        val id = xArticlePostId(url) ?: requireNotNull(xPostId(url)) { "無法辨識 X 貼文連結" }
         val source = "https://x.com/i/status/$id"
         val webpage = recoverPostExtraction {
-            val page = pages.read(source, "X", "media-dler Android", allowed = { xPostId(it) == id })
-            parseXPost(page.html, source, id)
+            val page = pages.read(source, "X", X_PAGE_AGENT, allowed = { xPostId(it) == id })
+            parseXPost(page.html, source, id)?.let { parsed ->
+                parsed.copy(handle = xPageUri(page.url)?.path?.split('/')?.getOrNull(1)
+                    ?.takeUnless { it == "i" } ?: parsed.handle)
+            }
         }
-        if (webpage?.complete == true) return webpage.post
+        if (webpage?.complete == true && xArticlePostId(url) == null) return webpage.post
 
         val embed = recoverPostExtraction {
             val endpoint = "https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=en&token=${xEmbedToken(id)}"
@@ -27,50 +37,95 @@ internal class XPostExtractor(
             )
             postJsonObject(page.html)?.let { parseXPostObject(it, source, id) }
         }
-        if (webpage == null && embed?.complete == true) return embed.post
+        if (webpage == null && embed?.complete == true && xArticlePostId(url) == null) return embed.post
 
         val posts = listOfNotNull(webpage, embed)
+        val articleExpected = xArticlePostId(url) != null || posts.any(ParsedXPost::articleExpected)
         val fullText = posts.firstNotNullOfOrNull { post -> post.post.text.takeIf { it.isNotBlank() && !post.textTruncated } }
         val bestText = fullText ?: posts.maxByOrNull { it.post.text.length }?.post?.text.orEmpty()
         val bestMedia = posts.maxByOrNull { it.post.media.size }?.post?.media.orEmpty()
         val expected = maxOf(webpage?.expectedMedia ?: 0, embed?.expectedMedia ?: 0)
-        val needsFallback = (bestText.isBlank() && bestMedia.isEmpty()) || bestMedia.size < expected ||
+        val needsFallback = (!articleExpected && bestText.isBlank() && bestMedia.isEmpty()) || bestMedia.size < expected ||
             (fullText == null && posts.any(ParsedXPost::textTruncated))
         val fallback = if (needsFallback) readYtDlpPost(fetchInfo, source) else null
         val text = fallback?.text?.takeIf { fullText == null && it.length > bestText.length } ?: bestText
+        val link = posts.firstNotNullOfOrNull(ParsedXPost::articleLink)
+        val article = posts.firstNotNullOfOrNull(ParsedXPost::article) ?: if (articleExpected) {
+            val handle = posts.firstNotNullOfOrNull(ParsedXPost::handle)?.takeIf(xHandle::matches)
+            val nativeArticleUrl = when {
+                xArticlePostId(url) != null -> "https://x.com${requireNotNull(xPageUri(url)).path}"
+                posts.any(ParsedXPost::nativeArticle) && handle != null -> "https://x.com/$handle/article/$id"
+                else -> null
+            }
+            val full = nativeArticleUrl?.let { readArticle(it, link?.let(::xStandaloneArticleId)) }
+                ?: link?.takeUnless { it == nativeArticleUrl }?.let { readArticle(it, xStandaloneArticleId(it)) }
+            checkNotNull(full) { "無法取得 X 文章全文。請確認文章可公開瀏覽後再試。" }
+        } else null
+        val media = fallback?.media?.takeIf { it.size > bestMedia.size } ?: bestMedia
         val result = SocialPost(
             sourceUrl = source,
             text = text,
             author = webpage?.post?.author ?: embed?.post?.author ?: fallback?.author,
-            media = fallback?.media?.takeIf { it.size > bestMedia.size } ?: bestMedia,
+            media = (media + article?.media.orEmpty()).distinctBy(PostMedia::url),
+            article = article?.document,
         )
-        check((result.text.isNotBlank() || result.media.isNotEmpty()) && result.media.size >= expected) {
+        check((result.text.isNotBlank() || result.media.isNotEmpty() || result.article != null) && media.size >= expected) {
             "無法取得 X 貼文的完整內容或附件。請確認貼文可公開瀏覽後再試。"
         }
         return result
     }
 
+    private suspend fun readArticle(url: String, articleId: String?): ParsedXArticle? = recoverPostExtraction {
+        val statusId = xArticlePostId(url)
+        val page = pages.read(url, "X", X_PAGE_AGENT, allowed = {
+            (articleId != null && xStandaloneArticleId(it) == articleId) ||
+                (xArticlePostId(it) != null && (statusId == null || xArticlePostId(it) == statusId))
+        })
+        parseXArticlePage(page.html, page.url, articleId ?: xStandaloneArticleId(page.url), statusId)
+    }
+
     companion object {
-        fun isSupported(url: String): Boolean = xPostId(url) != null
+        fun isSupported(url: String): Boolean =
+            xPostId(url) != null || xArticlePostId(url) != null || xStandaloneArticleId(url) != null
     }
 }
 
-internal data class ParsedXPost(val post: SocialPost, val expectedMedia: Int, val textTruncated: Boolean) {
-    val complete: Boolean get() = !textTruncated && post.media.size >= expectedMedia
+internal data class ParsedXPost(
+    val post: SocialPost,
+    val expectedMedia: Int,
+    val textTruncated: Boolean,
+    val handle: String?,
+    val nativeArticle: Boolean,
+    val articleLink: String?,
+    val article: ParsedXArticle?,
+) {
+    val articleExpected: Boolean get() = nativeArticle || articleLink != null
+    val complete: Boolean get() = !textTruncated && !articleExpected && post.media.size >= expectedMedia
 }
 
+private const val X_PAGE_AGENT = "media-dler Android"
+private val xHandle = Regex("[a-zA-Z0-9_]{1,15}")
+internal val xId = Regex("[0-9]{1,20}")
 private val xPostPath = Regex("""^/(?:[a-z0-9_]+|i/web)/status/([0-9]{1,20})(?:/(?:photo|video)/[0-9]+)?/?$""", RegexOption.IGNORE_CASE)
+private val xArticlePostPath = Regex("""^/(?!i/)[a-z0-9_]{1,15}/article/([0-9]{1,20})/?$""", RegexOption.IGNORE_CASE)
+private val xStandaloneArticlePath = Regex("""^/i/article/([0-9]{1,20})/?$""", RegexOption.IGNORE_CASE)
 private val xHosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com")
 private val xPayload = Regex("""(?:\bvalue|"value")\s*:\s*("(?:[^"\\]++|\\.)*+")""")
 private val javascriptHex = Regex("""\\\\|\\x([0-9a-fA-F]{2})""")
 
-private fun xPostId(url: String): String? {
+private fun xPageUri(url: String): URI? {
     val secure = if (url.startsWith("http://", ignoreCase = true)) "https://${url.substring(7)}" else url
-    val uri = postHttpsUri(secure)?.takeIf { it.host.lowercase() in xHosts } ?: return null
-    return xPostPath.matchEntire(uri.path)?.groupValues?.get(1)
+    return postHttpsUri(secure)?.takeIf { it.host.lowercase() in xHosts }
 }
 
-internal fun parseXPost(html: String, source: String, id: String): ParsedXPost? {
+private fun xPostId(url: String): String? = xPageUri(url)?.path?.let(xPostPath::matchEntire)?.groupValues?.get(1)
+
+private fun xArticlePostId(url: String): String? = xPageUri(url)?.path?.let(xArticlePostPath::matchEntire)?.groupValues?.get(1)
+
+private fun xStandaloneArticleId(url: String): String? =
+    xPageUri(url)?.path?.let(xStandaloneArticlePath::matchEntire)?.groupValues?.get(1)
+
+internal fun xPostPageObjects(html: String): Sequence<JsonObject> {
     val encoded = xPayload.findAll(html).mapNotNull { match ->
         val literal = javascriptHex.replace(match.groupValues[1]) { escape ->
             escape.groups[1]?.value?.let { "\\u00$it" } ?: escape.value
@@ -78,10 +133,12 @@ internal fun parseXPost(html: String, source: String, id: String): ParsedXPost? 
         val json = runCatching { Json.parseToJsonElement(literal) as? JsonPrimitive }.getOrNull()?.contentOrNull
         json?.let(::postJsonObject)
     }
-    return (postJsonScripts(html) + encoded)
-        .flatMap(::postNestedObjects)
-        .firstNotNullOfOrNull { parseXPostObject(it, source, id) }
+    return (postJsonScripts(html) + encoded).flatMap(::postNestedObjects)
 }
+
+internal fun parseXPost(html: String, source: String, id: String): ParsedXPost? =
+    xPostPageObjects(html)
+        .firstNotNullOfOrNull { parseXPostObject(it, source, id) }
 
 internal fun parseXPostObject(tweet: JsonObject, source: String, id: String): ParsedXPost? {
     val actualId = tweet.postString("rest_id") ?: tweet.postString("id_str")
@@ -90,21 +147,38 @@ internal fun parseXPostObject(tweet: JsonObject, source: String, id: String): Pa
     val note = tweet.postObject("note_tweet")?.let { node ->
         (node.postObject("result") ?: node).postObject("note_tweet_results")?.postObject("result")
     }
-    val article = tweet.postObject("article")?.postObject("article_results")?.postObject("result")
-    val articleBody = article?.let(::xArticleText)
+    val article = xArticleResult(tweet)
     val noteBody = note?.postString("text")
     val shortText = details.postString("full_text") ?: details.postString("text")
     val visibleText = shortText?.let { xVisibleText(it, details) }
-    val body = articleBody ?: noteBody ?: visibleText.orEmpty()
+    val body = noteBody ?: visibleText.orEmpty()
     val entities = when {
         noteBody != null -> note?.postObject("entity_set")?.postArray("urls").orEmpty()
-        else -> details.postObject("entities")?.postArray("urls").orEmpty() + details.postArray("url_entities")
+        else -> details.postObject("entities")?.postArray("urls").orEmpty() + details.postArray("url_entities") +
+            tweet.postArray("url_entities") + tweet.postObject("legacy")?.postObject("entities")?.postArray("urls").orEmpty()
     }
+    val linkedArticle = entities.filterIsInstance<JsonObject>().firstNotNullOfOrNull { entity ->
+        entity.postString("expanded_url")?.takeIf { xStandaloneArticleId(it) != null || xArticlePostId(it) != null }
+    }
+    val articleLink = article?.postString("rest_id")?.takeIf(xId::matches)
+        ?.let { "https://x.com/i/article/$it" } ?: linkedArticle?.let { "https://x.com${requireNotNull(xPageUri(it)).path}" }
     val text = entities.fold(body) { current, entry ->
         val entity = entry as? JsonObject ?: return@fold current
         val short = entity.postString("url")?.takeIf(String::isNotEmpty)
         val expanded = entity.postString("expanded_url")
-        if (short != null && expanded?.startsWith("http") == true) current.replace(short, expanded) else current
+        when {
+            short == null -> current
+            expanded != null && expanded == linkedArticle -> current.replace(short, "")
+            expanded?.startsWith("http") == true -> current.replace(short, expanded)
+            else -> current
+        }
+    }
+    val cardLink = article?.let { xRelayId(tweet.postObject("card")?.postString("id"), "Card") }
+        ?.takeIf { postHttpsUri(it)?.host.equals("t.co", ignoreCase = true) }
+    val postText = when {
+        cardLink != null -> text.replace(cardLink, "").trim()
+        article != null || articleLink != null -> text.trim()
+        else -> text
     }
 
     val graphMedia = tweet.postArray("media_entities2").mapNotNull { entry ->
@@ -125,42 +199,27 @@ internal fun parseXPostObject(tweet: JsonObject, source: String, id: String): Pa
         val video = tweet.postObject("video")?.let(::xVideo)
         photos + listOfNotNull(video)
     }
-    val articleMedia = article?.let(::xArticleMedia).orEmpty()
-    val attachments = (media + articleMedia).distinctBy(PostMedia::url)
+    val attachments = media.distinctBy(PostMedia::url)
     val author = tweet.postObject("core")?.postObject("user_results")?.postObject("result")
     val user = author?.postObject("core") ?: author?.postObject("legacy") ?: tweet.postObject("user")
     val mediaCount = if (native.isNotEmpty()) native.size else
         tweet.postArray("photos").size + if (tweet.postObject("video") != null) 1 else 0
-    if (text.isBlank() && attachments.isEmpty() && mediaCount == 0) return null
+    if (postText.isBlank() && attachments.isEmpty() && mediaCount == 0 && article == null && articleLink == null) return null
     return ParsedXPost(
         post = SocialPost(
             sourceUrl = source,
-            text = unescapePostHtml(text),
+            text = unescapePostHtml(postText),
             author = postAuthor(user?.postString("name"), user?.postString("screen_name")),
             media = attachments,
         ),
-        expectedMedia = mediaCount + attachments.size - media.distinctBy(PostMedia::url).size,
-        textTruncated = (article != null && articleBody == null) ||
-            (noteBody == null && (note?.postString("is_expandable") == "true" || details.postString("truncated") == "true")),
+        expectedMedia = mediaCount,
+        textTruncated = noteBody == null &&
+            (note?.postString("is_expandable") == "true" || details.postString("truncated") == "true"),
+        handle = user?.postString("screen_name"),
+        nativeArticle = article != null,
+        articleLink = articleLink,
+        article = article?.let { parseXArticle(it, articleLink ?: source) },
     )
-}
-
-private fun xArticleText(article: JsonObject): String? {
-    val blocks = article.postObject("content_state")?.postArray("blocks").orEmpty()
-        .mapNotNull { (it as? JsonObject)?.postString("text") }
-    val text = blocks.joinToString("\n\n").ifBlank { article.postString("plain_text").orEmpty() }
-    if (text.isBlank()) return null
-    return listOfNotNull(article.postString("title")?.takeIf(String::isNotBlank), text).joinToString("\n\n")
-}
-
-private fun xArticleMedia(article: JsonObject): List<PostMedia> {
-    val entities = article.postArray("media_entities") + article.postArray("media_entities_results") +
-        listOfNotNull(article.postObject("cover_media_results"))
-    return entities.filterIsInstance<JsonObject>().mapNotNull { entity ->
-        val result = entity.postObject("result") ?: entity
-        val info = result.postObject("media_info") ?: result
-        xVideo(info) ?: xPhoto(info.postString("original_img_url") ?: info.postString("media_url_https"))
-    }
 }
 
 private fun xVisibleText(text: String, details: JsonObject): String {
@@ -179,7 +238,7 @@ private fun xNativeMedia(node: JsonObject): PostMedia? = when (node.postString("
     else -> null
 }
 
-private fun xPhoto(url: String?): PostMedia? {
+internal fun xPhoto(url: String?): PostMedia? {
     val uri = url?.let(::postHttpsUri)?.takeIf { it.host.equals("pbs.twimg.com", true) && it.path.startsWith("/media/") }
         ?: return null
     val format = uri.query.orEmpty().split('&').firstOrNull { it.startsWith("format=") }?.substringAfter('=')
@@ -194,11 +253,11 @@ private fun xPhoto(url: String?): PostMedia? {
     return PostMedia("https://pbs.twimg.com$path?$query", PostMediaKind.IMAGE, mimeType = mime)
 }
 
-private fun xVideo(node: JsonObject): PostMedia? {
+internal fun xVideo(node: JsonObject): PostMedia? {
     val variants = node.postArray("variants").filterIsInstance<JsonObject>().mapNotNull { variant ->
         val url = variant.postString("url") ?: variant.postString("src") ?: return@mapNotNull null
         val uri = postHttpsUri(url)?.takeIf { it.host.equals("video.twimg.com", true) } ?: return@mapNotNull null
-        val bitrate = variant.postString("bitrate")?.toLongOrNull() ?: 0L
+        val bitrate = (variant.postString("bitrate") ?: variant.postString("bit_rate"))?.toLongOrNull() ?: 0L
         Triple(url, uri.path, bitrate)
     }
     val direct = variants.filter { it.second.endsWith(".mp4", true) }.maxByOrNull { it.third }

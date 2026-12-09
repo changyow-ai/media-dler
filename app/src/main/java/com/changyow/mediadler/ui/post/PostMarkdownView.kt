@@ -33,12 +33,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.changyow.mediadler.data.post.PostMarkdownAttachment
 import com.changyow.mediadler.data.post.PostMarkdownDocument
+import com.changyow.mediadler.data.post.PostMarkdownSection
 import com.changyow.mediadler.data.post.isWebLink
 import com.changyow.mediadler.ui.common.MediaPreviewDialog
 
 @Composable
-internal fun PostMarkdownView(document: PostMarkdownDocument) {
+internal fun PostMarkdownView(document: PostMarkdownDocument, onOpenArticle: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     var previewIndex by rememberSaveable(document) { mutableStateOf<Int?>(null) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -62,6 +64,9 @@ internal fun PostMarkdownView(document: PostMarkdownDocument) {
                         document.author?.let { Text("作者：$it", style = MaterialTheme.typography.bodyMedium) }
                     }
                 }
+                document.articleTitle?.let { title ->
+                    TextButton(onClick = onOpenArticle) { Text("X 文章：$title") }
+                }
                 document.sourceUrl?.takeIf(::isWebLink)?.let { url ->
                     var openError by remember(url) { mutableStateOf(false) }
                     TextButton(onClick = { openError = runCatching { uriHandler.openUri(url) }.isFailure }) {
@@ -73,26 +78,33 @@ internal fun PostMarkdownView(document: PostMarkdownDocument) {
                     Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            itemsIndexed(document.attachments) { index, attachment ->
-                val uri = attachment.uri
-                when {
-                    uri == null -> Text("${attachment.label}無法開啟", color = MaterialTheme.colorScheme.error)
-                    attachment.isVideo -> OutlinedButton(onClick = { previewIndex = index }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null)
-                        Text("播放${attachment.label}", modifier = Modifier.padding(start = 8.dp))
+            itemsIndexed(document.sections) { index, section ->
+                when (section) {
+                    is PostMarkdownSection.Paragraph -> SelectionContainer {
+                        Text(section.text, style = MaterialTheme.typography.bodyLarge)
                     }
-                    else -> AsyncImage(
-                        model = uri,
-                        contentDescription = attachment.label,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp)
-                            .clickable(onClickLabel = "放大") { previewIndex = index },
-                        contentScale = ContentScale.Fit,
-                    )
+                    is PostMarkdownAttachment -> {
+                        val uri = section.uri
+                        when {
+                            uri == null -> Text("${section.label}無法開啟", color = MaterialTheme.colorScheme.error)
+                            section.isVideo -> OutlinedButton(onClick = { previewIndex = index }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null)
+                                Text("播放${section.label}", modifier = Modifier.padding(start = 8.dp))
+                            }
+                            else -> AsyncImage(
+                                model = uri,
+                                contentDescription = section.label,
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp)
+                                    .clickable(onClickLabel = "放大") { previewIndex = index },
+                                contentScale = ContentScale.Fit,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
-    previewIndex?.let { document.attachments.getOrNull(it) }?.let { attachment ->
+    (previewIndex?.let(document.sections::getOrNull) as? PostMarkdownAttachment)?.let { attachment ->
         attachment.uri?.let { uri ->
             MediaPreviewDialog(uri, attachment.label, attachment.isVideo, onDismiss = { previewIndex = null })
         }

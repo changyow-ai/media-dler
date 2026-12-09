@@ -1,6 +1,5 @@
 package com.changyow.mediadler.data.post
 
-import android.content.ContentResolver
 import android.net.Uri
 import java.io.File
 import java.io.InputStream
@@ -15,14 +14,23 @@ internal data class PostMarkdownDocument(
     val sourceUrl: String? = null,
     val author: String? = null,
     val note: String? = null,
-    val attachments: List<PostMarkdownAttachment> = emptyList(),
+    val sections: List<PostMarkdownSection> = emptyList(),
     val mediaWarning: String? = null,
-)
+    val articleTitle: String? = null,
+) {
+    val attachments: List<PostMarkdownAttachment> get() = sections.filterIsInstance<PostMarkdownAttachment>()
+}
 
-internal data class PostMarkdownAttachment(val label: String, val uri: Uri?, val isVideo: Boolean)
+internal sealed interface PostMarkdownSection {
+    data class Paragraph(val text: String) : PostMarkdownSection
+}
+
+internal data class PostMarkdownAttachment(val label: String, val uri: Uri?, val videoName: String? = null) : PostMarkdownSection {
+    val isVideo: Boolean get() = videoName != null
+}
 
 internal fun PostArchive.toDocument(store: PostArchiveStore): PostMarkdownDocument {
-    val (videos, images) = media.partition(PostArchiveMedia::isVideo)
+    val (videos, images) = mainMedia.partition(PostArchiveMedia::isVideo)
     return PostMarkdownDocument(
         title = "貼文備份",
         text = text,
@@ -30,64 +38,83 @@ internal fun PostArchive.toDocument(store: PostArchiveStore): PostMarkdownDocume
         author = author,
         note = note,
         mediaWarning = mediaWarning,
-        attachments = images.mapIndexed { index, item ->
-            PostMarkdownAttachment("圖片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile), false)
+        articleTitle = article?.title,
+        sections = images.mapIndexed { index, item ->
+            PostMarkdownAttachment("圖片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile))
         } + videos.mapIndexed { index, item ->
-            PostMarkdownAttachment("影片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile), true)
+            PostMarkdownAttachment(
+                "影片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile),
+                item.relativePath.substringAfterLast('/'),
+            )
         },
     )
 }
 
-/** Reads the standalone Markdown produced by v0.2.4 and resolves video paths in its own folder. */
 internal suspend fun readPostMarkdown(
-    resolver: ContentResolver,
-    uri: Uri,
+    input: InputStream,
     name: String,
     images: File,
-    findVideos: () -> Map<String, Uri>,
+    findVideo: (String) -> Uri?,
 ): PostMarkdownDocument {
+    val isArticle = name == POST_ARTICLE_MARKDOWN_NAME
     val attachments = mutableListOf<PostMarkdownAttachment>()
-    val body = mutableListOf<String>()
+    val body = mutableListOf(mutableListOf<String>())
     val note = mutableListOf<String>()
     var inNote = false
     var warning: String? = null
-    val localVideos by lazy(findVideos)
+    var articleTitle: String? = null
 
-    checkNotNull(resolver.openInputStream(uri)) { "無法開啟 Markdown" }.bufferedReader().use { reader ->
+    input.bufferedReader().use { reader ->
         reader.lineSequence().forEach { line ->
             currentCoroutineContext().ensureActive()
             val video = POST_VIDEO_LINK.matchEntire(line)
             val image = POST_INLINE_IMAGE.find(line)
+            val article = if (isArticle) null else POST_ARTICLE_MARKDOWN_LINK.matchEntire(line)
             when {
                 video != null -> {
-                    val (label, name) = video.destructured
-                    attachments += PostMarkdownAttachment(label, localVideos[name], isVideo = true)
+                    val (label, filename) = video.destructured
+                    attachments += PostMarkdownAttachment(label, findVideo(filename), filename)
+                    if (isArticle) body.add(mutableListOf())
                 }
                 image != null && line.endsWith(')') -> {
                     val output = File(images, "image-${attachments.size}")
                     val decoded = decodeInlineImage(line, image.range.last + 1, output)
-                    attachments += PostMarkdownAttachment(image.groupValues[1], decoded?.let(Uri::fromFile), isVideo = false)
+                    attachments += PostMarkdownAttachment(image.groupValues[1], decoded?.let(Uri::fromFile))
+                    if (isArticle) body.add(mutableListOf())
                 }
+                article != null -> articleTitle = article.groupValues[1].unescapePostMarkdown()
                 line == "> **我的備註**" -> inNote = true
                 inNote && line.startsWith('>') -> note += line.removePrefix(">").removePrefix(" ")
                 inNote && line.isBlank() -> inNote = false
                 MEDIA_WARNING.matches(line) -> warning = line.removePrefix("> ")
                 else -> {
                     inNote = false
-                    body += line
+                    body.last() += line
                 }
             }
         }
     }
-    val (source, author) = body.removePostAttribution()
+    val (source, author) = body.lastOrNull { lines -> lines.any { postMarkdownSourceLink(it) != null } }
+        ?.removePostAttribution() ?: (null to null)
+    val articleHeading = if (isArticle) {
+        body.first().firstOrNull(String::isNotBlank)?.takeIf { it.startsWith("# ") }?.also { body.first().remove(it) }
+            ?.removePrefix("# ")?.unescapePostMarkdown()
+    } else null
+    val textBlocks = body.map { lines -> lines.joinToString("\n", transform = String::trimEnd).trim().unescapePostMarkdown() }
     return PostMarkdownDocument(
-        title = name.substringBeforeLast('.'),
-        text = body.joinToString("\n", transform = String::trimEnd).trim().unescapePostMarkdown(),
+        title = articleHeading ?: name.substringBeforeLast('.'),
+        text = if (isArticle) "" else textBlocks.single(),
         sourceUrl = source,
         author = author,
         note = note.joinToString("\n").trim().takeIf(String::isNotEmpty)?.unescapePostMarkdown(),
-        attachments = attachments,
+        sections = if (isArticle) buildList {
+            textBlocks.forEachIndexed { index, text ->
+                if (text.isNotEmpty()) add(PostMarkdownSection.Paragraph(text))
+                attachments.getOrNull(index)?.let(::add)
+            }
+        } else attachments,
         mediaWarning = warning,
+        articleTitle = articleTitle,
     )
 }
 

@@ -62,6 +62,7 @@ internal class PostArchiveLibrary(context: Context) {
         val pending = ArrayDeque<Pair<String, String?>>().apply { add(root to folderName(rootUri)) }
         val visited = mutableSetOf(root)
         val archives = mutableListOf<IndexedPostArchive>()
+        val articleFolders = mutableSetOf<Uri>()
         var remainingEntries = MAX_DOCUMENTS
         var remainingCharacters = MAX_INDEX_CHARS
         var incomplete = false
@@ -103,11 +104,12 @@ internal class PostArchiveLibrary(context: Context) {
                                 incomplete = true
                                 null
                             }
+                            if (header?.articleTitle != null) articleFolders += parentUri
                             archives += IndexedPostArchive(
                                 markdownUri = uri,
                                 parentUri = parentUri,
                                 title = name.dropLast(3),
-                                text = header?.text.orEmpty(),
+                                text = header?.text?.ifBlank { header.articleTitle.orEmpty() }.orEmpty(),
                                 author = header?.author,
                                 note = header?.note,
                                 sourceUrl = header?.sourceUrl,
@@ -127,7 +129,9 @@ internal class PostArchiveLibrary(context: Context) {
                 incomplete = true
             }
         }
-        PostArchiveLibraryIndex(treeUri, archives, incomplete = incomplete || pending.isNotEmpty())
+        PostArchiveLibraryIndex(treeUri, archives.filterNot {
+            it.title == POST_ARTICLE_MARKDOWN_NAME.removeSuffix(".md") && it.parentUri in articleFolders
+        }, incomplete = incomplete || pending.isNotEmpty())
     }
 
     suspend fun delete(treeUri: Uri, archive: IndexedPostArchive): Boolean = withContext(Dispatchers.IO) {
@@ -147,10 +151,17 @@ internal class PostArchiveLibrary(context: Context) {
             if (markdown.isDirectory || !markdown.canDelete || !markdown.name.endsWith(".md", ignoreCase = true)) {
                 return@withContext false
             }
-            val videos = readOwnedPostVideoNames(checkNotNull(resolver.openInputStream(markdown.uri)))
-            val attachments = deletableVideos(siblings, markdown, videos)
-            attachments.all { DocumentsContract.deleteDocument(resolver, it.uri) } &&
-                DocumentsContract.deleteDocument(resolver, markdown.uri)
+            val article = if (markdown.name == "post.md" && readIndexedArchiveHeader(
+                    checkNotNull(resolver.openInputStream(markdown.uri)), MAX_HEADER_CHARS,
+                ).articleTitle != null
+            ) siblings.singleOrNull { it.name == POST_ARTICLE_MARKDOWN_NAME && !it.isDirectory } else null
+            if (article?.canDelete == false) return@withContext false
+            val documents = listOfNotNull(markdown, article)
+            val videos = documents.flatMapTo(mutableSetOf()) {
+                readOwnedPostVideoNames(checkNotNull(resolver.openInputStream(it.uri)))
+            }
+            val attachments = deletableVideos(siblings, documents, videos)
+            (attachments + listOfNotNull(article, markdown)).all { DocumentsContract.deleteDocument(resolver, it.uri) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -160,7 +171,7 @@ internal class PostArchiveLibrary(context: Context) {
 
     private suspend fun deletableVideos(
         siblings: List<SafChildDocument>,
-        markdown: SafChildDocument,
+        documents: List<SafChildDocument>,
         linkedVideos: Set<String>,
     ): List<SafChildDocument> {
         if (linkedVideos.isEmpty()) return emptyList()
@@ -170,7 +181,7 @@ internal class PostArchiveLibrary(context: Context) {
         val remaining = linkedVideos.toMutableSet()
         for (sibling in siblings) {
             if (remaining.isEmpty()) return emptyList()
-            if (sibling != markdown && !sibling.isDirectory && sibling.name.endsWith(".md", ignoreCase = true)) {
+            if (sibling !in documents && !sibling.isDirectory && sibling.name.endsWith(".md", ignoreCase = true)) {
                 remaining -= sharedPostVideoNames(checkNotNull(resolver.openInputStream(sibling.uri)), remaining)
             }
         }
@@ -270,6 +281,7 @@ internal data class IndexedArchiveHeader(
     val sourceUrl: String?,
     val scannedCharacters: Int,
     val truncated: Boolean,
+    val articleTitle: String? = null,
 )
 
 /** Older and newer archives write their searchable content before any inline media. */
@@ -282,12 +294,17 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
     var inNote = false
     var scanned = 0
     var complete = false
+    var articleTitle: String? = null
 
     fun readLine(value: String) {
         when {
             value == "> **我的備註**" -> inNote = true
             inNote && value.startsWith('>') -> note += value.removePrefix(">").removePrefix(" ").trimEnd()
             inNote && value.isBlank() -> inNote = false
+            POST_ARTICLE_MARKDOWN_LINK.matches(value) -> {
+                articleTitle = POST_ARTICLE_MARKDOWN_LINK.find(value)?.groupValues?.get(1)?.unescapePostMarkdown()
+                inNote = false
+            }
             else -> {
                 inNote = false
                 body += value
@@ -336,5 +353,6 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
         sourceUrl = sourceUrl,
         scannedCharacters = scanned,
         truncated = !complete,
+        articleTitle = articleTitle,
     )
 }
