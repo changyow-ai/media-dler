@@ -1,5 +1,7 @@
 package com.changyow.mediadler.data
 
+import com.changyow.mediadler.core.extract.EightMapleUrl
+import com.changyow.mediadler.core.extract.GimyUrl
 import com.changyow.mediadler.core.model.MediaFormat
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.SourceContext
@@ -105,7 +107,7 @@ class RoutingMediaExtractorTest {
             .copy(source = SourceContext(page, page, SourceKind.EIGHT_MAPLE), episodeNumber = 4)
         val special = RecordingExtractor(Result.success(listOf(video)))
         val fallback = unusedExtractor()
-        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), special)
+        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), mapOf(EightMapleUrl to special))
             .extract(page).getOrThrow().single()
         assertEquals(video, result)
         assertEquals(listOf(page), special.urls)
@@ -117,7 +119,7 @@ class RoutingMediaExtractorTest {
         val failure = IllegalStateException("8maple 播放資料缺失")
         val fallback = unusedExtractor()
         val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(),
-            RecordingExtractor(Result.failure(failure))).extract("https://play.8maple.st/play/OD4C-2-4.html")
+            mapOf(EightMapleUrl to RecordingExtractor(Result.failure(failure)))).extract("https://play.8maple.st/play/OD4C-2-4.html")
         assertEquals(failure, result.exceptionOrNull())
         assertEquals(emptyList(), fallback.urls)
     }
@@ -127,7 +129,7 @@ class RoutingMediaExtractorTest {
         val general = media(url, "General", null, null)
         val special = unusedExtractor()
         val result = RoutingMediaExtractor(unusedExtractor(), RecordingExtractor(Result.success(listOf(general))),
-            unusedExtractor(), special).extract(url).getOrThrow().single()
+            unusedExtractor(), mapOf(EightMapleUrl to special)).extract(url).getOrThrow().single()
         assertEquals(general, result)
         assertEquals(SourceKind.GENERAL, result.source.kind)
         assertEquals(emptyList(), special.urls)
@@ -140,7 +142,7 @@ class RoutingMediaExtractorTest {
             .copy(source = SourceContext(canonical, canonical, SourceKind.GIMY))
         val special = RecordingExtractor(Result.success(listOf(video)))
         val fallback = unusedExtractor()
-        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), gimy = special)
+        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), mapOf(GimyUrl to special))
             .extract(original).getOrThrow().single()
         assertEquals(original, result.source.originalUrl)
         assertEquals(canonical, result.source.pageUrl)
@@ -153,7 +155,7 @@ class RoutingMediaExtractorTest {
         val failure = IllegalStateException("Gimy 播放器資料缺失")
         val fallback = unusedExtractor()
         val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(),
-            gimy = RecordingExtractor(Result.failure(failure))).extract("https://gimytv.io/eps/202561679-2.html")
+            mapOf(GimyUrl to RecordingExtractor(Result.failure(failure)))).extract("https://gimytv.io/eps/202561679-2.html")
         assertEquals(failure, result.exceptionOrNull())
         assertEquals(emptyList(), fallback.urls)
     }
@@ -164,7 +166,7 @@ class RoutingMediaExtractorTest {
             .copy(source = SourceContext(page, page, SourceKind.GIMY))
         val special = RecordingExtractor(Result.success(listOf(video)))
         val fallback = unusedExtractor()
-        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), gimy = special)
+        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), mapOf(GimyUrl to special))
             .extract(page).getOrThrow().single()
         assertEquals(video, result)
         assertEquals(listOf(page), special.urls)

@@ -282,8 +282,7 @@ class WeightedAdDownloadTest {
             publication = Uri.parse(output.uri)
             report.put("publication_uri", output.uri)
             val plans = work.walkTopDown().filter { it.isFile && it.name == "ad-plan.json" }.toList()
-            val expectsPlan = adPolicy == AdRemovalPolicy.WEIGHTED ||
-                adPolicy == AdRemovalPolicy.CONFIRMED_ONLY && item.source.kind == SourceKind.EIGHT_MAPLE
+            val expectsPlan = adPolicy != AdRemovalPolicy.OFF
             assertEquals("Frozen decisions must follow the task policy", if (expectsPlan) 1 else 0, plans.size)
             frozen?.let { (original, bytes) ->
                 assertEquals("Resume cannot select another work identity", original.canonicalFile, plans.single().canonicalFile)
@@ -305,8 +304,12 @@ class WeightedAdDownloadTest {
                     .put("first_concrete_progress", firstRestoredCount.get()).put("checkpoint", checkpoint))
             }
             if (plan != null) {
-                assertEquals(if (adPolicy == AdRemovalPolicy.WEIGHTED) WeightedHlsAds.POLICY
-                    else EightMapleHlsAds.POLICY, plan.getString("policy"))
+                val expectedPolicy = when {
+                    adPolicy == AdRemovalPolicy.WEIGHTED -> WeightedHlsAds.POLICY
+                    item.source.kind == SourceKind.EIGHT_MAPLE -> HlsAdCatalog.REMUX.policy
+                    else -> HlsAdCatalog.TS.policy
+                }
+                assertEquals(expectedPolicy, plan.getString("policy"))
                 report.put("skipped_ads", plan.getInt("skipped_ads"))
                     .put("skipped_seconds", plan.getDouble("skipped_ad_seconds"))
                     .put("coverage", plan.optJSONObject("coverage"))

@@ -207,6 +207,19 @@ class RuntimeTests(unittest.TestCase):
              patch.object(runtime.FeatureScanner, 'process', side_effect=fake or (lambda group: features())):
             return runtime.classify(self.input, self.catalog, self.policy, self.plan, '/ffmpeg', '/ffprobe')
 
+    def test_dense_discontinuities_keep_only_isolated_hosts_markers_and_unconfirmed_matches(self):
+        source = manifest([2] * 40)
+        for index in (5, 12, 13):
+            source = source.replace('part%d.ts' % index, 'https://other.test/%d.ts' % index)
+        source = source.replace('part25.ts', '# ppvod-ad-injected v1\npart25.ts')
+        _, regions, _ = ads.parse_manifest(source, self.original['url'])
+        plan = {'regions': [{'region_indices': [6, 7]}, {'region_indices': [30]}],
+                'groups': [{'region_indices': [6, 7]}]}
+        selected, count = runtime.indexed_candidates(regions, plan)
+        self.assertEqual(count, 35)
+        self.assertEqual([group['region_indices'] for group in runtime.candidates(selected)], [[5], [25], [30]])
+        self.assertTrue(all(r['segments'] for r in regions))
+
     def test_all_adjacent_ranges_without_four_region_limit(self):
         _, regions, _ = ads.parse_manifest(manifest([10] * 8), self.original['url'])
         groups = list(runtime.candidates(regions))
@@ -271,7 +284,7 @@ class RuntimeTests(unittest.TestCase):
         now = [0.0]
         def known(*args):
             now[0] += 4
-            return {'cost': {'elapsed_seconds': 3}, 'skipped_segment_indices': []}
+            return {'policy': ads.REMUX_POLICY, 'cost': {'elapsed_seconds': 3}, 'skipped_segment_indices': []}
         def weighted(group):
             now[0] += 2
             return features()
@@ -319,11 +332,11 @@ class RuntimeTests(unittest.TestCase):
             now[0] += .25
             return result
 
-        def known(*args):
+        def known(*args, report_progress=False):
             now[0] += 4
-            # A nested legacy population must not reset restored K/unknown/time.
-            ads._report_progress('source', [], 0, 0)
-            return {'cost': {'elapsed_seconds': 90}, 'skipped_segment_indices': []}
+            self.assertFalse(report_progress)
+            self.assertIs(ads._report_progress, original_report)
+            return {'policy': ads.REMUX_POLICY, 'cost': {'elapsed_seconds': 90}, 'skipped_segment_indices': []}
 
         with patch.object(runtime.time, 'monotonic', side_effect=lambda: now[0]), \
              patch.object(scorer, 'score_case', side_effect=score), \
@@ -761,7 +774,7 @@ class RuntimeTests(unittest.TestCase):
                  'ad_analysis_checkpoint.py': ASSETS / 'ad_analysis_checkpoint.py',
                  'hls_ad_filter.py': ASSETS / 'hls_ad_filter.py', 'hls_resume.py': ASSETS / 'hls_resume.py',
                  'hls_media_validation.py': ASSETS / 'hls_media_validation.py',
-                 'hls_ad_fingerprints.json': self.catalog,
+                 'known-catalog.json': self.catalog,
                  'probe_hls_ad_features.py': SCRIPTS / 'probe-hls-ad-features.py',
                  'score_hls_ad_features.py': SCRIPTS / 'score-hls-ad-features.py'}
         for name, source in names.items():

@@ -7,6 +7,7 @@ import com.changyow.mediadler.core.download.EpisodeSelectionPolicy
 import com.changyow.mediadler.core.download.EpisodeSelectionPolicy.Selection
 import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.SeriesCatalog
+import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.core.repo.SeriesCatalogExtractor
 import com.changyow.mediadler.core.repo.SettingsRepository
@@ -56,8 +57,18 @@ class SeriesPickerViewModel(
             try {
                 val current = settings.settings.first()
                 val catalog = extractor.extractCatalog(url).getOrThrow()
+                val preferred = when {
+                    !current.adRemovalEnabled -> emptyList()
+                    catalog.kind == SourceKind.GIMY -> listOf("優質雲", "電光雲", "銳影雲", "墨都雲")
+                    catalog.kind == SourceKind.NAIFLY -> listOf("FF", "YZ")
+                    else -> emptyList()
+                }
                 val visible = savedStateHandle.get<String>(VISIBLE_LINE)
-                    ?.takeIf { id -> catalog.lines.any { it.id == id } } ?: catalog.lines.firstOrNull()?.id
+                    ?.takeIf { id -> catalog.lines.any { it.id == id } }
+                    ?: preferred.firstNotNullOfOrNull { name ->
+                        catalog.lines.firstOrNull { it.name == name && it.episodes.isNotEmpty() }?.id
+                    }
+                    ?: catalog.lines.firstOrNull()?.id
                 val selection = EpisodeSelectionPolicy.validate(catalog, Selection(
                     savedStateHandle[SELECTED_LINE], savedStateHandle.get<ArrayList<String>>(SELECTED_URLS)?.toSet().orEmpty()))
                 val quality = savedStateHandle.get<String>(QUALITY)?.let { name ->

@@ -1,16 +1,12 @@
 package com.changyow.mediadler.data
 
-import com.changyow.mediadler.core.extract.ThreadsUrl
-import com.changyow.mediadler.core.extract.EightMapleUrl
-import com.changyow.mediadler.core.extract.GimyUrl
+import com.changyow.mediadler.core.extract.SeriesSite
 import com.changyow.mediadler.core.extract.ShopeeUrl
+import com.changyow.mediadler.core.extract.ThreadsUrl
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.repo.MediaExtractor
 
 /**
- * Sends Threads, Taiwan Shopee, Gimy and 8maple URLs to their dedicated extractors; other URLs
- * go to [fallback] (yt-dlp).
- *
  * A failed Threads extraction deliberately gets NO yt-dlp fallback: yt-dlp's
  * html5-on-embed scrapes the whole page unscoped and may return a parent post's
  * media. The one exception is an Instagram Reel link already identified inside
@@ -21,13 +17,12 @@ class RoutingMediaExtractor(
     private val threads: MediaExtractor,
     private val fallback: MediaExtractor,
     private val shopee: MediaExtractor,
-    private val eightMaple: MediaExtractor = fallback,
-    private val gimy: MediaExtractor = fallback,
+    private val series: Map<SeriesSite, MediaExtractor> = emptyMap(),
 ) : MediaExtractor {
     override suspend fun extract(url: String): Result<List<MediaItem>> {
+        val site = series.entries.firstOrNull { it.key.isSupported(url) }
         val result = when {
-            GimyUrl.isSupported(url) -> gimy.extract(url)
-            EightMapleUrl.isSupported(url) -> eightMaple.extract(url)
+            site != null -> site.value.extract(url)
             ShopeeUrl.isSupported(url) -> shopee.extract(url)
             ThreadsUrl.isSupported(url) -> threads.extract(url).fold(
                 onSuccess = { resolveLinkedReels(it) },

@@ -20,6 +20,8 @@ internal data class IndexedPostArchive(
     val parentUri: Uri,
     val title: String,
     val text: String,
+    val articleTitle: String?,
+    val mediaWarning: String?,
     val author: String?,
     val note: String?,
     val sourceUrl: String?,
@@ -109,7 +111,9 @@ internal class PostArchiveLibrary(context: Context) {
                                 markdownUri = uri,
                                 parentUri = parentUri,
                                 title = name.dropLast(3),
-                                text = header?.text?.ifBlank { header.articleTitle.orEmpty() }.orEmpty(),
+                                text = header?.text.orEmpty(),
+                                articleTitle = header?.articleTitle,
+                                mediaWarning = header?.mediaWarning,
                                 author = header?.author,
                                 note = header?.note,
                                 sourceUrl = header?.sourceUrl,
@@ -282,6 +286,7 @@ internal data class IndexedArchiveHeader(
     val scannedCharacters: Int,
     val truncated: Boolean,
     val articleTitle: String? = null,
+    val mediaWarning: String? = null,
 )
 
 /** Older and newer archives write their searchable content before any inline media. */
@@ -295,12 +300,14 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
     var scanned = 0
     var complete = false
     var articleTitle: String? = null
+    var mediaWarning: String? = null
 
     fun readLine(value: String) {
         when {
             value == "> **我的備註**" -> inNote = true
             inNote && value.startsWith('>') -> note += value.removePrefix(">").removePrefix(" ").trimEnd()
             inNote && value.isBlank() -> inNote = false
+            MEDIA_WARNING.matches(value) -> mediaWarning = value.removePrefix("> ")
             POST_ARTICLE_MARKDOWN_LINK.matches(value) -> {
                 articleTitle = POST_ARTICLE_MARKDOWN_LINK.find(value)?.groupValues?.get(1)?.unescapePostMarkdown()
                 inNote = false
@@ -354,5 +361,6 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
         scannedCharacters = scanned,
         truncated = !complete,
         articleTitle = articleTitle,
+        mediaWarning = mediaWarning,
     )
 }

@@ -164,4 +164,4 @@ internal fun String.unescapePostMarkdown() = replace("&lt;", "<").replace("&gt;"
 internal val POST_VIDEO_LINK = Regex("""^\[(影片 \d+)\]\(media/(video-\d{2,}\.mp4)\)$""")
 internal val POST_INLINE_IMAGE = Regex("""^!\[(圖片 \d+)\]\(data:image/[a-zA-Z0-9.+-]+;base64,""")
 private val MARKDOWN_ESCAPE = Regex("""\\([\\`*_{}\[\]()#+.!|>~\-])""")
-private val MEDIA_WARNING = Regex("""^> (?:\d+ 張圖片(?:、\d+ 部影片)?|\d+ 部影片)未能儲存，請重新分享貼文以重試。$""")
+internal val MEDIA_WARNING = Regex("""^> (?:\d+ 張圖片(?:、\d+ 部影片)?|\d+ 部影片)未能儲存，請重新分享貼文以重試。$""")

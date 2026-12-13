@@ -5,7 +5,7 @@ Original snapshots and media are never edited. Missing cues score zero using the
 packaged scorer. Unsupported media and exhausted budgets are explicitly unknown.
 """
 import argparse
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 import copy
 import hashlib
@@ -20,11 +20,13 @@ import sys
 import tempfile
 import time
 import uuid
+from urllib.parse import urlsplit
 
 import hls_ad_filter as ads
 from ad_analysis_checkpoint import CandidateJournal
 
 POLICY = ads.WEIGHTED_POLICY
+CATALOG_FILE = 'known-catalog.json'
 OCR_ENGINE = 'mlkit-chinese-16.0.1'
 # The Android speed/coverage tradeoff is separate from the frozen host experiment.
 OCR_SAMPLING_PROFILE = {'name': 'front-two-960-v1', 'candidate_fractions': [.05, .1],
@@ -39,7 +41,6 @@ MAX_CONTEXT_ENTRIES = 64
 MAX_REGION_FILES = 8
 MAX_OCR_ENTRIES = 512
 MAX_AUDIT_BYTES = 64 * 1024 * 1024
-# Match EightMapleHlsAds.Files.readResult; diagnostics must fit with the decision.
 MAX_PLAN_BYTES = 4 * 1024 * 1024
 
 
@@ -156,7 +157,7 @@ def load_policy(path, known):
                 or not isinstance(value.get('assets'), dict)):
             raise ads.FilterError('Invalid weighted policy')
         required = {'weighted_hls_ads.py', 'ad_analysis_checkpoint.py', 'hls_ad_filter.py', 'hls_resume.py', 'hls_media_validation.py',
-                    'probe_hls_ad_features.py', 'score_hls_ad_features.py', 'hls_ad_fingerprints.json'}
+                    'probe_hls_ad_features.py', 'score_hls_ad_features.py', CATALOG_FILE}
         if not required <= set(value['assets']):
             raise ads.FilterError('Incomplete weighted runtime policy')
         for name, sha in value['assets'].items():
@@ -215,6 +216,29 @@ def candidates(regions, media_limit=None):
                              start_boundary=first['start_boundary'], end_boundary=region['end_boundary'])
             yield group
             ordinal += 1
+
+
+def indexed_candidates(regions, plan):
+    confirmed = {index for group in plan['groups'] for index in group['region_indices']}
+    eligible = [r for r in regions if r['segments'] and r['duration_seconds'] <= ads.MAX_SECONDS]
+    selected = {r['index'] for r in eligible}
+    if len(eligible) > ads.MAX_REGIONS:
+        selected = {index for row in plan['regions'] for index in row['region_indices']}
+        timings = Counter(tuple(s['duration_seconds'] for s in r['segments']) for r in eligible)
+        hosts = [urlsplit(s['url']).hostname for r in regions for s in r['segments']]
+        dominant, count = Counter(hosts).most_common(1)[0]
+        for r in eligible:
+            durations = tuple(s['duration_seconds'] for s in r['segments'])
+            start = r['segments'][0]['index']
+            end = start + len(durations)
+            isolated_host = (count > len(hosts) / 2 and dominant not in hosts[start:end]
+                             and (start == 0 or hosts[start - 1] == dominant)
+                             and (end == len(hosts) or hosts[end] == dominant))
+            if r['marker_hint'] or isolated_host or (len(set(durations)) >= 3 and timings[durations] > 1):
+                selected.add(r['index'])
+    excluded = len(eligible) - len(selected)
+    selected -= confirmed
+    return [r if r['index'] in selected else dict(r, segments=[]) for r in regions], excluded
 
 
 def candidate_population(regions):
@@ -624,7 +648,7 @@ def classify(input_path, catalog_path, policy_path, plan_path, ffmpeg, ffprobe):
         raise ads.FilterError('Weighted input and plan must share a real absolute resume directory')
     original = read_input(input_path)
     policy, policy_sha = load_policy(policy_path, original['known_catalog_enabled'])
-    if policy.get('assets') and ads.digest(catalog_path.read_bytes()) != policy['assets'].get('hls_ad_fingerprints.json'):
+    if policy.get('assets') and ads.digest(catalog_path.read_bytes()) != policy['assets'].get(CATALOG_FILE):
         raise ads.FilterError('Supplied catalog does not match frozen weighted policy')
     # A frozen plan wins before importing feature tools, OCR, or any network.
     if plan_path.exists():
@@ -651,7 +675,25 @@ def classify(input_path, catalog_path, policy_path, plan_path, ffmpeg, ffprobe):
         unsupported = None
     except ads.Unknown as exc:
         raw, regions, segments, unsupported = [], [], [], str(exc)
-    candidate_prefix, candidate_total, population_sha = candidate_population(regions)
+    known, known_error, known_cost = [], None, {}
+    scan_regions, prefiltered = regions, 0
+    if original['known_catalog_enabled'] and segments:
+        try:
+            known_plan = profiler.call('known_catalog', ads.classify,
+                input_path, catalog_path, root / 'known-plan.json', ffmpeg, ffprobe)
+            known_cost = known_plan.get('cost', {})
+            if known_plan['policy'] == ads.TS_POLICY:
+                scan_regions, prefiltered = indexed_candidates(regions, known_plan)
+                known = known_plan['groups']
+            else:
+                confirmed = set(known_plan['skipped_segment_indices'])
+                for r in regions:
+                    if r['segments'] and all(s['index'] in confirmed for s in r['segments']):
+                        known.append({'region_indices': [r['index']], 'segment_indices': [s['index'] for s in r['segments']],
+                                      'duration_seconds': r['duration_seconds'], 'reason': 'exact_catalog'})
+        except (ads.FilterError, OSError, ValueError) as exc:
+            known_error = str(exc)
+    candidate_prefix, candidate_total, population_sha = candidate_population(scan_regions)
     journal = CandidateJournal(root, original, policy_sha, candidate_prefix,
         score_threshold=scorer.SETTINGS['threshold'],
         population_count=candidate_total, population_sha256=population_sha)
@@ -679,29 +721,6 @@ def classify(input_path, catalog_path, policy_path, plan_path, ffmpeg, ffprobe):
     commit_boundary = started
     cache = ads.SegmentCache(root, original['identity'], original.get('headers', {}),
         rate_limit=original.get('rate_limit_bytes_per_second'), max_total_bytes=ads.WEIGHTED_MAX_TOTAL_BYTES)
-    known, known_error, known_cost = [], None, {}
-    if original['known_catalog_enabled'] and segments:
-        # Legacy exact catalog remains a separate, independently frozen decision.
-        try:
-            old_report = ads._report_progress
-            # The nested legacy scan has a different population. Its progress
-            # must not replace restored weighted counters or elapsed time.
-            ads._report_progress = lambda *args, **kwargs: progress.emit('source')
-            try:
-                known_plan = profiler.call('known_catalog', ads.classify,
-                    input_path, catalog_path, root / 'known-plan.json', ffmpeg, ffprobe)
-            finally:
-                ads._report_progress = old_report
-            known_cost = known_plan.get('cost', {})
-            for r in regions:
-                if r['segments'] and all(s['index'] in known_plan['skipped_segment_indices'] for s in r['segments']):
-                    known.append({'region_indices': [r['index']], 'segment_indices': [s['index'] for s in r['segments']],
-                                  'duration_seconds': r['duration_seconds'], 'reason': 'exact_catalog'})
-            # Refresh complete entries fetched by the independent known scan.
-            cache = ads.SegmentCache(root, original['identity'], original.get('headers', {}),
-                rate_limit=original.get('rate_limit_bytes_per_second'), max_total_bytes=ads.WEIGHTED_MAX_TOTAL_BYTES)
-        except (ads.FilterError, OSError, ValueError) as exc:
-            known_error = str(exc)
     bridge, old_ocr = OCRBridge(root, probe, progress, profiler), probe.ocr_png
     probe.ocr_png = bridge
     audits, audit_bytes, eligible, scanned = [], 0, reused, reused
@@ -726,7 +745,7 @@ def classify(input_path, catalog_path, policy_path, plan_path, ffmpeg, ffprobe):
     try:
         with profiler.instrument(probe, scorer, cache), tempfile.TemporaryDirectory(prefix='.weighted-', dir=root) as directory:
             scanner = FeatureScanner(root, Path(directory), cache, regions, ffmpeg, ffprobe, probe, progress, scorer)
-            for ordinal, group in enumerate(candidates(regions, media_limit=MAX_CANDIDATES)):
+            for ordinal, group in enumerate(candidates(scan_regions, media_limit=MAX_CANDIDATES)):
                 if ordinal < reused:
                     continue
                 eligible += 1
@@ -800,20 +819,20 @@ def classify(input_path, catalog_path, policy_path, plan_path, ffmpeg, ffprobe):
         'feature_summary_profile': FEATURE_SUMMARY_PROFILE, 'ocr_evaluation_policy': OCR_EVALUATION_POLICY,
         'selection_policy': 'score_descending_duration_ascending_then_region_indices_disjoint',
         'selection_ambiguity': any(row.get('overlapping_passing_ranges') for row in rows),
-        'coverage': {'source_regions': len(regions), 'eligible_candidates': eligible, 'candidates_scanned': scanned,
+        'coverage': {'source_regions': len(regions), 'prefiltered_regions': prefiltered, 'eligible_candidates': eligible, 'candidates_scanned': scanned,
                      'unknown_candidates': progress.unknown,
                      'reduced_ocr_sampling': sampling['planned_candidate_frames'] < sampling['scorer_expected_candidate_frames'],
                      'candidate_ocr_skipped_by_score_bound': bounded_ocr,
-                     'candidate_ocr_evidence_complete': unsupported is None and eligible == scanned
+                     'candidate_ocr_evidence_complete': not prefiltered and unsupported is None and eligible == scanned
                          and source_unknown == 0 and bounded_ocr == 0 and ocr_failures == 0,
                      'unscanned_candidates': eligible - scanned,
                      'unknown_candidate_sources': source_unknown,
                      'valid_candidate_sources': sum(row['status'] == 'scored' for row in rows), 'ocr_failure_count': ocr_failures,
                      'expected_absence_count': sum(row['expected_absence_count'] for row in rows),
-                     'enumeration_complete': unsupported is None,
-                     'decoded_population_complete': unsupported is None and eligible == scanned and source_unknown == 0,
-                     'analysis_complete': unsupported is None and eligible == scanned and source_unknown == 0 and ocr_failures == 0,
-                     'complete': unsupported is None and eligible == scanned and all(row['status'] == 'scored' for row in rows) and ocr_failures == 0
+                     'enumeration_complete': not prefiltered and unsupported is None,
+                     'decoded_population_complete': not prefiltered and unsupported is None and eligible == scanned and source_unknown == 0,
+                     'analysis_complete': not prefiltered and unsupported is None and eligible == scanned and source_unknown == 0 and ocr_failures == 0,
+                     'complete': not prefiltered and unsupported is None and eligible == scanned and all(row['status'] == 'scored' for row in rows) and ocr_failures == 0
                                  and all(r['segments'] and r['duration_seconds'] <= 60 for r in regions),
                      'out_of_scope_regions': [{'index': r['index'], 'reason': 'duration_above_60_seconds' if r['duration_seconds'] > 60 else 'empty_region'}
                                              for r in regions if not r['segments'] or r['duration_seconds'] > 60]},

@@ -1,5 +1,6 @@
 package com.changyow.mediadler
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -13,8 +14,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
-import com.changyow.mediadler.core.extract.UrlExtractor
 import com.changyow.mediadler.core.extract.SeriesCatalogParser
+import com.changyow.mediadler.core.extract.UrlExtractor
 import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.DownloadTarget
 import com.changyow.mediadler.core.model.FormatSelection
@@ -31,10 +32,11 @@ import com.changyow.mediadler.transcribe.TranscriptionService
 import com.changyow.mediadler.ui.picker.LocalMediaSheet
 import com.changyow.mediadler.ui.picker.ShareSheet
 import com.changyow.mediadler.ui.picker.SocialPostShareSheet
-import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import com.changyow.mediadler.ui.series.SeriesPickerScreen
-import kotlinx.coroutines.Dispatchers
+import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -109,8 +111,12 @@ open class ShareReceiverActivity : ComponentActivity() {
                 if (!download && socialPlatform != null) {
                     SocialPostShareSheet(
                         platform = socialPlatform.label,
+                        sharedUrl = url,
+                        loadQuality = { appContainer.settingsRepository.settings.first().defaultVideoQuality },
                         loadPost = { appContainer.postExtractors.getValue(socialPlatform).extract(url) },
-                        onBackup = { note, selection, quality -> enqueuePostBackup(url, note, selection, quality) },
+                        onBackup = { post, note, selection, quality ->
+                            enqueuePostBackup(PostBackupWorker.Request(url, note, selection, quality), post)
+                        },
                         onDownloadVideos = { post, quality -> enqueuePostVideos(post, quality, socialPlatform) },
                         onDownload = { download = true },
                         onTranscribe = transcribe,
@@ -119,7 +125,7 @@ open class ShareReceiverActivity : ComponentActivity() {
                 } else {
                     ShareSheet(
                         url = url,
-                        forcePicker = forcePicker,
+                        forcePicker = download,
                         onSubmitted = { DownloadService.start(this) },
                         onTranscribe = transcribe,
                         onClose = { finish() },
@@ -129,10 +135,11 @@ open class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun enqueuePostBackup(url: String, note: String?, selection: String?, quality: VideoQuality): String? {
+    private suspend fun enqueuePostBackup(backup: PostBackupWorker.Request, post: SocialPost): String? {
         return try {
-            val operation = PostBackupWorker.enqueue(this, url, note, selection, videoQuality = quality)
-            withContext(Dispatchers.IO) { operation.result.get() }
+            if (!PostBackupWorker.enqueue(this, backup, preview = post)) {
+                return "這則貼文正在備份，這次的選擇與備註尚未儲存"
+            }
             Toast.makeText(this, "已加入貼文備份", Toast.LENGTH_SHORT).show()
             finish()
             null
@@ -144,7 +151,8 @@ open class ShareReceiverActivity : ComponentActivity() {
     }
 
     private suspend fun enqueuePostVideos(post: SocialPost, quality: VideoQuality, platform: SocialPostPlatform): String? {
-        val title = post.text.lineSequence().firstOrNull(String::isNotBlank)?.trim()?.take(80) ?: "${platform.label} 貼文"
+        val headline = post.article?.title ?: post.text.lineSequence().firstOrNull(String::isNotBlank)?.trim()
+        val title = listOfNotNull(post.author, headline).joinToString(" · ").take(100).ifBlank { "${platform.label} 貼文" }
         val selection = FormatSelection.PostVideo(quality)
         val source = SourceContext(post.sourceUrl, post.sourceUrl)
         val requests = post.media.mapIndexed { index, video ->
@@ -241,6 +249,9 @@ open class ShareReceiverActivity : ComponentActivity() {
     }
 
     companion object {
+        fun forLink(context: Context, url: String): Intent =
+            Intent(context, ShareReceiverActivity::class.java).putExtra(Intent.EXTRA_TEXT, url)
+
         const val EXTRA_MANUAL_PICKER = "extra_manual_picker"
         const val EXTRA_TRANSCRIBE_ONLY = "extra_transcribe_only"
     }

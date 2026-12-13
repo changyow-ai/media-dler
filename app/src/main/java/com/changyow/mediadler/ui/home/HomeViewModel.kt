@@ -99,11 +99,13 @@ class HomeViewModel internal constructor(
 
 internal data class TranscriptSource(val uri: String, val isUrl: Boolean)
 
-internal fun mergeHomeTasks(live: List<DownloadTask>, persisted: List<DownloadTask>): List<DownloadTask> =
-    (live + persisted.filter { p -> live.none { it.id == p.id } })
+internal fun mergeHomeTasks(live: List<DownloadTask>, persisted: List<DownloadTask>): List<DownloadTask> {
+    val liveIds = live.mapTo(hashSetOf(), DownloadTask::id)
+    return (live + persisted.filterNot { it.id in liveIds })
         .sortedWith(compareBy<DownloadTask> { it.status.isTerminal }
             .thenBy { if (it.status.isTerminal) 0L else it.queuePosition }
             .thenByDescending { if (it.status.isTerminal) it.createdAt else 0L })
+}
 
 /** Existing completed media is preferred over downloading audio from the page again. */
 internal fun transcriptSourceFor(task: DownloadTask): TranscriptSource? {

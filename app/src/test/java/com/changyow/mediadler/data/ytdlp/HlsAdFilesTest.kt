@@ -11,9 +11,9 @@ import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Test
 
-class EightMapleHlsAdsTest {
+class HlsAdFilesTest {
     private val root = Files.createTempDirectory("hls-ad-plan-").toFile()
-    private val files = EightMapleHlsAds.files(root)
+    private val files = HlsAdFiles(root, HlsAdCatalog.REMUX.policy)
     private val catalog = "verified-catalog".toByteArray()
     private val manifest = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"
     private val original = PreparedHlsResume(MediaResource("https://media.example/index.m3u8",
@@ -22,9 +22,9 @@ class EightMapleHlsAdsTest {
     @After fun cleanup() { root.deleteRecursively() }
 
     @Test fun `catalog changes isolate work directory identity even with no matches`() {
-        val policy = EightMapleHlsAds.policyIdentity(catalog)
-        assertEquals(policy, EightMapleHlsAds.policyIdentity(catalog.copyOf()))
-        assertNotEquals(policy, EightMapleHlsAds.policyIdentity(catalog + 1))
+        val policy = HlsAdCatalog.REMUX.policyIdentity(catalog)
+        assertEquals(policy, HlsAdCatalog.REMUX.policyIdentity(catalog.copyOf()))
+        assertNotEquals(policy, HlsAdCatalog.REMUX.policyIdentity(catalog + 1))
         assertTrue(policy.startsWith("eightmaple-content-v1\n"))
     }
 
@@ -115,9 +115,9 @@ class EightMapleHlsAdsTest {
     private fun writePlan(field: String? = null, replacement: String = "") {
         val value = buildJsonObject {
             put("schema", if (field == "schema") replacement.toInt() else 1)
-            put("policy", if (field == "policy") replacement else EightMapleHlsAds.POLICY)
+            put("policy", if (field == "policy") replacement else HlsAdCatalog.REMUX.policy)
             put("catalog_sha256", if (field == "catalog_sha256") replacement else
-                EightMapleHlsAds.policyIdentity(catalog).substringAfter('\n'))
+                HlsAdCatalog.REMUX.policyIdentity(catalog).substringAfter('\n'))
             put("snapshot_identity", if (field == "snapshot_identity") replacement else original.identity)
             put("identity", if (field == "identity") replacement else "2".repeat(64))
             put("manifest", if (field == "manifest") replacement else manifest)

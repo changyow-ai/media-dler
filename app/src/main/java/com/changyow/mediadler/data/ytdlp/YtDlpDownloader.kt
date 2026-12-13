@@ -65,12 +65,15 @@ class YtDlpDownloader(
         val originalPlan = DownloadPlanner.plan(request)
         val snapshot = if (request.item.source.kind == SourceKind.GENERAL) null
             else SpecialSourceResume.prepare(originalPlan.resource)
-        val knownCatalogEnabled = request.item.source.kind == SourceKind.EIGHT_MAPLE
+        val catalog = when (request.item.source.kind) {
+            SourceKind.EIGHT_MAPLE -> HlsAdCatalog.REMUX
+            SourceKind.GIMY, SourceKind.NAIFLY -> HlsAdCatalog.TS
+            SourceKind.GENERAL -> null
+        }
         val weightedEnabled = request.adRemovalPolicy == AdRemovalPolicy.WEIGHTED
-        val analyzeHls = !request.skipAdAnalysis && request.adRemovalPolicy != AdRemovalPolicy.OFF &&
-            (weightedEnabled || knownCatalogEnabled)
-        val executionAdPolicy = if (request.item.source.kind != SourceKind.GENERAL && analyzeHls)
-            engine.hlsAdPolicyIdentity(knownCatalogEnabled, weightedEnabled) else null
+        val analyzeHls = !request.skipAdAnalysis && request.adRemovalPolicy != AdRemovalPolicy.OFF
+        val executionAdPolicy = if (catalog != null && analyzeHls)
+            engine.hlsAdPolicyIdentity(catalog, weightedEnabled) else null
         // A transient manifest-fetch failure must not look like a classifier upgrade.
         val adPolicy = executionAdPolicy.takeIf { snapshot != null }
         val analysisProgress = if (adPolicy != null) AdAnalysisProgressAccumulator() else null
@@ -128,7 +131,7 @@ class YtDlpDownloader(
                     }
                     try {
                         engine.prepareHlsAds(workDir, requireNotNull(snapshot), rateLimit,
-                            knownCatalogEnabled, weightedEnabled) { line ->
+                            requireNotNull(catalog), weightedEnabled) { line ->
                             synchronized(progress) { progress.accept(line)?.let(onProgress) }
                         }
                     } finally { heartbeat.cancelAndJoin() }
@@ -137,8 +140,7 @@ class YtDlpDownloader(
                 val detail = when {
                     request.skipAdAnalysis -> "已略過廣告分析，下載完整原始內容（含廣告）"
                     request.adRemovalPolicy == AdRemovalPolicy.OFF -> "此任務已關閉去 AD，保留原始內容"
-                    !weightedEnabled && !knownCatalogEnabled && request.item.source.kind != SourceKind.GENERAL ->
-                        "此來源沒有已確認的快速去 AD 規則，保留未確認片段"
+                    catalog == HlsAdCatalog.TS && snapshot == null -> "此線路不支援廣告分析，保留原始內容"
                     else -> null
                 }
                 if (detail != null) reportProgress(DownloadProgress(DownloadPhase.DOWNLOADING, detail = detail,
@@ -150,7 +152,8 @@ class YtDlpDownloader(
                     detail = "有廣告候選無法判讀，未確認的片段將保留", canResume = true))
             } else if (hls?.adAnalysisComplete == true && hls.skippedAds == 0) {
                 reportProgress(DownloadProgress(DownloadPhase.DOWNLOADING,
-                    detail = "廣告分析完成，未辨識出可移除的廣告", canResume = true))
+                    detail = if (catalog == HlsAdCatalog.TS) "未比對到已知廣告，保留原始內容" else "廣告分析完成，未辨識出可移除的廣告",
+                    canResume = true))
             }
             hls?.takeIf { it.skippedAds > 0 }?.let {
                 reportProgress(DownloadProgress(DownloadPhase.DOWNLOADING,

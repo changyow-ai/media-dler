@@ -5,7 +5,6 @@ import com.changyow.mediadler.core.model.MediaFormat
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.MediaResource
 import com.changyow.mediadler.core.model.SourceContext
-import com.changyow.mediadler.core.model.SourceKind
 import java.net.URI
 import java.util.Base64
 import kotlinx.serialization.json.Json
@@ -15,7 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 
 /** Reads the page's player data without executing its player or advertising scripts. */
-internal object MacCmsMediaParser {
+object MacCmsMediaParser {
     const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
     private val scripts = Regex("""<script\b[^>]*>(.*?)</script\s*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val assignment = Regex("""\b(?:var\s+)?player_aaaa\s*=\s*""")
@@ -24,19 +23,9 @@ internal object MacCmsMediaParser {
     private val metaTag = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val attribute = Regex("""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
-    private data class PlaybackPage(val id: String, val line: Int, val index: Int)
-
-    fun parse(html: String, pageUrl: String, originalUrl: String, kind: SourceKind): MediaItem {
-        val siteName = when (kind) {
-            SourceKind.EIGHT_MAPLE -> "8maple"
-            SourceKind.GIMY -> "Gimy"
-            else -> error("不支援的播放頁來源")
-        }
-        val page = when (kind) {
-            SourceKind.EIGHT_MAPLE -> EightMapleUrl.playbackOrNull(pageUrl)?.let { PlaybackPage(it.id, it.line, it.index) }
-            SourceKind.GIMY -> GimyUrl.playbackOrNull(pageUrl)?.let { PlaybackPage(it.id, it.line, it.index) }
-            else -> null
-        } ?: error("請分享 $siteName 的單集播放頁網址")
+    fun parse(html: String, pageUrl: String, originalUrl: String, site: SeriesSite): MediaItem {
+        val siteName = site.kind.displayName
+        val page = site.playbackOrNull(pageUrl) ?: error("請分享 $siteName 的單集播放頁網址")
         val blocks = scripts.findAll(html).mapNotNull { script ->
             val body = script.groupValues[1]
             assignment.find(body)?.let { jsonObjectAt(body, it.range.last + 1) }
@@ -57,41 +46,43 @@ internal object MacCmsMediaParser {
                 .getOrElse { error("$siteName 影片網址編碼無法解析，請重試或選擇其他播放線路") }
             else -> error("尚未支援這個 $siteName 網址編碼（$encoding），請選擇其他播放線路")
         }
-        val mediaUrl = httpUrl(decoded)
+        val mediaUri = httpUri(decoded)
             ?: error("$siteName 這條線路未提供直接 HTTP 影片，請選擇其他播放線路")
-        val path = URI(mediaUrl).path.lowercase()
-        check(path.endsWith(".m3u8") || path.endsWith(".mp4")) {
-            "這條 $siteName 播放線路未提供直接影片，請選擇其他播放線路"
-        }
+        val mediaUrl = site.mediaUrl(mediaUri) ?: error("這條 $siteName 播放線路未提供直接影片，請選擇其他播放線路")
         val series = (data["vod_data"] as? JsonObject)?.text("vod_name")?.trim()?.takeIf { it.isNotBlank() }
         val originalTitle = titleTag.find(html)?.groupValues?.get(1)?.let(::htmlText)?.takeIf { it.isNotBlank() }
-        val prefix = if (kind == SourceKind.GIMY) "gimy" else "8maple"
-        val title = originalTitle ?: series ?: "${prefix}_${page.id}"
+        val prefix = site.idPrefix
+        val episode = originalTitle?.let { episodeLabel.find(it) }
+        val number = episode?.groupValues?.get(1)?.toIntOrNull()
+        check(site.matchesEpisodeNumber(page, number)) { "$siteName 標題與這一集不符，請重新分享播放頁" }
+        val title = if (site == NaiflyUrl && series != null) {
+            listOfNotNull(series, episode?.value).joinToString(" ")
+        } else originalTitle ?: series
         val headers = mapOf("Referer" to pageUrl, "User-Agent" to USER_AGENT)
         val resource = MediaResource(mediaUrl, headers)
         val thumbnail = metaTag.findAll(html).mapNotNull { tag ->
             val attrs = attribute.findAll(tag.value).associate { a ->
                 a.groupValues[1].lowercase() to htmlText(a.groupValues[2].ifEmpty { a.groupValues[3] })
             }
-            attrs["content"]?.takeIf { attrs["property"].equals("og:image", ignoreCase = true) }
-        }.firstOrNull()?.let { runCatching { URI(pageUrl).resolve(it).toString() }.getOrNull() }?.let(::httpUrl)
+            attrs["content"]?.takeIf { site.isThumbnail(attrs["property"], ignoreCase = true) }
+        }.firstOrNull()?.let { runCatching { URI(pageUrl).resolve(it).toString() }.getOrNull() }?.let(::httpUri)?.toString()
 
         return MediaItem(
             sourceUrl = mediaUrl,
             playlistIndex = null,
             id = "${prefix}_${page.id}_${page.line}_${page.index}",
-            title = title,
+            title = title ?: "${prefix}_${page.id}",
             thumbnailUrl = thumbnail,
             durationSeconds = null,
             isImage = false,
             formats = listOf(MediaFormat("best", "mp4", "最佳畫質", null, true, true, false, null, resource)),
-            source = SourceContext(originalUrl, pageUrl, kind),
+            source = SourceContext(originalUrl, pageUrl, site.kind),
             downloadTarget = DownloadTarget.DIRECT,
             httpHeaders = headers,
             originalTitle = originalTitle,
             seriesTitle = series,
             // A playback-line/index is not evidence of a season or an episode number.
-            episodeNumber = originalTitle?.let { episodeLabel.find(it)?.groupValues?.get(1)?.toIntOrNull() },
+            episodeNumber = number,
         )
     }
 
@@ -126,9 +117,9 @@ internal object MacCmsMediaParser {
     private fun unescape(value: String): String = Regex("""%(?:u([0-9a-fA-F]{4})|([0-9a-fA-F]{2}))""")
         .replace(value) { (it.groupValues[1].ifEmpty { it.groupValues[2] }).toInt(16).toChar().toString() }
 
-    private fun httpUrl(value: String): String? = runCatching { URI(value) }.getOrNull()?.takeIf {
+    private fun httpUri(value: String): URI? = runCatching { URI(value) }.getOrNull()?.takeIf {
         it.scheme in setOf("https", "http") && it.host != null && it.rawUserInfo == null
-    }?.toString()
+    }
 
     private fun htmlText(value: String): String = value.replace(Regex("""&#(x[0-9a-fA-F]+|\d+);""")) {
         val n = it.groupValues[1]

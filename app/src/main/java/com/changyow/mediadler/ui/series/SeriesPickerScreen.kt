@@ -67,7 +67,6 @@ import coil.compose.AsyncImage
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.model.PlaybackLine
 import com.changyow.mediadler.core.model.SeriesCatalog
-import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.ui.common.RequestNotificationPermission
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -96,7 +95,10 @@ fun SeriesPickerScreen(url: String, onSubmitted: (Int) -> Unit, onClose: () -> U
             Column(Modifier.widthIn(max = 920.dp).fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("選取集數", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    val catalog = (state as? SeriesPickerViewModel.UiState.Ready)?.catalog
+                    val heading = if (compact && catalog != null) "${catalog.kind.displayName} · ${catalog.title}" else "選取集數"
+                    Text(heading, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     IconButton(onClick = onClose, enabled = !submitting, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "關閉")
                     }
@@ -190,12 +192,7 @@ private fun CatalogHeader(catalog: SeriesCatalog, modifier: Modifier = Modifier)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(catalog.title, style = MaterialTheme.typography.headlineSmall, maxLines = 3,
                 overflow = TextOverflow.Ellipsis)
-            val source = when (catalog.kind) {
-                SourceKind.GIMY -> "Gimy"
-                SourceKind.EIGHT_MAPLE -> "8maple"
-                SourceKind.GENERAL -> "影片"
-            }
-            Text("$source · ${catalog.lines.size} 條線路", style = MaterialTheme.typography.bodyMedium,
+            Text("${catalog.kind.displayName} · ${catalog.lines.size} 條線路", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -214,15 +211,15 @@ private fun EpisodeGrid(
     val allSelected = line.episodes.isNotEmpty() && line.episodes.all { it.page.playbackUrl in selected }
     val minCell = (96 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
     LazyVerticalGrid(columns = GridCells.Adaptive(minCell), modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (compact) item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-            CatalogHeader(state.catalog, Modifier.padding(bottom = 4.dp))
-        }
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = if (compact) 4.dp else 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
         item(key = "line", span = { GridItemSpan(maxLineSpan) }) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.weight(1f)) {
+                if (compact) {
+                    Text("${line.name} · ${line.episodes.size} 集", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                } else Column(Modifier.weight(1f)) {
                     Text(line.name, style = MaterialTheme.typography.titleMedium)
                     Text("${line.episodes.size} 集", color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium)
@@ -231,10 +228,6 @@ private fun EpisodeGrid(
                     enabled = line.episodes.isNotEmpty() && !state.submitting,
                     modifier = Modifier.heightIn(min = 48.dp)) { Text(if (allSelected) "清除全選" else "全選") }
             }
-        }
-        if (compact) item(key = "guidance", span = { GridItemSpan(maxLineSpan) }) {
-            Text("勾選其他線路的集數會清除原選擇；切換頁面不影響選取。",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (line.episodes.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
             Text("這條線路目前沒有集數，可切換其他線路。", Modifier.padding(vertical = 20.dp),

@@ -1,6 +1,8 @@
 package com.changyow.mediadler.di
 
 import android.app.Application
+import com.changyow.mediadler.core.extract.GimyUrl
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.repo.Downloader
 import com.changyow.mediadler.core.repo.MediaExtractor
 import com.changyow.mediadler.core.repo.SettingsRepository
@@ -21,8 +23,8 @@ import com.changyow.mediadler.data.storage.DownloadPublisher
 import com.changyow.mediadler.data.ytdlp.EngineInitializer
 import com.changyow.mediadler.data.ytdlp.YtDlpDownloader
 import com.changyow.mediadler.data.RoutingMediaExtractor
-import com.changyow.mediadler.data.eightmaple.EightMapleExtractor
 import com.changyow.mediadler.data.gimy.GimyExtractor
+import com.changyow.mediadler.data.web.MacCmsExtractor
 import com.changyow.mediadler.data.threads.ThreadsExtractor
 import com.changyow.mediadler.data.shopee.ShopeeExtractor
 import com.changyow.mediadler.data.ytdlp.YtDlpMediaExtractor
@@ -90,8 +92,9 @@ class AppContainer(application: Application, isAppForeground: () -> Boolean = { 
         threads = threads,
         fallback = ytDlp,
         shopee = ShopeeExtractor(application),
-        eightMaple = EightMapleExtractor(),
-        gimy = GimyExtractor(),
+        series = SpecialSources.sites.associateWith { site ->
+            if (site == GimyUrl) GimyExtractor() else MacCmsExtractor(site)
+        },
     )
     private val postArchiveRoot = File(application.filesDir, "post-archives").canonicalFile
     val postArchives = PostArchiveStore(postArchiveRoot, engine)

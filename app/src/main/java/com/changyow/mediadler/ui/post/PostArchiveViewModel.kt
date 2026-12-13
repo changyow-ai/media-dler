@@ -71,7 +71,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
     }
 
     fun refresh() {
-        loadManaged()
+        loadManaged(refresh = true)
         loadLibrary()
     }
 
@@ -133,10 +133,10 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         }
     }
 
-    private fun loadManaged() {
+    private fun loadManaged(refresh: Boolean = false) {
         managedLoad?.cancel()
         managedLoad = viewModelScope.launch {
-            val archives = container.postArchives.list()
+            val archives = container.postArchives.list(refresh)
             mutableState.update { it.copy(archives = archives) }
         }
     }

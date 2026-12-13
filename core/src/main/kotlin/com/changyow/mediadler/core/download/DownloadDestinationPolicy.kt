@@ -8,7 +8,7 @@ object DownloadDestinationPolicy {
     data class Destination(val folders: List<String>, val displayName: String)
 
     fun destination(item: MediaItem, extension: String): Destination {
-        val special = item.source.kind == SourceKind.GIMY || item.source.kind == SourceKind.EIGHT_MAPLE
+        val special = item.source.kind != SourceKind.GENERAL
         val folders = if (!special) emptyList() else buildList {
             add("drama")
             item.seriesTitle?.takeIf { it.isNotBlank() }?.let { add(sanitize(it)) }

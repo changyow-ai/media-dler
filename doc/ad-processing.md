@@ -2,17 +2,15 @@
 
 本文件描述目前正式執行路徑，供修改、除錯與驗收使用。廣告判定與媒體完整性是兩個不同問題：判定通過不代表成品一定可播放；成品驗證成功也不代表內容完全沒有廣告。
 
-以下驗證狀態整理至 2026-10-22；程式規則以連結的正式來源為準。
-
 ## 設定、任務快照與入口
 
-設定在 [Settings.kt](../core/src/main/kotlin/com/changyow/mediadler/core/model/Settings.kt)，畫面在 [SettingsScreen.kt](../app/src/main/java/com/changyow/mediadler/ui/settings/SettingsScreen.kt)。預設開啟「下載時去 AD」、關閉「使用權重判斷去廣告」。總開關關閉時，權重開關停用；畫面的「清除有可靠標記的廣告（必選）」不是另一個可獨立設定的判定器。
+設定在 [Settings.kt](../core/src/main/kotlin/com/changyow/mediadler/core/model/Settings.kt)，畫面在 [SettingsScreen.kt](../app/src/main/java/com/changyow/mediadler/ui/settings/SettingsScreen.kt)。預設開啟「下載時去 AD」、關閉「加權分析未知廣告（較慢）」。總開關關閉時，加權開關停用。
 
 | 總開關 | 權重開關 | 任務 `AdRemovalPolicy` | 行為 |
 | --- | --- | --- | --- |
 | 關 | 任意 | `OFF` | 保留原內容，不執行本文件的廣告分析或已知廣告清除 |
 | 開 | 關 | `CONFIRMED_ONLY` | 快速模式，只採用完整內容命中的已知規則 |
-| 開 | 開 | `WEIGHTED` | 加權候選分析；8maple 同時使用已知內容目錄 |
+| 開 | 開 | `WEIGHTED` | 先核對已知內容，再分析加權候選 |
 
 政策在加入佇列時寫入 [QueuedDownload.kt](../core/src/main/kotlin/com/changyow/mediadler/core/model/QueuedDownload.kt)，執行時由 claim 傳給下載請求；後續修改全域設定不會改寫既有任務。下載限速則在每次執行時讀取，適用候選抓取與正式下載，不納入媒體續傳身分。
 
@@ -24,10 +22,9 @@
   +-- OFF / 任務略過分析 ---------> 原始完整清單
   |
   +-- 快速：8maple ---------------> 完整已知指紋核對
-  |    快速：Gimy ----------------> 原始清單（沒有快速目錄規則）
+  |    快速：Gimy / 奈飛工廠 -----> 時長排列索引 + 完整 TS 核對
   |
-  +-- 加權：Gimy / 8maple --------> 候選特徵 + OCR + 分數
-                                   8maple 另合併完整已知命中
+  +-- 加權：三個劇集來源 --------> 已知命中 + 候選特徵、OCR 與分數
                                       |
                          固定 ad-plan / 刪除完整候選區間
                                       |
@@ -56,7 +53,11 @@
 
 [hls_ad_filter.py](../app/src/main/assets/hls_ad_filter.py) 用 discontinuity 將清單切成完整 region；清單頭尾也可形成邊界。`# ppvod-ad-injected v1` 只記為 `marker_hint`。標記、網址外觀、片段時長與解析度都不是刪除授權。
 
-快速模式使用 [hls_ad_fingerprints.json](../app/src/main/assets/hls_ad_fingerprints.json)，政策為 `eightmaple-content-v1`。候選必須完整下載並 remux，且恰有一軌 H.264、一軌 AAC；工具警告亦視為無法確認。指紋同時核對：
+Gimy 與奈飛工廠使用 [hls_ts_fingerprints.json](../app/src/main/assets/hls_ts_fingerprints.json) 的 `ordered-ts-sha256-v1` 目錄，快速模式政策為 `hls-ts-content-v1`。每筆包含有序片段時長及每個完整 TS 的 SHA-256。清單與目錄的時長按毫秒取整，從非空 region 的開頭比到相鄰完整 region 的結尾，最多取目錄中最長的片段數。候選總長上限 60 秒，最多驗證 16 組，每組至多 32 MiB，總快取上限 128 MiB。
+
+只有時長排列命中的候選才會抓取 TS。每取得一個完整檔案，按順序核對指紋，所有可能的簽章都不符合時立即停止這一組。只有整組檔案逐一吻合才略過。不同位置使用相同網址時重用已驗證的快取。跨多個 region 的一支廣告計為一組，略過計畫記錄並檢查整組的區間、片段、秒數及順序。沒有命中時保留原清單。
+
+8maple 快速模式使用 [hls_ad_fingerprints.json](../app/src/main/assets/hls_ad_fingerprints.json)，政策為 `eightmaple-content-v1`。候選必須完整下載並 remux，且恰有一軌 H.264、一軌 AAC；工具警告亦視為無法確認。指紋同時核對：
 
 - codec、profile、level／尺寸／像素格式或取樣率／聲道等完整 metadata。
 - 影音 extradata hash（包含解碼設定）。
@@ -68,7 +69,15 @@ HLS 內容指紋與後述 MP4 byte payload 目錄是兩種不同表示，不能�
 
 ## 加權候選、分數與選取
 
-[weighted_hls_ads.py](../app/src/main/assets/weighted_hls_ads.py) 的正式政策為 `weighted-hls-v3`。它列舉每個非空 region 起點開始、所有相鄰且總長不超過 60 秒的完整 region 組合，沒有先依語意或標記挑選。遇空 region 或超時即停止擴張該起點；因此多個短 region 組成的一段廣告也可成為候選。
+[weighted_hls_ads.py](../app/src/main/assets/weighted_hls_ads.py) 的正式政策為 `weighted-hls-v3`。它列舉可分析範圍內相鄰且總長不超過 60 秒的完整 region 組合。遇空 region、未選取的 region 或超時即停止擴張。
+
+Gimy 與奈飛工廠會先排除已由 TS 指紋確認的廣告。當原始清單有超過 16 個非空、長度不超過 60 秒的 region，只保留以下加權候選。
+
+- 符合目錄中的時長排列、仍未確認的區間，或有 `ppvod-ad-injected` 標記的區間。
+- 同一份清單中重複出現、至少含三種不同時長的排列。
+- 所有 TS 都位於其他主機、前後緊鄰主要主機或清單邊界的單一區間。主要主機須占全片過半 TS。
+
+這些線索只用於選取候選。加權分析仍以原始清單取相鄰影音作為前後文。未選取的短區間保留，數量記入 `coverage.prefiltered_regions`。僅核對已知廣告的任務不做額外加權判斷。
 
 每候選最多 1,024 個片段、256 MiB；最多分析 4,096 個候選，快取總預算 2 GiB。完整候選母體數量與描述 hash 仍納入 checkpoint 身分，超額候選列為未知，不能將「列舉完成」當成「解碼／OCR 證據完整」。
 
@@ -95,7 +104,7 @@ score = clamp_0_100(S + A + C - edge_overlay - programme_negative)
 
 **55 分包含等於 55，沒有四捨五入後再判定。** 分數是尚未校準的證據分數，不能解讀為廣告機率或準確率。缺失項目不重新正規化，黑畫面／單色等診斷量也不是獨立刪除規則。
 
-8maple 的完整已知命中先占用片段；加權通過者按分數由高至低、時長由短至長、region indices 排序，只選與既選集合不重疊者。較低排名的重疊候選保留並記錄原因；同一 TS index 不會被計算或刪除兩次。所有群組必須恰好分割固定略過集合；若合併結果將刪光內容，整體退回保留。
+完整指紋命中先占用片段。加權通過者按分數由高至低、時長由短至長、region indices 排序，只選與既選集合不重疊者。較低排名的重疊候選保留並記錄原因；同一 TS index 不會被計算或刪除兩次。所有群組必須恰好分割固定略過集合；若合併結果將刪光內容，整體退回保留。
 
 ## OCR profile、重用與保守省略
 
@@ -189,7 +198,7 @@ FFmpeg 使用 `-xerror` 完整解碼影音；任何診斷、非零退出、缺�
 
 ## 驗證、效能與現有限制
 
-目前整合驗證紀錄為 **145 個 Python 測試、426 個 JVM 測試通過**，正式 ARM64 與隔離 QA／instrumentation APK 均已建置。新增 native 持續驗證案例因 OPPO 測試機未連線而為 **`SETUP_BLOCKED`**，沒有新案例的裝置執行證據，不應將 host FFmpeg 或 JVM 結果說成 Android native／實機通過。完整 lint 仍有既有的 3 項錯誤：分享模組兩項 `NewApi`，音訊封裝模組一項 `WrongConstant`。
+2026-10-22 的整合驗證紀錄為 **145 個 Python 測試、426 個 JVM 測試通過**，正式 ARM64 與隔離 QA／instrumentation APK 均已建置。新增 native 持續驗證案例因 OPPO 測試機未連線而為 **`SETUP_BLOCKED`**，沒有新案例的裝置執行證據，不應將 host FFmpeg 或 JVM 結果說成 Android native／實機通過。完整 lint 仍有既有的 3 項錯誤：分享模組兩項 `NewApi`，音訊封裝模組一項 `WrongConstant`。
 
 在專案根目錄使用既有工具鏈；Python 媒體測試需要 PATH 有 FFmpeg／ffprobe，JVM 依專案 Gradle wrapper 執行：
 

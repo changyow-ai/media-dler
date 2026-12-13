@@ -354,7 +354,7 @@ class AdCacheTests(unittest.TestCase):
             (directory / name).write_bytes(body)
             entries.append({'url': resolved, 'path': 'ad-cache/' + name, 'size': len(body),
                             'sha256': hashlib.sha256(body).hexdigest()})
-        plan = {'schema': 1, 'policy': ads.POLICY, 'catalog_sha256': 'c' * 64,
+        plan = {'schema': 1, 'policy': ads.REMUX_POLICY, 'catalog_sha256': 'c' * 64,
                 'snapshot_identity': 'b' * 64, 'manifest': manifest, 'skipped_ads': 0,
                 'skipped_ad_segments': 0, 'skipped_ad_seconds': 0,
                 'skipped_segment_indices': [], 'cached_segments': entries}

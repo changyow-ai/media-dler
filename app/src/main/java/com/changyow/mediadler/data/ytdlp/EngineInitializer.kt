@@ -115,31 +115,32 @@ class EngineInitializer(private val application: Application) {
         }
     }
 
-    private fun weightedAdAssets(): Map<String, ByteArray> = WeightedHlsAds.ASSETS.associateWith { name ->
-        application.assets.open(name).use { it.readBytes() }
+    private fun hlsAdAssets(catalog: HlsAdCatalog): Map<String, ByteArray> = WeightedHlsAds.ASSETS.associateWith { name ->
+        val asset = if (name == WeightedHlsAds.CATALOG_FILE) catalog.asset else name
+        application.assets.open(asset).use { it.readBytes() }
     }
 
     /** Classifier, OCR adapter and catalog changes isolate both decisions and checkpoints. */
-    internal fun hlsAdPolicyIdentity(knownCatalogEnabled: Boolean, weightedEnabled: Boolean = true): String {
-        val assets = weightedAdAssets()
-        return if (weightedEnabled) WeightedHlsAds.identity(WeightedHlsAds.policyBytes(assets, knownCatalogEnabled))
-        else EightMapleHlsAds.policyIdentity(assets.getValue(EightMapleHlsAds.CATALOG_ASSET)) + "\n" +
-            WeightedHlsAds.identity(assets.getValue("hls_ad_filter.py"))
+    internal fun hlsAdPolicyIdentity(catalog: HlsAdCatalog, weightedEnabled: Boolean): String {
+        val assets = hlsAdAssets(catalog)
+        return if (weightedEnabled) WeightedHlsAds.identity(WeightedHlsAds.policyBytes(assets, true))
+        else catalog.policyIdentity(assets.getValue(WeightedHlsAds.CATALOG_FILE)) + "\n" +
+            hlsAdDigest(assets.getValue("hls_ad_filter.py"))
     }
 
     internal suspend fun prepareHlsAds(
         workDir: File,
         original: PreparedHlsResume,
         rateLimit: Long?,
-        knownCatalogEnabled: Boolean,
+        catalog: HlsAdCatalog,
         weightedEnabled: Boolean = true,
         onStage: (String) -> Unit,
     ): PreparedHlsResume = withContext(Dispatchers.IO) {
-        val files = if (weightedEnabled) WeightedHlsAds.files(workDir) else EightMapleHlsAds.files(workDir)
-        val assets = weightedAdAssets()
-        files.writeInput(original, if (weightedEnabled) WeightedHlsAds.policyBytes(assets, knownCatalogEnabled)
-            else assets.getValue(EightMapleHlsAds.CATALOG_ASSET),
-            rateLimit, knownCatalogEnabled.takeIf { weightedEnabled })
+        val files = HlsAdFiles(workDir, if (weightedEnabled) WeightedHlsAds.POLICY else catalog.policy)
+        val assets = hlsAdAssets(catalog)
+        files.writeInput(original, if (weightedEnabled) WeightedHlsAds.policyBytes(assets, true)
+            else assets.getValue(WeightedHlsAds.CATALOG_FILE),
+            rateLimit, true.takeIf { weightedEnabled })
         assets.forEach { (name, bytes) -> File(files.directory, name).writeBytes(bytes) }
         executeNative { paths, process ->
             check(paths.ffprobe.isFile && paths.ffprobe.canExecute()) { "影片檢查引擎不完整" }
@@ -152,7 +153,7 @@ class EngineInitializer(private val application: Application) {
             } else AndroidAdOcr(files.directory).use { ocr ->
                 process.execute(listOf(File(files.directory, "weighted_hls_ads.py").absolutePath,
                     "--input", files.input.absolutePath,
-                    "--catalog", File(files.directory, EightMapleHlsAds.CATALOG_ASSET).absolutePath,
+                    "--catalog", File(files.directory, WeightedHlsAds.CATALOG_FILE).absolutePath,
                     "--policy", files.catalog.absolutePath, "--plan", files.plan.absolutePath,
                     "--ffmpeg", paths.ffmpeg.absolutePath, "--ffprobe", paths.ffprobe.absolutePath)) { line ->
                     if (!ocr.handle(line) && (line.startsWith("HLS_AD_STAGE ") ||

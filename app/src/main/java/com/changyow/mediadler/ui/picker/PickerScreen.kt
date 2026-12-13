@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -117,7 +118,7 @@ fun ShareSheet(
             PickerViewModel.UiState.Loading -> LoadingContent(onClose)
             is PickerViewModel.UiState.Error -> ErrorContent(s.message, onTranscribe, onClose)
             is PickerViewModel.UiState.Picker ->
-                PickerContent(s.items, viewModel::submit, onTranscribe, onClose)
+                PickerContent(s, viewModel::submit, onTranscribe, onClose)
             is PickerViewModel.UiState.Submitted -> LaunchedEffect(s.count) {
                 Toast.makeText(context, "已加入 ${s.count} 個下載", Toast.LENGTH_SHORT).show()
                 onSubmitted()
@@ -133,7 +134,7 @@ internal fun PickerDialog(onClose: () -> Unit, content: @Composable ColumnScope.
     var surfaceBounds by remember { mutableStateOf(Rect.Zero) }
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = true, decorFitsSystemWindows = true),
+        properties = DialogProperties(usePlatformDefaultWidth = true, decorFitsSystemWindows = false),
     ) {
         val window = (LocalView.current.parent as DialogWindowProvider).window
         SideEffect {
@@ -149,10 +150,10 @@ internal fun PickerDialog(onClose: () -> Unit, content: @Composable ColumnScope.
                         if (!surfaceBounds.contains(position)) onClose()
                     }
                 }
+                .safeDrawingPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            // The platform supplies a system/IME-fitted viewport; bound the whole chooser to it.
             Surface(
                 modifier = Modifier
                     .widthIn(max = 560.dp)
@@ -224,18 +225,25 @@ private fun ErrorContent(message: String, onTranscribe: () -> Unit, onClose: () 
 
 @Composable
 private fun PickerContent(
-    items: List<MediaItem>,
+    picker: PickerViewModel.UiState.Picker,
     onConfirm: (List<DownloadRequest>) -> Unit,
     onTranscribe: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val items = picker.items
     val checked = rememberSaveable(items, saver = listSaver<SnapshotStateList<Boolean>, Boolean>(
         save = { it.toList() }, restore = { it.toMutableStateList() },
     )) { mutableStateListOf<Boolean>().apply { addAll(List(items.size) { true }) } }
-    val choice = rememberSaveable(items, saver = listSaver<SnapshotStateList<Int>, Int>(
-        save = { it.toList() }, restore = { it.toMutableStateList() },
-    )) { mutableStateListOf<Int>().apply { addAll(List(items.size) { 0 }) } }
     val optionLists = remember(items) { items.map { optionsFor(it) } }
+    val choice = rememberSaveable(picker, saver = listSaver<SnapshotStateList<Int>, Int>(
+        save = { it.toList() }, restore = { it.toMutableStateList() },
+    )) {
+        optionLists.mapIndexed { index, options ->
+            val preferred = picker.defaultSelections[index]
+            val position = options.indexOfFirst { it.second == preferred }
+            if (position == -1 && preferred is FormatSelection.CappedVideo) 0 else position
+        }.toMutableStateList()
+    }
     val selectedCount = checked.count { it }
     val allSelected = selectedCount == items.size
 
