@@ -1004,7 +1004,7 @@ def validate_media(path, expected, result_path, ffmpeg, ffprobe, audio_only=Fals
             decode = [ffmpeg, '-nostdin', '-v', 'error', '-xerror', '-i', str(path)]
             if not audio_only:
                 # Keep decoded video PTS: a frame counter restarts when metadata rebuilds the graph.
-                decode += ['-map', '0:v:0', '-vsync', '0']
+                decode += ['-map', '0:v:0', '-vsync', '0', '-enc_time_base:v', '-1']
             decode += ['-map', '0:a:0', '-af', 'asetpts=N/SR/TB', '-f', 'null', '-']
             decoded = subprocess.run(decode, capture_output=True, timeout=3600)
             if decoded.returncode or decoded.stderr.strip():

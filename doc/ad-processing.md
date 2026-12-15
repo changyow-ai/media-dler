@@ -213,7 +213,7 @@ FFmpeg 使用 `-xerror` 完整解碼影音；任何診斷、非零退出、缺�
 
 重用要求 session／token／模式／片段數／預期時長與完整收據一致，validator 與 native FFmpeg 未變，且最終成品重新抽取的三類 encoded/timing 指紋完全相等。目前僅影片、AAC LC、1 或 2 聲道可重用；audio-only、轉碼、特殊 profile、內容或時間不符、收據遺失等一律回到成品全解碼，不能放寬比較提高命中率。
 
-重用減少一次串行的完整成品解碼，但仍需讀取最終成品並核對完整內容與時間證據；不是只抽查首尾，也不是免驗證。成品 DTS 與時長始終獨立檢查，因為相同 payload 不足以證明 container 時序正確。全解碼的音訊 null 輸出以 `asetpts=N/SR/TB` 正規化，原始 DTS 合法性仍由前述獨立掃描把關。
+重用時仍讀取完整成品並核對內容與時間證據，獨立檢查每軌 DTS 與時長。下載中與成品全解碼都以 `-vsync 0 -enc_time_base:v -1` 讓視訊 null 輸出沿用來源時間基準，保留變動影格率影片的逐幀時間戳。音訊 null 輸出以 `asetpts=N/SR/TB` 正規化。
 
 之後若為 8maple MP4，再執行下一節清除及其保留 packet 驗證。所有必要 gate 完成後才呼叫 [DownloadPublisher.kt](../app/src/main/java/com/changyow/mediadler/data/storage/DownloadPublisher.kt)，建立可恢復發布紀錄、複製與確認成品，最後完成 MediaStore pending 狀態或 SAF 最終命名。未驗證成品不會先發布為成功下載；SAF 暫存項目的顯示仍取決於 provider。
 

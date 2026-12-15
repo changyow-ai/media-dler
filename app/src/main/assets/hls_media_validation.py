@@ -50,7 +50,7 @@ def _command(ffmpeg, source, audio_fd, timing_fd, decode):
                '-threads', '2', '-filter_threads', '2', '-i', str(source)]
     if decode:
         command += ['-map', '0:v', '-map', '0:a', '-threads', '2', '-vsync', '0',
-                    '-af', 'asetpts=N/SR/TB', '-f', 'null', os.devnull]
+                    '-enc_time_base:v', '-1', '-af', 'asetpts=N/SR/TB', '-f', 'null', os.devnull]
     command += ['-map', '0:v', '-c:v', 'copy', '-bsf:v',
                 'h264_mp4toannexb,h264_metadata=aud=remove', '-f', 'h264', 'pipe:1',
                 '-map', '0:a', '-c:a', 'copy', '-f', 'adts', 'pipe:{}'.format(audio_fd),

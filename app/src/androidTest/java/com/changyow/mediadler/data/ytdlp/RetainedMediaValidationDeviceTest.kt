@@ -7,6 +7,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.changyow.mediadler.MainActivity
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.model.DownloadStatus
+import com.changyow.mediadler.core.model.MediaResource
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -24,6 +26,60 @@ import org.junit.runner.RunWith
 /** Exact retained-media validator only: no download job, publication, OCR or setting mutation. */
 @RunWith(AndroidJUnit4::class)
 class RetainedMediaValidationDeviceTest {
+    @Test fun validateFailedTaskWithoutPublishing() = runBlocking<Unit> {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.containsKey("qaRetainedTask"))
+        val id = UUID.fromString(args.getString("qaRetainedTask")).toString()
+        val fingerprint = requireNotNull(args.getString("qaWorkFingerprint"))
+        val expectedHash = requireNotNull(args.getString("qaMediaSha256"))
+        require(listOf(fingerprint, expectedHash).all { it.matches(Regex("[0-9a-f]{64}")) })
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val queue = context.appContainer.downloadQueue
+        check(!queue.hasQueued() && queue.activeCount() == 0)
+        val task = queue.tasks.value.single { it.id == id }
+        check(task.status == DownloadStatus.FAILED && task.outputUri == null)
+        val source = File(context.noBackupFilesDir.canonicalFile, "download-work/$id/$fingerprint")
+        val media = File(source, "media.mp4")
+        val session = File(source, ".resume/session.json")
+        val plan = File(source, ".resume/ad-plan.json")
+        val receipt = File(source, ".resume/download-validation.json")
+        val prior = File(source, ".resume/media-validation.json")
+        val inputs = listOf(media, session, plan, receipt, prior)
+        check(inputs.all { it.isFile && it.canonicalFile == it })
+        val before = inputs.associateWith(::sha256)
+        check(before.getValue(media) == expectedHash)
+        val spec = JSONObject(session.readText())
+        val original = JSONObject(prior.readText())
+        check(original.getString("status") == "unknown" && original.getLong("media_size") == media.length())
+        val work = Files.createTempDirectory(context.cacheDir.toPath(), "qa-retained-").toFile()
+        try {
+            val resume = File(work, ".resume").apply { check(mkdir()) }
+            WeightedHlsAds.MODULES.forEach { name ->
+                context.assets.open(name).use { input -> File(resume, name).outputStream().use { input.copyTo(it) } }
+            }
+            session.copyTo(File(resume, session.name))
+            receipt.copyTo(File(resume, receipt.name))
+            val hls = PreparedHlsResume(MediaResource(spec.getString("url")), spec.getString("manifest"),
+                spec.getString("identity"), adPlan = plan.copyTo(File(resume, plan.name)))
+            val result = File(resume, "media-validation.json")
+            try {
+                context.appContainer.engine.validateHlsMedia(media, hls, false)
+            } finally {
+                if (result.isFile) instrumentation.sendStatus(0, Bundle().apply {
+                    putString("stream", "QA_RETAINED task=$id sha256=$expectedHash result=${result.readText()}\n")
+                })
+            }
+            val validated = JSONObject(result.readText())
+            check(validated.getBoolean("final_full_av_decode") && validated.getString("decode_method") == "after_download")
+            check(validated.getDouble("expected_duration_seconds") == original.getDouble("expected_duration_seconds"))
+        } finally {
+            check(work.deleteRecursively())
+            check(inputs.associateWith(::sha256) == before)
+            check(queue.tasks.value.single { it.id == id } == task)
+        }
+    }
+
     @Test fun compareFrozenAndPackagedValidatorOnRealMedia() = runBlocking<Unit> {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue("Requires qaRetainedValidation=true", args.getString("qaRetainedValidation") == "true")

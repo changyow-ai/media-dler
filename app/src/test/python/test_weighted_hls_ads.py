@@ -975,6 +975,30 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(data['packet_dts_monotonic'])
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'requires host FFmpeg')
+    def test_variable_frame_rate_survives_download_and_final_decode(self):
+        ffmpeg, ffprobe = shutil.which('ffmpeg'), shutil.which('ffprobe')
+        source, target = self.root / 'variable.ts', self.root / 'retained.mp4'
+        subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+            'testsrc2=s=128x72:r=120:d=8', '-f', 'lavfi', '-i', 'sine=duration=8',
+            '-vf', "select='if(lt(t,7),not(mod(n,5)),not(mod(n,4)))'", '-vsync', '0',
+            '-c:v', 'libx264', '-threads', '1', '-g', '24', '-bf', '2', '-c:a', 'aac', str(source)],
+            check=True, timeout=20)
+        subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-i', str(source), '-c', 'copy', str(target)],
+                       check=True, timeout=20)
+        with self.subTest('during_download'):
+            validator = download_validation.DownloadValidator(ffmpeg, 'session', 'execution')
+            self.addCleanup(validator.close)
+            validator.notify(source, source.stat().st_size, 1, 8)
+            receipt = validator.finish()
+            self.assertEqual(receipt['status'], 'valid', receipt)
+            self.assertEqual(receipt['fingerprints']['video_timing']['packets'], 7 * 24 + 30)
+            self.assertEqual(receipt['fingerprints'], download_validation.fingerprint_file(target, ffmpeg))
+        with self.subTest('after_download'):
+            data = runtime.validate_media(target, 8, self.root / 'validation.json', ffmpeg, ffprobe)
+            self.assertTrue(data['final_full_av_decode'])
+            self.assertTrue(data['packet_dts_monotonic'])
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'requires host FFmpeg')
     def test_retained_media_validation_full_decode_and_duration(self):
         target, result = self.root / 'retained.mp4', self.root / 'validation.json'
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x72:r=10:d=2',
