@@ -228,7 +228,7 @@ internal fun HomeScreen() {
     LaunchedEffect(tasks) {
         if (tasks.isNotEmpty()) selected = ArrayList(selected.filter { id -> tasks.any { it.id == id && it.hasDownloadedFile } })
     }
-    BackHandler(enabled = selecting && !deleting, onBack = ::clearSelection)
+    BackHandler(enabled = selecting && !deleting) { clearSelection() }
 
     Scaffold(
         topBar = {
