@@ -153,4 +153,5 @@
 -dontwarn java.rmi.ServerException
 -dontwarn javax.management.MBeanException
 -dontwarn javax.management.ReflectionException
+-dontwarn org.jspecify.annotations.NullMarked
 -dontwarn org.w3c.dom.bootstrap.DOMImplementationRegistry

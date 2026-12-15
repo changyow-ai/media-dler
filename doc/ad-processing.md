@@ -14,6 +14,8 @@
 | 開 | 關 | `CONFIRMED_ONLY` | 快速模式，只採用完整內容命中的已知規則 |
 | 開 | 開 | `WEIGHTED` | 加權候選分析，同時使用該站已驗證的內容目錄 |
 
+從搜尋結果按「下載」只開啟選集。按「加入排程」時，[SeriesPickerViewModel](../app/src/main/java/com/changyow/mediadler/ui/series/SeriesPickerViewModel.kt) 讀取當下的去廣告設定，套用到整批新任務。分享或貼上作品首頁也走這個流程。直接分享或貼上單集播放頁則由 [PickerViewModel](../app/src/main/java/com/changyow/mediadler/ui/picker/PickerViewModel.kt) 讀取設定。
+
 政策在加入佇列時寫入 [QueuedDownload.kt](../core/src/main/kotlin/com/changyow/mediadler/core/model/QueuedDownload.kt)，執行時由 claim 傳給下載請求；後續修改全域設定不會改寫既有任務。下載限速則在每次執行時讀取，適用候選抓取與正式下載，不納入媒體續傳身分。
 
 主要調度在 [YtDlpDownloader.kt](../app/src/main/java/com/changyow/mediadler/data/ytdlp/YtDlpDownloader.kt)，原生資源部署與 Python 呼叫在 [EngineInitializer.kt](../app/src/main/java/com/changyow/mediadler/data/ytdlp/EngineInitializer.kt)。
