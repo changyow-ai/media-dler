@@ -31,6 +31,8 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class PostBackupWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
@@ -122,6 +124,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
 
     companion object {
         private val previews = LruCache<UUID, Preview>(4)
+        private val scheduling = Mutex()
 
         const val TAG = "social-post-backup"
         const val URL = "postUrl"
@@ -161,6 +164,8 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         ): Boolean = withContext(Dispatchers.IO) {
             requireNotNull(SocialPostPlatform.fromUrl(backup.url)) { "不支援這個貼文連結" }
             require(backup.selection == null || backup.selection.length <= 1_024) { "貼文媒體項目過多" }
+            val originalName = "$TAG:${backup.url}"
+            val originalTag = "$TAG-original:${backup.url}"
             val request = OneTimeWorkRequestBuilder<PostBackupWorker>()
                 .setInputData(workDataOf(
                     URL to backup.url,
@@ -172,13 +177,22 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG)
                 .addTag(workName)
+                .apply { if (workName != originalName) addTag(originalTag) }
                 .build()
             val manager = WorkManager.getInstance(context)
-            if (preview != null) previews.put(request.id, Preview(preview))
-            manager.enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, request).result.get()
-            val accepted = manager.getWorkInfoById(request.id).get() != null
-            if (!accepted) previews.remove(request.id)
-            accepted
+            scheduling.withLock {
+                val alternate = if (workName == originalName) {
+                    manager.getWorkInfosByTag(originalTag)
+                } else {
+                    manager.getWorkInfosForUniqueWork(originalName)
+                }
+                if (alternate.get().any { !it.state.isFinished }) return@withLock false
+                if (preview != null) previews.put(request.id, Preview(preview))
+                manager.enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, request).result.get()
+                val accepted = manager.getWorkInfoById(request.id).get() != null
+                if (!accepted) previews.remove(request.id)
+                accepted
+            }
         }
     }
 }
