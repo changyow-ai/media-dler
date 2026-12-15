@@ -77,7 +77,7 @@ object VideoUrlsParser {
             } catch (_: IllegalArgumentException) {
                 return
             }
-            if (!isDirectVideo(url)) return
+            if (directVideoUri(url) == null) return
             val id = EmbeddedEpisodeId(page.site.id, work, line, label)
             val previous = sources.put(id, url)
             checkPage(previous == null || previous == url) { RESELECT }

@@ -4,21 +4,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.changyow.mediadler.core.download.SelectionPlanner
 import com.changyow.mediadler.core.extract.SpecialSources
-import com.changyow.mediadler.core.model.FormatSelection
-import com.changyow.mediadler.core.model.AppSettings
 import com.changyow.mediadler.core.model.DownloadRequest
+import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.ShareMode
 import com.changyow.mediadler.core.repo.MediaExtractor
 import com.changyow.mediadler.core.repo.SettingsRepository
 import com.changyow.mediadler.download.DownloadQueue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class PickerViewModel(
@@ -32,7 +31,7 @@ class PickerViewModel(
     sealed interface UiState {
         data object Loading : UiState
         data class Error(val message: String) : UiState
-        data class Picker(val items: List<MediaItem>) : UiState
+        data class Picker(val items: List<MediaItem>, val defaultSelections: List<FormatSelection>) : UiState
         data class Submitted(val count: Int) : UiState
     }
 
@@ -67,7 +66,7 @@ class PickerViewModel(
                         }
                         _state.value = UiState.Submitted(ids.size)
                     }
-                    else -> _state.value = UiState.Picker(items)
+                    else -> _state.value = UiState.Picker(items, items.map { SelectionPlanner.defaultSelection(it, current) })
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

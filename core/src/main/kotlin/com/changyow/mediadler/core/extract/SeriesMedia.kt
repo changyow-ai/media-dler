@@ -38,11 +38,11 @@ private inline fun String.indexOfFirstFrom(offset: Int, predicate: (Char) -> Boo
     return -1
 }
 
-internal fun isDirectVideo(mediaUrl: String): Boolean {
-    val uri = runCatching { URI(mediaUrl) }.getOrNull()
-    return uri != null && uri.scheme in setOf("http", "https") && uri.host != null && uri.rawUserInfo == null &&
-        (uri.path.endsWith(".m3u8", true) || uri.path.endsWith(".mp4", true))
-}
+internal fun directVideoUri(mediaUrl: String): URI? =
+    runCatching { URI(mediaUrl) }.getOrNull()?.takeIf {
+        it.scheme in setOf("http", "https") && it.host != null && it.rawUserInfo == null &&
+            (it.path.endsWith(".m3u8", true) || it.path.endsWith(".mp4", true))
+    }
 
 internal fun SitePage.directVideo(
     mediaUrl: String,
@@ -54,17 +54,21 @@ internal fun SitePage.directVideo(
     episode: Int?,
     fallbackTitle: String,
     thumbnail: String? = null,
+    title: String? = originalTitle ?: series,
 ): MediaItem {
-    checkPage(isDirectVideo(mediaUrl)) {
-        "${site.displayName} 這條線路未提供直接 HTTP 影片，請選擇其他播放線路"
-    }
+    val uri = directVideoUri(mediaUrl)
+        ?: throw SitePageException("${site.displayName} 這條線路未提供直接 HTTP 影片，請選擇其他播放線路")
+    val resourceUrl = if (site.catalog == CatalogFormat.EWAVE) {
+        checkPage(uri.path.endsWith(".m3u8", true)) { "這條線路未提供直接 HLS 影片，請選擇其他播放線路" }
+        uri.toASCIIString()
+    } else mediaUrl
     val headers = mapOf("Referer" to referer, "User-Agent" to SpecialSources.USER_AGENT)
-    val resource = MediaResource(mediaUrl, headers)
+    val resource = MediaResource(resourceUrl, headers)
     return MediaItem(
-        sourceUrl = mediaUrl,
+        sourceUrl = resourceUrl,
         playlistIndex = null,
         id = qualifiedMediaId(mediaId),
-        title = originalTitle ?: series ?: fallbackTitle,
+        title = title ?: fallbackTitle,
         thumbnailUrl = thumbnail,
         durationSeconds = null,
         isImage = false,

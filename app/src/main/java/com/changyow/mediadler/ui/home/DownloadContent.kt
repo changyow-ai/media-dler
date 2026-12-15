@@ -5,7 +5,7 @@ import com.changyow.mediadler.core.model.DownloadTask
 import com.changyow.mediadler.util.MimeTypes
 
 internal enum class DownloadContent(val label: String) {
-    ALL("全部"), VIDEO("影片"), IMAGE("圖片"), POSTS("貼文"), AUDIO("音訊");
+    ALL("全部"), VIDEO("影片"), IMAGE("圖片"), AUDIO("音訊");
 
     fun includes(task: DownloadTask): Boolean = this == ALL || this == task.contentType
 }

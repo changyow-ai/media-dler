@@ -99,7 +99,7 @@ internal fun SeriesSearchScreen() {
                     Text("搜尋")
                 }
             }
-            val sites = SpecialSources.sites
+            val sites = SpecialSources.searchableSites
             ScrollableTabRow(
                 selectedTabIndex = sites.indexOf(state.site),
                 edgePadding = 8.dp,

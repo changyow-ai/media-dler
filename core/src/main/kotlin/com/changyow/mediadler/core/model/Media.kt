@@ -3,7 +3,7 @@ package com.changyow.mediadler.core.model
 import kotlinx.serialization.Serializable
 
 /** Source identity is assigned by the page's extractor, never inferred from a media CDN. */
-@Serializable enum class SourceKind { GENERAL, GIMY, EIGHT_MAPLE, MOMOVOD, MOVIEFFM, DBKU }
+@Serializable enum class SourceKind { GENERAL, GIMY, EIGHT_MAPLE, MOMOVOD, MOVIEFFM, DBKU, NAIFLY }
 
 /** [pageUrl] can be resolved again when a signed media URL expires. */
 @Serializable data class SourceContext(

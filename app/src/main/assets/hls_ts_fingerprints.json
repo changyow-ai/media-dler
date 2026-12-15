@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "policy": "hls-ts-content-v1",
+  "normalizer": "ordered-ts-sha256-v1",
+  "signatures": [
+    {
+      "label": "701701-A",
+      "durations": [
+        4.866667,
+        3.333333,
+        5.6,
+        2.866667,
+        2.966667
+      ],
+      "sha256": [
+        "60599aa4da3d265bb657d50add96c32793a4089c23476b27c499a8a69d80eb04",
+        "1d4c0a730a2400ea8c0de6520107ad3597da459d435b5abb2d9b2f600a03d43e",
+        "d838e03cc46b325274c5070f8275d5ed4a694e49351f615e70bba3b570ee12f2",
+        "a5477116f5008719dbe73f16b1fa52f29d77e2416c83320abf834311fca492f5",
+        "08c9502fdcaeccac869b73efce64feae14b0578759c29d1945b28520b7430e5c"
+      ]
+    },
+    {
+      "label": "701701-B",
+      "durations": [
+        6.033333,
+        3.333333,
+        5.766667,
+        2.233333
+      ],
+      "sha256": [
+        "090403e5d3ddd451d10740f2c33f58f04e3b9f27b70ceaebf395f9d754893fa8",
+        "a3b952a71f75d98c01f397272414552250bcbc8009cae71b80f86d20d2aac3fb",
+        "5e1e1056b9b879e736b147c3e1366a6d838b65588e8dd8a635971f62cd627d76",
+        "e565cd4d38a52e9b292258ce2e54608699808174eba02b19ceb25b38e9e3ef48"
+      ]
+    },
+    {
+      "label": "884466-A",
+      "durations": [
+        5.566667,
+        2.933333,
+        5.7,
+        3.333333,
+        1.533333
+      ],
+      "sha256": [
+        "e74ee05657236f37c84b7894bb2c4c65f742bb56cec6ab6b2c14e149a89febf9",
+        "c88d44e232c02d4c666582db879553a7dab7e8e6f5443aa84555a87c5a43dc5e",
+        "fc56d365f8917dcd56e7500f5f598e726500e5eb468a5e09cc843f1ffd8c9455",
+        "1b7d201ace23c955b40d9f15e54c94fda699f44d3134bf67c789d2986483e558",
+        "7a3abc07a25ba34b688bc6f455dd54516fa7ed77f06257692645083e6471f524"
+      ]
+    },
+    {
+      "label": "884466-B",
+      "durations": [
+        6.666667,
+        2.133333,
+        3.233333,
+        5.433333
+      ],
+      "sha256": [
+        "3d7a58acd345eec1ed0f904ca77101cde852815c704968f2f1b07490cd9b4fb6",
+        "f26274033a8ad4702c2d6a75f5b8daa3dd66016aa6ad3bb21f096d9a3e30a145",
+        "86c9a35581d699a8312b0fa1b9ebff09d983128d2e3559c8e83a33dd77243571",
+        "094c46c67ab48cc65ec3a96ca041649813ab09bdfe5b94176e7b16986688892f"
+      ]
+    },
+    {
+      "label": "098098-A",
+      "durations": [
+        6.633333,
+        3.333333,
+        4.8,
+        1.7
+      ],
+      "sha256": [
+        "b90f351df669c22776527549dd3645c80e086cac9a4e9b9945c875f3fa124073",
+        "ab9d785c53c2180cec17a3b02b25a2fb7eafbf169f2ded755bb0647eb0d2716a",
+        "dd7556d8f6e16212f7671d85a52a201b6aeb45951b7ccab6e160fa61051c23da",
+        "a5358c6d397931fdbd3d736943cacbe9be5148c92a3b441595592e81a27ead9b"
+      ]
+    },
+    {
+      "label": "098098-B",
+      "durations": [
+        5.933333,
+        3.333333,
+        2.8,
+        5.3,
+        0.3
+      ],
+      "sha256": [
+        "8b0634808f7b668188901b28affaafacf10b421631960f9d975aa7ace873dc25",
+        "7233acbbf2cc05ea8b95f469c01fed354ace2fd2779d178329b4590a37f3c5f7",
+        "fd424cd2a03a4dbfc558f5034bd43ec3b36c017217c8aee557019f29efe7cce8",
+        "f150c4716261576dd37282076036715d80d5cbd5c098282ebc49b4ae6de3da40",
+        "0039a9655b33f6f34cf4c2f55662e7954dcb127542e466ddcfad50647085cf78"
+      ]
+    },
+    {
+      "label": "994990-A",
+      "durations": [
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        3.88
+      ],
+      "sha256": [
+        "b157a98621c8b2478681f2ad9c32142e7355027700effb956b968bf4a143224d",
+        "09a4683c6ab6dbfaa7ce37250749dffabd1dbbe3cb5cedbea7884d2e96cf90e0",
+        "91fe576c70ffb5e5b574b1ca1188a071c4ae0e28aaa8591cb1c78e3a3bc0b8a6",
+        "0f1904be279f65a0fd592baca6699896ffa09134b38e005210d9ba955320fa1b",
+        "b55e66025832aa3506d801fc3c5bb31988bfaa491728c7074bcfb4fc7ff870de"
+      ]
+    },
+    {
+      "label": "994990-B",
+      "durations": [
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        4.0,
+        1.0
+      ],
+      "sha256": [
+        "d5d24ce369a1588e2ab9c149353f8f94c7b817b7568819f58e99a217143e3854",
+        "9f8e4206c9aa91b03723ea171c35a544b5b4b34a744d95026e23bde810ddd2ab",
+        "9ae7fa3134bf5388423a9f2b2c35dc00a508211eb65574887f5417d7547390a2",
+        "8449fa86fffe33c1bcd0d2e9f41ce9f99f213af2ea8116a10afa5b8e3101c465",
+        "1a62e133ee80c381d735844d1df13eec35517b7497feba43edd42bc678e10cb9",
+        "ae6fcebe6c45efe0c4126ea48748044e96ec847edc1732f86942b909b261bc48"
+      ]
+    },
+    {
+      "label": "commercial-17.64-A",
+      "durations": [
+        3.68,
+        4.16,
+        3.0,
+        3.0,
+        3.0,
+        0.8
+      ],
+      "sha256": [
+        "57531fde926b04b564387397fc3ffb1a895d4756c572efc8a8d52df8ad436216",
+        "52d1bf9cf728efa1c5a47a826b802b5e5853eb6a47d97a2b34b3c3d61c6fc458",
+        "fec7f83c41e2d3ee97bdfb916f33c82fb193b2646d8e29c9f6aee03ff847cb8d",
+        "78fb6b21b5f27dd1bfd296671c4a47690f4743f53e562c2d79ce4b148ae1012a",
+        "9f443dd1f343e6519f07d46fb279365945f803b5a0d898e9bb8f7d5402193f10",
+        "540720b75237ad0bdb2df51ddbf7261d4431deb4c5d5e3ccdf2772b9d69d4ecd"
+      ]
+    },
+    {
+      "label": "998858",
+      "durations": [
+        3.0,
+        3.0,
+        3.0,
+        3.0,
+        3.0,
+        3.0,
+        3.0,
+        3.0,
+        1.76
+      ],
+      "sha256": [
+        "6c0afe049311b1e7532d0113d385f85db24b8f9643065ac1376f480aa53623b6",
+        "bb0d67078c51418c7de7325fd858837935d8ecae4a2afccfa1787ae7ee85a9a1",
+        "8f83da835248344335524eb1ecae2a84a6f1da27df3c6fb6c91f7a7499aaadc7",
+        "ad2b9738ae432c60544284eb249a5af361dad61a1f59645a36e6d07727bd2280",
+        "6d6c2cde8ff8538377e8fb295cceeeadb05a3a26015b996bad76c16119a848a5",
+        "201dae52e6f8bc87d9f6a431a15e67ab61fba7231722767eb08ad8db415783df",
+        "63945c98e8681b533a389b484417502eb125ed57f8b5c610ccec47a251e44cfd",
+        "130e12684d840e49af870f6135f76ce7d3afe1344d39c3ebcc8ed9030b791ac3",
+        "c10a65350889f2a365be4845345ae6269263ac2952e187ffb119c4cffcfb5e90"
+      ]
+    },
+    {
+      "label": "commercial-17.64-B",
+      "durations": [
+        3.0,
+        3.0,
+        5.0,
+        3.0,
+        3.0,
+        0.64
+      ],
+      "sha256": [
+        "e043774f881dc104b033d275cc61f868bb0b7b09835e59fb646963118d077d99",
+        "a240adc53cf7b728402460cf577e93853ec7d35de4bcbc12b14f353a3750b9f3",
+        "e4a25e042aa2e31284d894cd69fba66199db6b315c0d7e8b873a1a15941c6392",
+        "02ece163232fdcae2a4658438b178332d148285731564a32eed4ff1d338ee504",
+        "f4cd3a0bb66fa36f453b71589723a4a15e8b371652e7381383d8b1b96ba43ec5",
+        "7cdea533f0918140c085f5f3e7ed184dd62ec09e69712fbdcca92ebe74e286de"
+      ]
+    }
+  ]
+}

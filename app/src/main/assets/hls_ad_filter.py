@@ -20,10 +20,13 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-POLICY = 'eightmaple-content-v1'
+REMUX_POLICY = 'eightmaple-content-v1'
+TS_POLICY = 'hls-ts-content-v1'
 WEIGHTED_POLICY = 'weighted-hls-v3'
 WEIGHTED_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
-NORMALIZER = 'h264-aac-complete-packet-sequences-v1'
+REMUX_NORMALIZER = 'h264-aac-complete-packet-sequences-v1'
+TS_NORMALIZER = 'ordered-ts-sha256-v1'
+CATALOG_FORMATS = ((REMUX_POLICY, REMUX_NORMALIZER), (TS_POLICY, TS_NORMALIZER))
 MAX_SECONDS = 60
 MAX_SEGMENTS = 128
 MAX_REGIONS = 16
@@ -59,7 +62,9 @@ def canonical(value):
 
 def plan_identity(plan):
     keys = ['policy', 'catalog_sha256', 'snapshot_identity', 'skipped_segment_indices', 'manifest']
-    if plan.get('policy') == WEIGHTED_POLICY:
+    if plan['policy'] == TS_POLICY:
+        keys.append('normalizer')
+    if plan['policy'] in (TS_POLICY, WEIGHTED_POLICY):
         keys += ['groups', 'skipped_ads', 'skipped_ad_segments', 'skipped_ad_seconds']
     return digest(canonical({key: plan[key] for key in keys}))
 
@@ -158,7 +163,7 @@ def filtered_manifest(raw_lines, segments, skipped):
 
 
 def validate_fingerprint(fp):
-    if not isinstance(fp, dict) or fp.get('normalizer') != NORMALIZER or set(fp.get('streams', {})) != {'video', 'audio'}:
+    if not isinstance(fp, dict) or fp.get('normalizer') != REMUX_NORMALIZER or set(fp.get('streams', {})) != {'video', 'audio'}:
         raise FilterError('Invalid fingerprint normalizer or streams')
     for kind, fields in [('video', {'codec_name', 'profile', 'level', 'width', 'height', 'pix_fmt', 'extradata_hash'}),
                          ('audio', {'codec_name', 'profile', 'sample_rate', 'channels', 'channel_layout', 'extradata_hash'})]:
@@ -186,7 +191,7 @@ def read_catalog(path):
     try:
         catalog = json.loads(raw)
         if (not isinstance(catalog, dict) or type(catalog.get('schema')) is not int or catalog['schema'] != 1
-                or catalog.get('policy') != POLICY or catalog.get('normalizer') != NORMALIZER
+                or (catalog.get('policy'), catalog.get('normalizer')) not in CATALOG_FORMATS
                 or not isinstance(catalog.get('signatures'), list) or not catalog['signatures']):
             raise FilterError('Unsupported ad fingerprint catalog')
         labels = set()
@@ -194,7 +199,15 @@ def read_catalog(path):
             if not isinstance(signature.get('label'), str) or not signature['label'] or signature['label'] in labels:
                 raise FilterError('Invalid fingerprint label')
             labels.add(signature['label'])
-            validate_fingerprint(signature['fingerprint'])
+            if catalog['normalizer'] == REMUX_NORMALIZER:
+                validate_fingerprint(signature['fingerprint'])
+            else:
+                durations, hashes = signature['durations'], signature['sha256']
+                if (not isinstance(durations, list) or not isinstance(hashes, list)
+                        or not 0 < len(durations) == len(hashes) <= MAX_SEGMENTS
+                        or any(type(t) not in (float, int) or not math.isfinite(t) or t <= 0 for t in durations)
+                        or sum(durations) > MAX_SECONDS or any(not HEX.fullmatch(h) for h in hashes)):
+                    raise FilterError('Invalid complete TS fingerprint')
     except (ValueError, KeyError, TypeError, AttributeError):
         raise FilterError('Invalid ad fingerprint catalog') from None
     return catalog, digest(raw)
@@ -219,7 +232,7 @@ def fingerprint(path, ffprobe):
     audio = [s for s in streams if s.get('codec_type') == 'audio']
     if len(streams) != 2 or len(video) != 1 or len(audio) != 1:
         raise Unknown('requires_exactly_one_video_and_audio')
-    result = {'normalizer': NORMALIZER, 'streams': {}}
+    result = {'normalizer': REMUX_NORMALIZER, 'streams': {}}
     for kind, stream, fields in [
         ('video', video[0], ('codec_name', 'profile', 'level', 'width', 'height', 'pix_fmt', 'extradata_hash')),
         ('audio', audio[0], ('codec_name', 'profile', 'sample_rate', 'channels', 'channel_layout', 'extradata_hash')),
@@ -238,7 +251,7 @@ def fingerprint(path, ffprobe):
 
 
 def same_content(left, right):
-    return left.get('normalizer') == right.get('normalizer') == NORMALIZER and left == right
+    return left.get('normalizer') == right.get('normalizer') == REMUX_NORMALIZER and left == right
 
 
 def cache_path(root, entry):
@@ -268,7 +281,8 @@ def valid_cached(root, entry):
 def validate_plan(plan, original=None, catalog_sha256=None):
     """Validate a committed plan; never repair/recompute its skip decision."""
     if (not isinstance(plan, dict) or type(plan.get('schema')) is not int or plan['schema'] != 1
-            or plan.get('policy') not in (POLICY, WEIGHTED_POLICY)
+            or plan.get('policy') not in (REMUX_POLICY, TS_POLICY, WEIGHTED_POLICY)
+            or (plan['policy'] == TS_POLICY) != (plan.get('normalizer') == TS_NORMALIZER)
             or any(not HEX.fullmatch(str(plan.get(key, ''))) for key in ('identity', 'snapshot_identity', 'catalog_sha256'))
             or not isinstance(plan.get('manifest'), str)
             or not isinstance(plan.get('skipped_segment_indices'), list)
@@ -279,7 +293,8 @@ def validate_plan(plan, original=None, catalog_sha256=None):
             or type(plan.get('skipped_ad_seconds')) not in (int, float) or not math.isfinite(plan['skipped_ad_seconds']) or plan['skipped_ad_seconds'] < 0
             or not isinstance(plan.get('cached_segments'), list)):
         raise FilterError('Invalid committed ad plan')
-    if plan['policy'] == WEIGHTED_POLICY:
+    grouped = plan['policy'] in (TS_POLICY, WEIGHTED_POLICY)
+    if grouped:
         validate_groups(plan)
     if plan_identity(plan) != plan['identity']:
         raise FilterError('Ad plan identity mismatch')
@@ -298,10 +313,10 @@ def validate_plan(plan, original=None, catalog_sha256=None):
             complete = [r for r in regions if r['segments'] and {s['index'] for s in r['segments']} <= skipped]
             if (skipped - {s['index'] for r in complete for s in r['segments']} or len(skipped) >= len(segments)
                     or filtered_manifest(raw_lines, segments, skipped) != plan['manifest']
-                    or (len(complete) != plan['skipped_ads'] if plan['policy'] == POLICY else False)
+                    or (not grouped and len(complete) != plan['skipped_ads'])
                     or abs(sum(r['duration_seconds'] for r in complete) - plan['skipped_ad_seconds']) > 1e-6):
                 raise FilterError('Ad plan omissions do not match complete source regions')
-            if plan['policy'] == WEIGHTED_POLICY:
+            if grouped:
                 for group in plan['groups']:
                     source = [regions[i] for i in group['region_indices'] if i < len(regions)]
                     if (len(source) != len(group['region_indices']) or any(not r['segments'] for r in source)
@@ -528,6 +543,42 @@ def _report_progress(stage, reports, total, elapsed_seconds, ads_count=None):
         separators=(',', ':')), flush=True)
 
 
+def ts_candidates(regions, signatures):
+    by_duration = {}
+    for signature in signatures:
+        key = tuple(round(t * 1000) for t in signature['durations'])
+        by_duration.setdefault(key, []).append(signature)
+    longest = max(map(len, by_duration))
+    for start, first in enumerate(regions):
+        segments = []
+        for end in range(start, len(regions)):
+            last = regions[end]
+            if not last['segments'] or len(segments) + len(last['segments']) > longest:
+                break
+            segments.extend(last['segments'])
+            matches = by_duration.get(tuple(round(s['duration_seconds'] * 1000) for s in segments))
+            if matches:
+                yield dict(first, segments=list(segments), region_indices=list(range(start, end + 1)),
+                           end_boundary=last['end_boundary'],
+                           duration_seconds=sum(s['duration_seconds'] for s in segments)), matches
+
+
+def candidate_entries(cache, segments):
+    remaining = MAX_BYTES
+    for segment in segments:
+        entry = cache.fetch(segment['url'], remaining)
+        remaining -= entry['size']
+        yield entry
+
+
+def match_ts(entries, signatures):
+    for position, entry in enumerate(entries):
+        signatures = [s for s in signatures if s['sha256'][position] == entry['sha256']]
+        if not signatures:
+            return []
+    return [s['label'] for s in signatures]
+
+
 def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progress=False):
     input_path, catalog_path, plan_path = map(Path, (input_path, catalog_path, plan_path))
     if any(not p.is_absolute() for p in (input_path, catalog_path, plan_path)) or not Path(ffmpeg).is_absolute() or not Path(ffprobe).is_absolute():
@@ -554,6 +605,8 @@ def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progre
     if plan_path.exists():
         try:
             plan = validate_plan(json.loads(plan_path.read_text(encoding='utf-8')), original, catalog_sha256)
+            if plan['policy'] != catalog['policy']:
+                raise FilterError('Wrong frozen catalog policy')
             try:
                 _, _, retained = parse_manifest(plan['manifest'], original['url'])
             except Unknown:
@@ -584,21 +637,28 @@ def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progre
         unsupported = str(exc)
     else:
         unsupported = None
-    total = len(regions) if unsupported is None else None
+    indexed = catalog['policy'] == TS_POLICY
+    report_fields = ('index', 'start_boundary', 'end_boundary', 'duration_seconds', 'marker_hint')
+    if indexed:
+        candidates = list(ts_candidates(regions, catalog['signatures']))
+        report_fields += ('region_indices',)
+    else:
+        audio = [s['fingerprint']['streams']['audio'] for s in catalog['signatures']]
+        durations = [a['packet_count'] * 1024 / int(a['metadata']['sample_rate']) for a in audio]
+
+        def duration_distance(region):
+            return min(abs(region['duration_seconds'] - seconds) for seconds in durations)
+
+        candidates = [(region, catalog['signatures']) for region in sorted(regions, key=duration_distance)]
+    total = len(candidates) if unsupported is None else None
     if report_progress:
         _report_progress('source', [], total, time.monotonic() - started)
     cache = SegmentCache(root, original['identity'], headers, rate_limit=rate_limit)
-    skipped, reports, eligible = set(), [], 0
+    skipped, reports, groups, eligible = set(), [], [], 0
     eligible_total = min(MAX_REGIONS, sum(bool(r['segments']) and r['duration_seconds'] <= MAX_SECONDS
-                                        and len(r['segments']) <= MAX_SEGMENTS for r in regions))
-    audio = [s['fingerprint']['streams']['audio'] for s in catalog['signatures']]
-    durations = [a['packet_count'] * 1024 / int(a['metadata']['sample_rate']) for a in audio]
-
-    def duration_distance(region):
-        return min(abs(region['duration_seconds'] - seconds) for seconds in durations)
-
-    for region in sorted(regions, key=duration_distance):
-        row = {key: region[key] for key in ('index', 'start_boundary', 'end_boundary', 'duration_seconds', 'marker_hint')}
+                                        and len(r['segments']) <= MAX_SEGMENTS for r, _ in candidates))
+    for region, signatures in candidates:
+        row = {key: region[key] for key in report_fields}
         row.update(status='unknown', reason='not_scanned')
         if not region['segments']:
             row['reason'] = 'empty_region'
@@ -606,6 +666,8 @@ def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progre
             row['reason'] = 'duration_budget'
         elif len(region['segments']) > MAX_SEGMENTS:
             row['reason'] = 'segment_budget'
+        elif region['segments'][0]['index'] in skipped:
+            row['reason'] = 'overlap'
         elif eligible >= MAX_REGIONS:
             row['reason'] = 'region_budget'
         else:
@@ -613,18 +675,23 @@ def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progre
             try:
                 if report_progress:
                     _report_progress('source', reports, total, time.monotonic() - started)
-                entries, size = [], 0
-                for segment in region['segments']:
-                    entry = cache.fetch(segment['url'], MAX_BYTES - size)
-                    entries.append(entry)
-                    size += entry['size']
-                print('HLS_AD_STAGE probe', flush=True)
-                if report_progress:
-                    _report_progress('probe', reports, total, time.monotonic() - started)
-                with tempfile.TemporaryDirectory(prefix='.ad-scan-', dir=root) as temp:
-                    fp = candidate_fingerprint(region, entries, root, Path(temp), ffmpeg, ffprobe)
-                matches = [s['label'] for s in catalog['signatures'] if same_content(fp, s['fingerprint'])]
-                row.update(fingerprint=fp, matched_references=matches, reason='content_match' if matches else 'no_full_content_match')
+                entries = candidate_entries(cache, region['segments'])
+                if indexed:
+                    matches = match_ts(entries, signatures)
+                    if matches:
+                        groups.append({'region_indices': region['region_indices'],
+                                       'segment_indices': [s['index'] for s in region['segments']],
+                                       'duration_seconds': region['duration_seconds'], 'reason': 'exact_catalog'})
+                else:
+                    entries = list(entries)
+                    print('HLS_AD_STAGE probe', flush=True)
+                    if report_progress:
+                        _report_progress('probe', reports, total, time.monotonic() - started)
+                    with tempfile.TemporaryDirectory(prefix='.ad-scan-', dir=root) as temp:
+                        fp = candidate_fingerprint(region, entries, root, Path(temp), ffmpeg, ffprobe)
+                    row['fingerprint'] = fp
+                    matches = [s['label'] for s in signatures if same_content(fp, s['fingerprint'])]
+                row.update(matched_references=matches, reason='content_match' if matches else 'no_full_content_match')
                 if matches:
                     row['status'] = 'confirmed'
                     skipped.update(s['index'] for s in region['segments'])
@@ -637,19 +704,22 @@ def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progre
     reports.sort(key=lambda row: row['index'])
     if skipped and len(skipped) == len(segments):
         skipped.clear()
+        groups.clear()
         for row in reports:
             if row['status'] == 'confirmed':
                 row.update(status='unknown', reason='would_remove_all_media')
     manifest = filtered_manifest(raw_lines, segments, skipped) if segments else original['manifest']
-    confirmed = [r for r in regions if r['segments'] and all(s['index'] in skipped for s in r['segments'])]
+    confirmed = [r for r in reports if r['status'] == 'confirmed']
     retained_urls = {s['url'] for s in segments if s['index'] not in skipped}
-    plan = {'schema': 1, 'policy': POLICY, 'catalog_sha256': catalog_sha256, 'snapshot_identity': original['identity'],
+    plan = {'schema': 1, 'policy': catalog['policy'], 'catalog_sha256': catalog_sha256, 'snapshot_identity': original['identity'],
             'manifest': manifest, 'skipped_ads': len(confirmed), 'skipped_ad_segments': len(skipped),
             'skipped_ad_seconds': sum(r['duration_seconds'] for r in confirmed), 'skipped_segment_indices': sorted(skipped),
             'cached_segments': [entry for url, entry in cache.entries.items() if url in retained_urls],
-            'regions': reports, 'unsupported_reason': unsupported,
+            'regions': reports, 'unsupported_reason': unsupported, 'normalizer': catalog['normalizer'],
             'cost': {'network_bytes': cache.network_bytes, 'cache_reuse_count': cache.reused_segments,
                      'cache_reuse_bytes': cache.reused_bytes, 'elapsed_seconds': time.monotonic() - started}}
+    if indexed:
+        plan['groups'] = groups
     plan['identity'] = plan_identity(plan)
     validate_plan(plan, original, catalog_sha256)
     try:

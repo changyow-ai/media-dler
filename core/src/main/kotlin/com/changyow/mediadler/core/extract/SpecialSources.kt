@@ -7,8 +7,8 @@ import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.SourceKind
 import java.net.URI
 
-enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE, MOMOVOD, MOVIEFFM, DBKU }
-enum class CatalogFormat { SINGLE_LIST, ROUTE_SID, PLAYLIST_TABS, PLAYLIST_BLOCKS, VIDEO_URLS }
+enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE, MOMOVOD, MOVIEFFM, DBKU, NAIFLY }
+enum class CatalogFormat { SINGLE_LIST, ROUTE_SID, PLAYLIST_TABS, PLAYLIST_BLOCKS, VIDEO_URLS, EWAVE }
 enum class PlayerFormat { DPLAYER, MAC_CMS, MAC_CMS_DATA, VIDEO_URLS }
 enum class PageType { CATALOG, PLAYBACK, PLAYER }
 
@@ -19,7 +19,7 @@ class SeriesSite(
     val hosts: Set<String>,
     val catalogPath: Regex,
     val playbackPath: Regex?,
-    val search: SearchRule,
+    val search: SearchRule?,
     val catalog: CatalogFormat,
     val player: PlayerFormat,
     val mediaPrefix: String,
@@ -27,6 +27,7 @@ class SeriesSite(
     val directShareLine: Boolean = false,
     val downloadFolder: String = "drama",
     val ads: SeriesAdPolicy,
+    val preferredLines: List<String> = emptyList(),
 )
 
 class SitePage internal constructor(
@@ -42,6 +43,12 @@ class SitePage internal constructor(
     val directLineId: String? get() = if (site.directShareLine) line?.toString() else null
 
     internal fun qualifiedMediaId(id: String) = "${site.mediaPrefix}_$id"
+
+    internal fun matchesEpisode(number: Int?): Boolean =
+        site.catalog != CatalogFormat.EWAVE || number == null || number == index
+
+    internal fun acceptsThumbnail(property: String?): Boolean =
+        property.equals("og:image", true) || site.catalog == CatalogFormat.EWAVE && property == "og:video:image"
 
     fun matchesVideo(item: MediaItem): Boolean =
         !item.isImage && item.source.kind == site.kind && matches(item.source.pageUrl)
@@ -140,7 +147,22 @@ object SpecialSources {
             mediaPrefix = "dbku",
             ads = SeriesAdPolicy.NONE,
         ),
+        SeriesSite(
+            SiteId.NAIFLY, "奈飛工廠", SourceKind.NAIFLY,
+            hosts = setOf("naifly.cc", "www.naifly.cc"),
+            catalogPath = Regex("""/flytv/([1-9]\d*)\.html"""),
+            playbackPath = Regex("""/flykan/([1-9]\d*)-([1-9]\d*)-([1-9]\d*)\.html"""),
+            search = null,
+            catalog = CatalogFormat.EWAVE,
+            player = PlayerFormat.MAC_CMS,
+            mediaPrefix = "naifly",
+            directShareLine = true,
+            ads = SeriesAdPolicy.NAIFLY,
+            preferredLines = listOf("FF", "YZ"),
+        ),
     )
+
+    val searchableSites = sites.filter { it.search != null }
 
     private val authority = Regex("""^[^:/?#]+://([^/?#]+)""")
     private val byHost = sites.flatMap { site -> site.hosts.map { it to site } }.toMap()
@@ -202,7 +224,7 @@ object SpecialSources {
     }
 
     fun episodeTarget(url: String): EpisodeTarget? = playbackOrNull(url)?.let {
-        EpisodeTarget(it, EpisodePage(url, it.site.kind))
+        EpisodeTarget(it, EpisodePage(url, it.site.kind, lineId = it.directLineId))
     }
 
     fun episodePageOrNull(url: String): EpisodePage? = episodeTarget(url)?.episode

@@ -58,9 +58,10 @@ class ForcedPickerViewModelTest {
 
     @Test fun forcedGeneralPickerOverridesOneTapWhileDefaultGeneralKeepsUserSetting() = runTest(dispatcher) {
         val url = "https://media.example/video"
-        val settings = AppSettings(shareMode = ShareMode.ONE_TAP)
+        val settings = AppSettings(shareMode = ShareMode.ONE_TAP, defaultVideoQuality = VideoQuality.P720)
         val forced = fixture(url, settings, force = true)
-        assertIs<PickerViewModel.UiState.Picker>(forced.viewModel.state.first { it !is PickerViewModel.UiState.Loading })
+        val picker = assertIs<PickerViewModel.UiState.Picker>(forced.viewModel.state.first { it !is PickerViewModel.UiState.Loading })
+        assertEquals(FormatSelection.CappedVideo(720), picker.defaultSelections.single())
         assertTrue(forced.store.read().isEmpty())
         val automatic = fixture(url, settings, force = false)
         assertIs<PickerViewModel.UiState.Submitted>(automatic.viewModel.state.first { it !is PickerViewModel.UiState.Loading })

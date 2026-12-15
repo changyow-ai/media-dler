@@ -308,7 +308,7 @@ class WeightedAdDownloadTest {
             }
             if (plan != null) {
                 assertEquals(if (adPolicy == AdRemovalPolicy.WEIGHTED) WeightedHlsAds.POLICY
-                    else ConfirmedHlsAds.POLICY, plan.getString("policy"))
+                    else if (site.ads.orderedTs) ConfirmedHlsAds.TS_POLICY else ConfirmedHlsAds.POLICY, plan.getString("policy"))
                 report.put("skipped_ads", plan.getInt("skipped_ads"))
                     .put("skipped_seconds", plan.getDouble("skipped_ad_seconds"))
                     .put("groups", plan.optJSONArray("groups"))

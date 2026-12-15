@@ -43,7 +43,7 @@ class SeriesSearchRequest(
     private val cursor: SearchCursor? = null,
 ) {
     private val term = keyword.trim().also { require(it.isNotEmpty()) }
-    private val rule = site.search
+    private val rule = requireNotNull(site.search)
     private val endpoint = rule.endpoint.toHttpUrl()
     private val page = cursor?.page ?: 1
     private val first = endpoint.newBuilder().addQueryParameter(rule.queryKey, term).apply {

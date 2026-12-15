@@ -20,7 +20,7 @@ class HomeTaskActionsTest {
         assertEquals(DownloadContent.IMAGE, task().copy(formatLabel = "Image").contentType)
         assertEquals(DownloadContent.AUDIO, audio.contentType)
         assertTrue(DownloadContent.ALL.includes(video))
-        assertFalse(DownloadContent.POSTS.includes(video))
+        assertFalse(DownloadContent.AUDIO.includes(video))
         assertFalse(DownloadContent.VIDEO.includes(image))
     }
 

@@ -208,6 +208,19 @@ class RuntimeTests(unittest.TestCase):
              patch.object(runtime.FeatureScanner, 'process', side_effect=fake or (lambda group: features())):
             return runtime.classify(self.input, self.catalog, self.policy, self.plan, '/ffmpeg', '/ffprobe')
 
+    def test_dense_discontinuities_keep_only_isolated_hosts_markers_and_unconfirmed_matches(self):
+        source = manifest([2] * 40)
+        for index in (5, 12, 13):
+            source = source.replace('part%d.ts' % index, 'https://other.test/%d.ts' % index)
+        source = source.replace('part25.ts', '# ppvod-ad-injected v1\npart25.ts')
+        _, regions, _ = ads.parse_manifest(source, self.original['url'])
+        plan = {'regions': [{'region_indices': [6, 7]}, {'region_indices': [30]}],
+                'groups': [{'region_indices': [6, 7]}]}
+        selected, count = runtime.indexed_candidates(regions, plan)
+        self.assertEqual(count, 35)
+        self.assertEqual([group['region_indices'] for group in runtime.candidates(selected)], [[5], [25], [30]])
+        self.assertTrue(all(r['segments'] for r in regions))
+
     def test_all_adjacent_ranges_without_four_region_limit(self):
         _, regions, _ = ads.parse_manifest(manifest([10] * 8), self.original['url'])
         groups = list(runtime.candidates(regions))
@@ -269,7 +282,7 @@ class RuntimeTests(unittest.TestCase):
     def test_known_hit_reserves_only_its_own_range_and_keeps_independent_weighted_hit(self):
         self.original['known_catalog_enabled'] = True
         self.input.write_text(json.dumps(self.original))
-        with patch.object(ads, 'classify', return_value={'skipped_segment_indices': [1]}):
+        with patch.object(ads, 'classify', return_value={'policy': ads.REMUX_POLICY, 'skipped_segment_indices': [1]}):
             plan = self.run_scan(lambda group: features(commercial=group['duration_seconds'] == 20))
         self.assertEqual(plan['skipped_segment_indices'], [1, 4, 5])
         self.assertEqual([(g['reason'], g['region_indices']) for g in plan['groups']],
@@ -280,7 +293,7 @@ class RuntimeTests(unittest.TestCase):
     def test_missing_or_swapped_catalog_cannot_reuse_frozen_weighted_plan(self):
         self.original['known_catalog_enabled'] = True
         self.input.write_text(json.dumps(self.original))
-        with patch.object(ads, 'classify', return_value={'skipped_segment_indices': [1]}):
+        with patch.object(ads, 'classify', return_value={'policy': ads.REMUX_POLICY, 'skipped_segment_indices': [1]}):
             self.run_scan()
         saved = self.plan.read_bytes()
         policy = {'assets': {'hls_ad_fingerprints.json': ads.digest(self.catalog.read_bytes())}}
@@ -296,7 +309,7 @@ class RuntimeTests(unittest.TestCase):
         now = [0.0]
         def known(*args):
             now[0] += 4
-            return {'cost': {'elapsed_seconds': 3}, 'skipped_segment_indices': []}
+            return {'policy': ads.REMUX_POLICY, 'cost': {'elapsed_seconds': 3}, 'skipped_segment_indices': []}
         def weighted(group):
             now[0] += 2
             return features()
@@ -344,11 +357,11 @@ class RuntimeTests(unittest.TestCase):
             now[0] += .25
             return result
 
-        def known(*args):
+        def known(*args, report_progress=False):
             now[0] += 4
-            # A nested legacy population must not reset restored K/unknown/time.
-            ads._report_progress('source', [], 0, 0)
-            return {'cost': {'elapsed_seconds': 90}, 'skipped_segment_indices': []}
+            self.assertFalse(report_progress)
+            self.assertIs(ads._report_progress, original_report)
+            return {'policy': ads.REMUX_POLICY, 'cost': {'elapsed_seconds': 90}, 'skipped_segment_indices': []}
 
         with patch.object(runtime.time, 'monotonic', side_effect=lambda: now[0]), \
              patch.object(scorer, 'score_case', side_effect=score), \

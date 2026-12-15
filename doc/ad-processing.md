@@ -6,7 +6,7 @@
 
 ## 設定、任務快照與入口
 
-設定在 [Settings.kt](../core/src/main/kotlin/com/changyow/mediadler/core/model/Settings.kt)，畫面在 [SettingsScreen.kt](../app/src/main/java/com/changyow/mediadler/ui/settings/SettingsScreen.kt)。預設開啟「下載時去 AD」、關閉「使用權重判斷去廣告」。總開關關閉時，權重開關停用；畫面的「清除有可靠標記的廣告（必選）」不是另一個可獨立設定的判定器。
+設定在 [Settings.kt](../core/src/main/kotlin/com/changyow/mediadler/core/model/Settings.kt)，畫面在 [SettingsScreen.kt](../app/src/main/java/com/changyow/mediadler/ui/settings/SettingsScreen.kt)。預設開啟「下載時去 AD」、關閉「加權分析未知廣告（較慢）」。總開關關閉時，加權開關停用。
 
 | 總開關 | 權重開關 | 任務 `AdRemovalPolicy` | 行為 |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@
 
 [hls_ad_filter.py](../app/src/main/assets/hls_ad_filter.py) 用 discontinuity 將清單切成完整 region；清單頭尾也可形成邊界。`# ppvod-ad-injected v1` 只記為 `marker_hint`。標記、網址外觀、片段時長與解析度都不是刪除授權。
 
-快速模式和加權模式共用本站完整指紋。以下為各站已核對的未加密 TS HLS 目錄，目錄格式識別為 `eightmaple-content-v1`。未登錄 HLS 目錄的站點可執行加權分析，快速模式保留原清單。
+快速模式和加權模式共用本站完整指紋。以下為六個搜尋站的未加密 TS HLS 目錄，目錄格式識別為 `eightmaple-content-v1`。未登錄 HLS 目錄的站點可執行加權分析，快速模式保留原清單。
 
 | 站點 | HLS 目錄 | 完整編碼版本 |
 | --- | --- | --- |
@@ -71,7 +71,9 @@
 
 快速與加權分析取得 TS 時，接受不含 `Content-Range` 的 HTTP 200。HTTP 206 僅接受單一完整範圍 `bytes 0-(N-1)/N`，須無分段封裝、傳輸編碼及內容編碼，且唯一的 `Content-Length` 與實收位元組數均為 N。部分範圍或長度不符的回應不會寫入快取。
 
-候選必須完整下載並 remux，且恰有一軌 H.264、一軌 AAC；工具警告亦視為無法確認。指紋同時核對：
+奈飛工廠使用 [hls_ts_fingerprints.json](../app/src/main/assets/hls_ts_fingerprints.json) 的 `ordered-ts-sha256-v1` 目錄，快速模式政策為 `hls-ts-content-v1`。以毫秒取整的時長排列從完整區間的開頭比到相鄰完整區間的結尾，逐一核對每個完整 TS 的 SHA-256。只略過整組相符的片段，跨區間的廣告只計一次。最多驗證 16 組，每組上限 60 秒及 32 MiB，總快取上限 128 MiB。
+
+使用 `eightmaple-content-v1` 時，候選必須完整下載並 remux，且恰有一軌 H.264、一軌 AAC；工具警告亦視為無法確認。指紋同時核對：
 
 - codec、profile、level／尺寸／像素格式或取樣率／聲道等完整 metadata。
 - 影音 extradata hash（包含解碼設定）。
@@ -98,7 +100,15 @@ HLS 內容指紋與後述 MP4 byte payload 目錄是兩種不同表示，不能�
 
 ## 加權候選、分數與選取
 
-[weighted_hls_ads.py](../app/src/main/assets/weighted_hls_ads.py) 的正式政策為 `weighted-hls-v3`。它列舉每個非空 region 起點開始、所有相鄰且總長不超過 60 秒的完整 region 組合，沒有先依語意或標記挑選。遇空 region 或超時即停止擴張該起點；因此多個短 region 組成的一段廣告也可成為候選。
+[weighted_hls_ads.py](../app/src/main/assets/weighted_hls_ads.py) 的正式政策為 `weighted-hls-v3`。它列舉可分析範圍內相鄰且總長不超過 60 秒的完整 region 組合。遇空 region、未選取的 region 或超時即停止擴張。
+
+奈飛工廠會先排除已由 TS 指紋確認的廣告。當原始清單有超過 16 個非空、長度不超過 60 秒的 region，只保留以下加權候選。
+
+- 符合目錄中的時長排列、仍未確認的區間，或有 `ppvod-ad-injected` 標記的區間。
+- 同一份清單中重複出現、至少含三種不同時長的排列。
+- 所有 TS 都位於其他主機、前後緊鄰主要主機或清單邊界的單一區間。主要主機須占全片過半 TS。
+
+這些線索只用於選取候選。加權分析仍以原始清單取相鄰影音作為前後文。未選取的短區間保留，數量記入 `coverage.prefiltered_regions`。僅核對已知廣告的任務不做額外加權判斷。
 
 每候選最多 1,024 個片段、256 MiB；最多分析 4,096 個候選，快取總預算 2 GiB。完整候選母體數量與描述 hash 仍納入 checkpoint 身分，超額候選列為未知，不能將「列舉完成」當成「解碼／OCR 證據完整」。
 

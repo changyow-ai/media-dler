@@ -51,9 +51,12 @@ object MacCmsMediaParser {
         val series = (data["vod_data"] as? JsonObject)?.text("vod_name")?.trim()?.takeIf { it.isNotBlank() }
             ?.let { if (page.site.player == PlayerFormat.MAC_CMS_DATA) unescape(it.replace(escapedUnicode, "%u")) else it }
         val originalTitle = pageTitle(html)
+        val episode = originalTitle?.let { episodeLabel.find(it) }
+        val number = episode?.groupValues?.get(1)?.toIntOrNull()
+        checkPage(page.matchesEpisode(number)) { "$siteName 標題與這一集不符，請重新分享播放頁" }
         val thumbnail = metaTag.findAll(html).mapNotNull { tag ->
             val attrs = htmlAttributes(tag.value)
-            attrs["content"]?.takeIf { attrs["property"].equals("og:image", ignoreCase = true) }
+            attrs["content"]?.takeIf { page.acceptsThumbnail(attrs["property"]) }
         }.firstOrNull()?.let { resolveHttpUrl(page.url, it) }
         return page.directVideo(
             mediaUrl = decoded,
@@ -62,7 +65,10 @@ object MacCmsMediaParser {
             referer = page.url,
             originalTitle = originalTitle,
             series = series,
-            episode = originalTitle?.let { episodeLabel.find(it)?.groupValues?.get(1)?.toIntOrNull() },
+            episode = number,
+            title = if (page.site.catalog == CatalogFormat.EWAVE && series != null) {
+                listOfNotNull(series, episode?.value).joinToString(" ")
+            } else originalTitle ?: series,
             fallbackTitle = "${page.site.mediaPrefix}_${page.id}",
             thumbnail = thumbnail,
         )

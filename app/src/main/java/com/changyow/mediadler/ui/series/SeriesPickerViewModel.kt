@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.changyow.mediadler.core.download.EpisodeSelectionPolicy
 import com.changyow.mediadler.core.download.EpisodeSelectionPolicy.Selection
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.SeriesCatalog
 import com.changyow.mediadler.core.model.VideoQuality
@@ -60,8 +61,15 @@ class SeriesPickerViewModel(
                     _state.value = UiState.Error("目前沒有可選取的線路與集數")
                     return@launch
                 }
+                val preferred = if (current.adRemovalEnabled) {
+                    requireNotNull(SpecialSources.sourceSite(catalog.kind, catalog.pageUrl)).preferredLines
+                } else emptyList()
                 val visible = savedStateHandle.get<String>(VISIBLE_LINE)
-                    ?.takeIf { id -> catalog.lines.any { it.id == id } } ?: catalog.lines.first().id
+                    ?.takeIf { id -> catalog.lines.any { it.id == id } }
+                    ?: preferred.firstNotNullOfOrNull { name ->
+                        catalog.lines.firstOrNull { it.name == name && it.episodes.isNotEmpty() }?.id
+                    }
+                    ?: catalog.lines.first().id
                 val saved = Selection(savedStateHandle[SELECTED_LINE],
                     savedStateHandle.get<ArrayList<String>>(SELECTED_KEYS)?.toSet().orEmpty())
                 val selection = EpisodeSelectionPolicy.validate(catalog, saved)

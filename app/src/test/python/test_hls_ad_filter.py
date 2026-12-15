@@ -54,6 +54,32 @@ class FilterTests(unittest.TestCase):
         self.real_init(cache, *args, **kwargs)
         cache.opener.open = lambda *a, **kw: FakeResponse(b'complete-segment')
 
+    def test_split_ts_ad_requires_the_whole_ordered_content_even_with_matching_timings(self):
+        self.original['manifest'] = MANIFEST.replace('#EXTINF:4,ad', '#EXTINF:3.333,ad').replace(
+            '#EXTINF:5,tail', '#EXTINF:4.867,\r\nad2.ts\r\n#EXT-X-DISCONTINUITY\r\n#EXTINF:5,tail')
+        self.input.write_text(json.dumps(self.original))
+        signature = dict(label='split', durations=[3.333333, 4.866667],
+                         sha256=[ads.digest(b'complete-segment'), ads.digest(b'changed')])
+        for matched in (False, True):
+            if matched:
+                signature['sha256'][1] = ads.digest(b'complete-segment')
+            self.catalog.write_text(json.dumps(dict(
+                schema=1, policy=ads.TS_POLICY, normalizer=ads.TS_NORMALIZER, signatures=[signature])))
+            target = self.root / ('plan-%s.json' % matched)
+            args = self.input, self.catalog, target, '/ffmpeg', '/ffprobe'
+            with patch.object(ads, 'candidate_fingerprint', side_effect=AssertionError('unexpected probe')):
+                result = ads.classify(*args)
+            self.assertEqual(result['policy'], 'hls-ts-content-v1')
+            self.assertEqual(result['skipped_segment_indices'], [1, 2] if matched else [])
+            self.assertEqual(result['skipped_ads'], int(matched))
+            self.assertEqual(result['cost']['network_bytes'], 0 if matched else 2 * len(b'complete-segment'))
+            with patch.object(ads.SegmentCache, 'fetch', side_effect=AssertionError('unexpected fetch')):
+                self.assertEqual(ads.classify(*args), result)
+        result['groups'][0]['region_indices'] = [1]
+        result['identity'] = ads.plan_identity(result)
+        with self.assertRaises(ads.FilterError):
+            ads.validate_plan(result, self.original)
+
     def classify(self, matched=(1,), failure=None, report_progress=False):
         def candidate(region, *args):
             if failure:

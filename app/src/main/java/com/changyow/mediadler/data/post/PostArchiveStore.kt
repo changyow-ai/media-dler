@@ -55,6 +55,7 @@ data class PostArchive(
 class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     private val downloader = PostArchiveMediaDownloader(engine)
     private val mutations = Mutex()
+    private var index: List<PostArchive>? = null
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun save(
@@ -128,6 +129,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
                     ensureActive()
                     readArchive(destination)?.let { return@withLock it }
                     check(!destination.exists() && staged.renameTo(destination)) { "無法儲存貼文備份" }
+                    index = index?.let { listOf(archive) + it }
                     archive
                 }
             } finally {
@@ -135,12 +137,15 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
             }
         }
 
-    suspend fun list(): List<PostArchive> = withContext(Dispatchers.IO) {
-        root.listFiles().orEmpty().asSequence()
-            .filter { it.isDirectory && ID.matches(it.name) }
-            .mapNotNull(::readArchive)
-            .sortedByDescending(PostArchive::createdAt)
-            .toList()
+    suspend fun list(refresh: Boolean = false): List<PostArchive> = withContext(Dispatchers.IO) {
+        mutations.withLock {
+            if (!refresh) index?.let { return@withLock it }
+            root.listFiles().orEmpty().asSequence()
+                .filter { it.isDirectory && ID.matches(it.name) }
+                .mapNotNull(::readArchive)
+                .sortedByDescending(PostArchive::createdAt)
+                .toList().also { index = it }
+        }
     }
 
     suspend fun load(id: String): PostArchive? = withContext(Dispatchers.IO) {
@@ -185,7 +190,9 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
             val directory = File(root, id)
             if (!directory.isDirectory) return@withLock false
             val removed = File(root, ".deleted-${UUID.randomUUID()}")
-            directory.renameTo(removed) && removed.deleteRecursively()
+            if (!directory.renameTo(removed)) return@withLock false
+            index = index?.filterNot { it.id == id }
+            removed.deleteRecursively()
         }
     }
 

@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 internal class SeriesSearchViewModel(private val search: SeriesSearch) : ViewModel() {
     data class UiState(
         val input: String = "",
-        val site: SeriesSite = SpecialSources.sites.first(),
+        val site: SeriesSite = SpecialSources.searchableSites.first(),
         val results: Results? = null,
         val loading: Boolean = false,
     )

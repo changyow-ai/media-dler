@@ -4,15 +4,17 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.util.LruCache
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.Operation
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -21,24 +23,34 @@ import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.R
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.model.VideoQuality
+import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.withMediaSelection
+import java.util.UUID
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class PostBackupWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    class Request(
+        val url: String,
+        val note: String?,
+        val selection: String?,
+        val videoQuality: VideoQuality,
+        val retryArchiveId: String? = null,
+    )
+
     override suspend fun doWork(): Result {
-        val url = inputData.getString(URL) ?: return Result.failure()
-        val note = inputData.getString(NOTE)
-        val selection = inputData.getString(SELECTION)
-        val videoQuality = inputData.getString(VIDEO_QUALITY)?.let(VideoQuality::valueOf) ?: VideoQuality.BEST
-        val platform = SocialPostPlatform.fromUrl(url) ?: return Result.failure()
+        val backup = inputData.backupRequest() ?: return Result.failure()
+        val platform = SocialPostPlatform.fromUrl(backup.url) ?: return Result.failure()
         val container = applicationContext.appContainer
         val notificationId = id.hashCode()
         val archivesIntent = Intent(applicationContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_OPEN_POST_ARCHIVES, true)
-        val retryArchiveId = inputData.getString(ARCHIVE_ID)
-        val archiveId = retryArchiveId ?: id.toString()
+        val archiveId = backup.retryArchiveId ?: id.toString()
         var saved = false
 
         try {
@@ -55,10 +67,13 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             }
 
             val archive = container.postArchives.load(archiveId) ?: run {
-                if (retryArchiveId != null) return Result.success()
+                if (backup.retryArchiveId != null) return Result.success()
                 setProgress(workDataOf(PLATFORM to platform.label))
-                val post = container.postExtractors.getValue(platform).extract(url).withMediaSelection(selection)
-                container.postArchives.save(post, note, archiveId, videoQuality)
+                val preview = previews.remove(id)?.takeIf { it.created.elapsedNow() < 1.minutes }
+                val post = preview?.post ?: container.postExtractors.getValue(platform).extract(backup.url)
+                container.postArchives.save(
+                    post.withMediaSelection(backup.selection), backup.note, archiveId, backup.videoQuality,
+                )
             }
             saved = true
             setProgress(workDataOf(PLATFORM to platform.label, PUBLISHING to true))
@@ -73,8 +88,13 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             val message = error.localizedMessage?.take(400) ?: "無法讀取或儲存貼文"
             val title = if (saved) "貼文已存於 App，無法寫入備份資料夾" else "${platform.label} 貼文備份失敗"
             report(notificationId, title, archivesIntent, message)
-            return Result.failure(workDataOf(URL to url, NOTE to note, SELECTION to selection, FAILURE to message,
-                PLATFORM to platform.label, ARCHIVE_ID to archiveId.takeIf { saved }, VIDEO_QUALITY to videoQuality.name))
+            val failure = Data.Builder().putAll(inputData)
+                .putString(FAILURE, message)
+                .putString(PLATFORM, platform.label)
+                .putString(ARCHIVE_ID, archiveId.takeIf { saved })
+                .putString(VIDEO_QUALITY, backup.videoQuality.name)
+                .build()
+            return Result.failure(failure)
         }
     }
 
@@ -96,7 +116,13 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         }
     }
 
+    private class Preview(val post: SocialPost) {
+        val created = TimeSource.Monotonic.markNow()
+    }
+
     companion object {
+        private val previews = LruCache<UUID, Preview>(4)
+
         const val TAG = "social-post-backup"
         const val URL = "postUrl"
         const val NOTE = "postNote"
@@ -108,23 +134,51 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         const val VIDEO_QUALITY = "postVideoQuality"
         const val NOTE_LIMIT = 500
 
-        fun enqueue(
+        private fun Data.backupRequest(): Request? {
+            val url = getString(URL) ?: return null
+            return Request(
+                url = url,
+                note = getString(NOTE),
+                selection = getString(SELECTION),
+                videoQuality = getString(VIDEO_QUALITY)?.let(VideoQuality::valueOf) ?: VideoQuality.BEST,
+                retryArchiveId = getString(ARCHIVE_ID),
+            )
+        }
+
+        suspend fun retry(context: Context, job: WorkInfo): Boolean {
+            val backup = requireNotNull(job.outputData.backupRequest())
+            return enqueue(
+                context, backup,
+                workName = job.tags.firstOrNull { it.startsWith("$TAG:") } ?: "$TAG:${backup.url}",
+            )
+        }
+
+        suspend fun enqueue(
             context: Context,
-            url: String,
-            note: String?,
-            selection: String? = null,
-            retryArchiveId: String? = null,
-            videoQuality: VideoQuality = VideoQuality.BEST,
-        ): Operation {
-            requireNotNull(SocialPostPlatform.fromUrl(url)) { "不支援這個貼文連結" }
-            require(selection == null || selection.length <= 1_024) { "貼文媒體項目過多" }
+            backup: Request,
+            preview: SocialPost? = null,
+            workName: String = "$TAG:${preview?.sourceUrl ?: backup.url}",
+        ): Boolean = withContext(Dispatchers.IO) {
+            requireNotNull(SocialPostPlatform.fromUrl(backup.url)) { "不支援這個貼文連結" }
+            require(backup.selection == null || backup.selection.length <= 1_024) { "貼文媒體項目過多" }
             val request = OneTimeWorkRequestBuilder<PostBackupWorker>()
-                .setInputData(workDataOf(URL to url, NOTE to note?.trim()?.take(NOTE_LIMIT), SELECTION to selection,
-                    ARCHIVE_ID to retryArchiveId, VIDEO_QUALITY to videoQuality.name))
+                .setInputData(workDataOf(
+                    URL to backup.url,
+                    NOTE to backup.note?.trim()?.take(NOTE_LIMIT),
+                    SELECTION to backup.selection,
+                    ARCHIVE_ID to backup.retryArchiveId,
+                    VIDEO_QUALITY to backup.videoQuality.name,
+                ))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG)
+                .addTag(workName)
                 .build()
-            return WorkManager.getInstance(context).enqueueUniqueWork("$TAG:$url", ExistingWorkPolicy.KEEP, request)
+            val manager = WorkManager.getInstance(context)
+            if (preview != null) previews.put(request.id, Preview(preview))
+            manager.enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, request).result.get()
+            val accepted = manager.getWorkInfoById(request.id).get() != null
+            if (!accepted) previews.remove(request.id)
+            accepted
         }
     }
 }

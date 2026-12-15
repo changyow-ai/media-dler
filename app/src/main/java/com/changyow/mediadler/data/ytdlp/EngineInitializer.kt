@@ -127,7 +127,7 @@ class EngineInitializer(private val application: Application) {
         ads: SeriesAdRuntime,
         onStage: (String) -> Unit,
     ): PreparedHlsResume = withContext(Dispatchers.IO) {
-        val files = if (ads.weighted) WeightedHlsAds.files(workDir) else ConfirmedHlsAds.files(workDir)
+        val files = if (ads.weighted) WeightedHlsAds.files(workDir) else ConfirmedHlsAds.files(workDir, ads.confirmedPolicy)
         files.writeInput(original, requireNotNull(ads.hlsPolicy), rateLimit, (ads.catalog != null).takeIf { ads.weighted })
         ads.modules.forEach { (name, bytes) -> File(files.directory, name).writeBytes(bytes) }
         executeNative { paths, process ->

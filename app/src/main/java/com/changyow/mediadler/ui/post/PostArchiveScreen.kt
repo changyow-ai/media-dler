@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,16 +22,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,10 +32,8 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,7 +53,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
@@ -73,18 +62,28 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.work.WorkInfo
 import com.changyow.mediadler.PostMarkdownActivity
-import com.changyow.mediadler.core.model.VideoQuality
+import com.changyow.mediadler.ShareReceiverActivity
+import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.data.post.IndexedPostArchive
 import com.changyow.mediadler.data.post.PostArchive
+import com.changyow.mediadler.data.post.PostArchiveMedia
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.isWebLink
 import com.changyow.mediadler.download.PostBackupWorker
-import java.text.DateFormat
-import java.util.Date
+import com.changyow.mediadler.ui.common.LibraryHeader
+import com.changyow.mediadler.ui.common.LibraryMenu
+import com.changyow.mediadler.ui.common.LibrarySearch
+import com.changyow.mediadler.ui.common.LibrarySelection
+import com.changyow.mediadler.ui.common.LibrarySelectionHeader
+import com.changyow.mediadler.ui.common.MediaPreviewDialog
+import com.changyow.mediadler.ui.common.matchesSearch
+import com.changyow.mediadler.ui.common.searchTerms
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 internal fun PostArchiveScreen() {
@@ -101,6 +100,8 @@ internal fun PostArchiveScreen() {
     }
 
     var query by rememberSaveable { mutableStateOf("") }
+    var previewUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var previewTitle by rememberSaveable { mutableStateOf("") }
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var pendingDeleteKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -126,24 +127,20 @@ internal fun PostArchiveScreen() {
                 (managedIds == null || job.outputData.getString(PostBackupWorker.ARCHIVE_ID)?.let(managedIds::contains) != false)
         }
     }
-    val searchTerms = remember(query) { query.trim().split(SearchWhitespace).filter(String::isNotEmpty) }
+    val searchTerms = remember(query) { searchTerms(query) }
     val visibleArchives = remember(archiveRows, searchTerms) {
         if (searchTerms.isEmpty()) archiveRows else archiveRows.filter { it.matches(searchTerms) }
     }
     val selectableKeys = remember(visibleArchives) {
         visibleArchives.filter { it.location.canDelete }.map { it.location.key }.toSet()
     }
-    val selectedSet = remember(selectedKeys) { selectedKeys.toHashSet() }
+    val selectedSet = remember(selectedKeys, selectableKeys) { selectedKeys.intersect(selectableKeys) }
     val pendingDeleteSet = remember(pendingDeleteKeys) { pendingDeleteKeys.toHashSet() }
-    val selectedTargets = remember(archiveRows, selectedSet) {
-        archiveRows.filter { it.location.canDelete && it.location.key in selectedSet }
+    val deleteTargets = remember(visibleArchives, pendingDeleteSet) {
+        visibleArchives.filter { it.location.canDelete && it.location.key in pendingDeleteSet }
     }
-    val deleteTargets = remember(archiveRows, pendingDeleteSet) {
-        archiveRows.filter { it.location.canDelete && it.location.key in pendingDeleteSet }
-    }
-    val allVisibleSelected = selectableKeys.isNotEmpty() && selectedSet.containsAll(selectableKeys)
     val hasReadOnlyArchives = archiveRows.any { !it.location.canDelete }
-    val initialLoading = state.archives == null || state.folder != null && state.libraryIndex == null
+    val loading = state.archives == null || state.scanning || state.folder != null && library == null
 
     fun clearSelection() {
         selectedKeys = arrayListOf()
@@ -159,73 +156,48 @@ internal fun PostArchiveScreen() {
 
     BackHandler(enabled = selectionMode) { clearSelection() }
 
-    val actions: @Composable RowScope.() -> Unit = {
-        if (selectionMode) {
-            TextButton(
-                onClick = {
-                    selectedKeys = ArrayList(
-                        if (allVisibleSelected) selectedKeys - selectableKeys else (selectedKeys + selectableKeys).distinct(),
-                    )
-                },
-                enabled = selectableKeys.isNotEmpty(),
-            ) { Text(if (allVisibleSelected) "取消全選" else "全選") }
-            IconButton(
-                onClick = { pendingDeleteKeys = ArrayList(selectedTargets.map { it.location.key }) },
-                enabled = selectedTargets.isNotEmpty() && !state.deleting,
-            ) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = "刪除所選貼文")
-            }
-        } else {
-            IconButton(onClick = model::refresh) {
-                Icon(Icons.Filled.Refresh, contentDescription = "重新掃描")
-            }
-            IconButton(
-                onClick = {
-                    focus.clearFocus()
-                    selectionMode = true
-                },
-                enabled = selectableKeys.isNotEmpty() && !state.deleting,
-            ) {
-                Icon(Icons.Outlined.Checklist, contentDescription = "選取貼文")
-            }
-        }
-    }
     Scaffold(
         topBar = {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                Row(
-                    Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (selectionMode) {
-                        IconButton(onClick = ::clearSelection) {
-                            Icon(Icons.Filled.Close, contentDescription = "離開選取")
-                        }
-                        Text(
-                            "已選取 ${selectedTargets.size} 則",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    } else {
-                        Box(Modifier.weight(1f)) {
-                            PostArchiveFolderButton { pickFolder.launch(state.folder) }
-                        }
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (selectionMode) {
+                    LibrarySelectionHeader(
+                        library = LibrarySelection.POSTS,
+                        selected = selectedSet,
+                        selectable = selectableKeys,
+                        onSelectionChange = { selectedKeys = it },
+                        onClose = ::clearSelection,
+                        onDelete = { pendingDeleteKeys = ArrayList(selectedSet) },
+                        deleteEnabled = !state.deleting,
+                    )
+                } else {
+                    LibraryHeader(
+                        title = "貼文",
+                        options = listOfNotNull(
+                            if (selectableKeys.isNotEmpty() && !state.deleting) "選取貼文" to {
+                                focus.clearFocus()
+                                selectionMode = true
+                            } else null,
+                            "重新掃描" to model::refresh,
+                            "選擇備份資料夾" to { pickFolder.launch(state.folder) },
+                        ),
+                    )
+                    LibrarySearch(query, "搜尋貼文、作者或備註") {
+                        query = it
+                        listState.requestScrollToItem(0)
                     }
-                    actions()
                 }
             }
         },
         snackbarHost = { SnackbarHost(messages) },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            if (!initialLoading) {
+            if (state.archives != null) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-                    contentPadding = PaddingValues(20.dp),
+                    contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    item(key = "search") { PostArchiveSearch(query, onQueryChange = { query = it }) }
                     if (library?.unavailable == true) item(key = "library-unavailable") {
                         Text("無法讀取備份資料夾，請重新選擇。", color = MaterialTheme.colorScheme.error)
                     } else if (library?.incomplete == true) item(key = "library-incomplete") {
@@ -239,11 +211,12 @@ internal fun PostArchiveScreen() {
                         )
                     }
                     items(visibleJobs, key = { "job-${it.id}" }) { job ->
-                        PostBackupStatus(job) { url, note, selection, retryArchiveId, videoQuality ->
+                        PostBackupStatus(job) {
                             scope.launch {
                                 try {
-                                    val operation = PostBackupWorker.enqueue(context, url, note, selection, retryArchiveId, videoQuality)
-                                    withContext(Dispatchers.IO) { operation.result.get() }
+                                    if (!PostBackupWorker.retry(context, job)) {
+                                        messages.showSnackbar("這則貼文已在備份佇列中")
+                                    }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (_: Exception) {
@@ -252,7 +225,7 @@ internal fun PostArchiveScreen() {
                             }
                         }
                     }
-                    if (!state.scanning && visibleArchives.isEmpty()) {
+                    if (!loading && visibleArchives.isEmpty() && library?.unavailable != true && library?.incomplete != true) {
                         if (searchTerms.isNotEmpty()) item(key = "no-results") { Text("找不到符合搜尋的備份") }
                         else if (visibleJobs.isEmpty()) item(key = "no-archives") {
                             Text("從 Threads、Instagram、X 或 Reddit 分享到 media-dler，即可備份貼文。")
@@ -274,6 +247,22 @@ internal fun PostArchiveScreen() {
                                     )
                                 }
                                 context.startActivity(intent)
+                            },
+                            onPlayVideo = if (location is ArchiveLocation.Managed && archive.videos.isNotEmpty()) ({ index ->
+                                scope.launch {
+                                    val file = withContext(Dispatchers.IO) {
+                                        context.appContainer.postArchives.mediaFile(location.id, archive.videos[index].relativePath)
+                                    }
+                                    if (file == null) {
+                                        messages.showSnackbar("找不到貼文備份的影片")
+                                    } else {
+                                        previewTitle = "影片 ${index + 1} · ${archive.title}"
+                                        previewUri = Uri.fromFile(file)
+                                    }
+                                }
+                            }) else null,
+                            onChooseMedia = source?.takeIf { archive.platform != null }?.let { url ->
+                                { context.startActivity(ShareReceiverActivity.forLink(context, url)) }
                             },
                             onSelect = if (location.canDelete && !state.deleting) ({ toggleSelection(archive) }) else null,
                             onDelete = if (location.canDelete && !state.deleting) ({
@@ -309,12 +298,15 @@ internal fun PostArchiveScreen() {
                     }
                 }
             }
-            if (initialLoading || state.scanning || state.deleting) {
+            if (loading || state.deleting) {
                 LinearProgressIndicator(Modifier.widthIn(max = 720.dp).fillMaxWidth())
             }
         }
     }
 
+    previewUri?.let { uri ->
+        MediaPreviewDialog(uri, previewTitle, isVideo = true, onDismiss = { previewUri = null })
+    }
     if (deleteTargets.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { pendingDeleteKeys = arrayListOf() },
@@ -334,14 +326,6 @@ internal fun PostArchiveScreen() {
     }
 }
 
-@Composable
-private fun PostArchiveFolderButton(onClick: () -> Unit) {
-    TextButton(onClick = onClick) {
-        Icon(Icons.Outlined.FolderOpen, contentDescription = null)
-        Text("選擇備份資料夾", modifier = Modifier.padding(start = 8.dp), maxLines = 1)
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PostArchiveRow(
@@ -350,6 +334,8 @@ private fun PostArchiveRow(
     selectionMode: Boolean,
     selected: Boolean,
     onOpen: () -> Unit,
+    onPlayVideo: ((Int) -> Unit)?,
+    onChooseMedia: (() -> Unit)?,
     onSelect: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     onCopySource: (() -> Unit)?,
@@ -357,6 +343,7 @@ private fun PostArchiveRow(
     onShareSource: (() -> Unit)?,
 ) {
     val options = listOfNotNull(
+        onChooseMedia?.let { "選擇媒體／重新備份" to it },
         onCopySource?.let { "複製原始連結" to it },
         onOpenSource?.let { "開啟原始網頁" to it },
         onShareSource?.let { "分享原始連結" to it },
@@ -364,8 +351,11 @@ private fun PostArchiveRow(
         onDelete?.let { "刪除貼文備份" to it },
     )
     val author = archive.author?.takeIf(String::isNotBlank)
-    val title = author ?: archive.platform ?: "貼文"
-    val metadata = listOfNotNull(archive.platform.takeIf { author != null }, dateLabel).joinToString(" · ")
+    val metadata = listOfNotNull(
+        author.takeIf { archive.articleTitle != null },
+        archive.platform.takeIf { archive.articleTitle != null || author != null },
+        dateLabel,
+    ).joinToString(" · ")
     val selection = if (selectionMode && onSelect != null) Modifier.semantics { this.selected = selected } else Modifier
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -384,7 +374,7 @@ private fun PostArchiveRow(
                 Checkbox(checked = selected, onCheckedChange = null, modifier = Modifier.padding(end = 12.dp, top = 3.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(archive.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 if (metadata.isNotEmpty()) {
                     Text(metadata, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
@@ -396,61 +386,46 @@ private fun PostArchiveRow(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-            }
-            if (options.isNotEmpty() && !selectionMode) {
-                PostArchiveMenu(options)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PostArchiveMenu(options: List<Pair<String, () -> Unit>>) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Filled.MoreVert, contentDescription = "貼文選項")
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { (label, action) ->
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        expanded = false
-                        action()
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PostArchiveSearch(query: String, onQueryChange: (String) -> Unit) {
-    val focus = LocalFocusManager.current
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text("搜尋備份") },
-        singleLine = true,
-        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-        trailingIcon = if (query.isNotEmpty()) {
-            {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(Icons.Filled.Close, contentDescription = "清除搜尋")
+                archive.note?.let { note ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.Notes, contentDescription = "我的備註", tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            note, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                archive.mediaWarning?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (!selectionMode && onPlayVideo != null) {
+                    val count = archive.videos.size
+                    var choosing by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { if (count == 1) onPlayVideo(0) else choosing = true }) {
+                            Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null)
+                            Text(if (count == 1) "播放影片" else "選擇影片（$count）", Modifier.padding(start = 8.dp))
+                        }
+                        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                            repeat(count) { index ->
+                                DropdownMenuItem(
+                                    text = { Text("播放影片 ${index + 1}") },
+                                    onClick = {
+                                        choosing = false
+                                        onPlayVideo(index)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        } else null,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-    )
+            if (options.isNotEmpty() && !selectionMode) {
+                LibraryMenu("這則貼文的選項", options)
+            }
+        }
+    }
 }
-
-private val SearchWhitespace = Regex("\\s+")
-
-private fun matchesArchiveSearch(terms: List<String>, vararg fields: String?): Boolean =
-    terms.all { term -> fields.any { field -> field?.contains(term, ignoreCase = true) == true } }
 
 private data class ArchiveListItem(
     val location: ArchiveLocation,
@@ -460,24 +435,30 @@ private data class ArchiveListItem(
     val sourceUrl: String?,
     val platform: String?,
     val createdAt: Long,
+    val articleTitle: String?,
+    val mediaWarning: String?,
+    val videos: List<PostArchiveMedia> = emptyList(),
     val searchFileName: String? = null,
 ) {
+    val title: String get() = articleTitle ?: author?.takeIf(String::isNotBlank) ?: platform ?: "貼文"
+
     fun matches(terms: List<String>): Boolean =
-        matchesArchiveSearch(terms, text, author, note, sourceUrl, platform, searchFileName)
+        matchesSearch(terms, text, articleTitle, author, note, sourceUrl, platform, searchFileName)
 }
 
 private fun PostArchive.toListItem(): ArchiveListItem = ArchiveListItem(
     ArchiveLocation.Managed(id), text, author, note, sourceUrl,
-    SocialPostPlatform.fromUrl(sourceUrl)?.label, createdAt,
+    SocialPostPlatform.fromUrl(sourceUrl)?.label, createdAt, article?.title, mediaWarning,
+    videos = media.filter(PostArchiveMedia::isVideo),
 )
 
 private fun IndexedPostArchive.toListItem(treeUri: Uri): ArchiveListItem = ArchiveListItem(
     ArchiveLocation.Library(treeUri, this), text, author, note, sourceUrl,
-    sourceUrl?.let { SocialPostPlatform.fromUrl(it)?.label }, modifiedAt, searchFileName = title,
+    sourceUrl?.let { SocialPostPlatform.fromUrl(it)?.label }, modifiedAt, articleTitle, mediaWarning, searchFileName = title,
 )
 
 @Composable
-private fun PostBackupStatus(job: WorkInfo, onRetry: (String, String?, String?, String?, VideoQuality) -> Unit) {
+private fun PostBackupStatus(job: WorkInfo, onRetry: () -> Unit) {
     val failed = job.state == WorkInfo.State.FAILED
     val details = if (failed) job.outputData else job.progress
     val platform = details.getString(PostBackupWorker.PLATFORM)?.let { "$it " }.orEmpty()
@@ -489,19 +470,13 @@ private fun PostBackupStatus(job: WorkInfo, onRetry: (String, String?, String?, 
                         "已存於 App，無法寫入備份資料夾"
                     } else "${platform}貼文備份失敗"
                     Text(title, style = MaterialTheme.typography.titleMedium)
+                    val url = details.getString(PostBackupWorker.URL)
+                    if (url != null) {
+                        Text(url, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    }
                     details.getString(PostBackupWorker.FAILURE)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    details.getString(PostBackupWorker.URL)?.let { url ->
-                        TextButton(onClick = {
-                            val videoQuality = details.getString(PostBackupWorker.VIDEO_QUALITY)
-                                ?.let(VideoQuality::valueOf) ?: VideoQuality.BEST
-                            onRetry(
-                                url,
-                                details.getString(PostBackupWorker.NOTE),
-                                details.getString(PostBackupWorker.SELECTION),
-                                details.getString(PostBackupWorker.ARCHIVE_ID),
-                                videoQuality,
-                            )
-                        }) { Text("重試") }
+                    if (url != null) {
+                        TextButton(onClick = onRetry) { Text("重試") }
                     }
                 }
                 WorkInfo.State.RUNNING -> {

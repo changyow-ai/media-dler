@@ -81,7 +81,7 @@ class PostArchiveFormatTest {
     @Test
     fun `records missing media without creating broken Markdown links`() = runBlocking {
         val archive = PostArchive("post1", "https://x.com/example/status/1", "貼文", null, null, 0L,
-            emptyList(), missingImages = 2, missingVideos = 1)
+            emptyList(), missingImages = 2, missingVideos = 1, article = PostArchiveArticle("旅行 [A_B] & 景點", emptyList()))
         val output = ByteArrayOutputStream()
         PostArchiveMarkdown.write(archive, File("."), output)
         val markdown = output.toString(Charsets.UTF_8.name())
@@ -89,6 +89,10 @@ class PostArchiveFormatTest {
         assertTrue(markdown.contains("貼文"))
         assertTrue(markdown.contains("> 2 張圖片、1 部影片未能儲存"))
         assertFalse(markdown.contains("media/video-"))
+        val header = readIndexedArchiveHeader(markdown.byteInputStream(), limit = 1_000)
+        assertEquals(archive.mediaWarning, header.mediaWarning)
+        assertEquals(archive.article?.title, header.articleTitle)
+        assertEquals(archive.text, header.text)
     }
 
     @Test

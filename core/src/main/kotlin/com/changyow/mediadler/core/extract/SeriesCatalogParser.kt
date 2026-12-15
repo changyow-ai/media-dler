@@ -20,11 +20,16 @@ object SeriesCatalogParser {
         val pageUrl = page.url
         val clean = html.replace(Regex("""<!--.*?-->""", flags), "")
             .replace(Regex("""<(script|style)\b[^>]*>.*?</\1\s*>""", flags), "")
-        val series = Regex("""<h1\b[^>]*>(.*?)</h1\s*>""", flags).find(clean)?.groupValues?.get(1)
+        val ewave = if (page.site.catalog == CatalogFormat.EWAVE) Jsoup.parse(clean) else null
+        val series = if (ewave != null) {
+            ewave.select("h3 a[href]").firstOrNull { link ->
+                resolveHttpUrl(pageUrl, link.attr("href"))?.let(page::matches) == true
+            }?.text()?.takeIf { it.isNotBlank() }
+        } else Regex("""<h1\b[^>]*>(.*?)</h1\s*>""", flags).find(clean)?.groupValues?.get(1)
             ?.let(::htmlText)?.takeIf { it.isNotBlank() }
         val title = series ?: "未命名影片 ${page.id}"
         val kind = page.site.kind
-        var thumbnail = thumbnail(clean, pageUrl)
+        var thumbnail = thumbnail(clean, page)
         val season = series?.let { Regex("""第\s*(\d+)\s*季""").find(it)?.groupValues?.get(1)?.toIntOrNull() }
 
         val rawLines = when (page.site.catalog) {
@@ -36,6 +41,7 @@ object SeriesCatalogParser {
                 }
                 playlists(document, page.site)
             }
+            CatalogFormat.EWAVE -> ewavePlaylists(requireNotNull(ewave), page.site.displayName)
             CatalogFormat.ROUTE_SID -> routes(clean, page.site.displayName)
             CatalogFormat.SINGLE_LIST -> singleList(clean, page.site.displayName)
             CatalogFormat.VIDEO_URLS -> {
@@ -57,8 +63,10 @@ object SeriesCatalogParser {
                 if (target.line != null && target.line.toString() != lineId) return@forEachIndexed
                 val label = htmlText(link.groupValues[2]).takeIf { it.isNotBlank() } ?: return@forEachIndexed
                 if (label in nonEpisodeLabels) return@forEachIndexed
-                val number = episodeLabel.matchEntire(label)?.groupValues?.get(1)?.toIntOrNull()
+                val episode = if (ewave != null) label.removeSuffix("完结") else label
+                val number = episodeLabel.matchEntire(episode)?.groupValues?.get(1)?.toIntOrNull()
                     ?: label.takeIf { page.site.catalog == CatalogFormat.ROUTE_SID && it.matches(Regex("\\d+")) }?.toIntOrNull()
+                if (!target.matchesEpisode(number)) return@forEachIndexed
                 val key = target.path
                 val previous = result[key]
                 if (previous != null) {
@@ -77,6 +85,20 @@ object SeriesCatalogParser {
 
         checkPage(lines.any { it.episodes.isNotEmpty() }) { "這個影片首頁目前沒有可選集數，請稍後重試" }
         return SeriesCatalog(originalUrl, pageUrl, kind, title, thumbnail, lines)
+    }
+
+    private fun ewavePlaylists(document: Document, site: String): List<Line> {
+        val blocks = document.select("ul.ewave-playlist-content[id]").groupBy { it.id() }
+        val target = Regex("""#ewave-playlist-([1-9]\d*)""")
+        val seen = mutableSetOf<String>()
+        return document.select("li.ewave-tab[data-target]").mapNotNull { tab ->
+            val id = target.matchEntire(tab.attr("data-target"))?.groupValues?.get(1) ?: return@mapNotNull null
+            checkPage(id.toIntOrNull() != null && seen.add(id)) { "$site 播放線路資料不明確" }
+            val name = tab.text().ifBlank { "線路 $id" }
+            val block = blocks["ewave-playlist-$id"]?.singleOrNull()
+                ?: throw SitePageException("$site 的 $name 清單缺失或重複")
+            Line(id, name, block.html())
+        }
     }
 
     private fun playlists(document: Document, source: SeriesSite): List<Line> {
@@ -133,12 +155,12 @@ object SeriesCatalogParser {
         return listOf(Line(SpecialSources.DEFAULT_LINE, name, blocks.single().groupValues[3]))
     }
 
-    private fun thumbnail(html: String, base: String): String? {
+    private fun thumbnail(html: String, page: SitePage): String? {
         val og = Regex("""<meta\b[^>]*>""", flags).findAll(html).map { htmlAttributes(it.value) }
-            .firstOrNull { it["property"] == "og:image" }?.get("content")
+            .firstOrNull { page.acceptsThumbnail(it["property"]) }?.get("content")
         val poster = Regex("""<(?:span|div)\b[^>]*>""", flags).findAll(html).map { htmlAttributes(it.value) }
             .firstOrNull { "video-pic" in it["class"].orEmpty().split(Regex("\\s+")) }?.get("style")
             ?.let { Regex("""url\(\s*['"]?([^)'"\s]+)['"]?\s*\)""").find(it)?.groupValues?.get(1) }
-        return (og ?: poster)?.let { resolveHttpUrl(base, it) }
+        return (og ?: poster)?.let { resolveHttpUrl(page.url, it) }
     }
 }

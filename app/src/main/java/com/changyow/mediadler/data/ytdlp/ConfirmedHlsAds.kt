@@ -20,7 +20,9 @@ import kotlinx.serialization.json.putJsonObject
 internal object ConfirmedHlsAds {
     const val POLICY = "eightmaple-content-v1"
 
-    fun policyIdentity(catalog: ByteArray): String = "$POLICY\n${digest(catalog)}"
+    const val TS_POLICY = "hls-ts-content-v1"
+
+    fun policyIdentity(catalog: ByteArray, policy: String = POLICY): String = "$policy\n${digest(catalog)}"
 
     fun files(workDir: File, policy: String = POLICY): Files =
         Files(File(workDir, ".resume").apply { mkdirs() }, policy)
@@ -62,13 +64,13 @@ internal object ConfirmedHlsAds {
             val segments = requireNotNull(value["skipped_ad_segments"]).jsonPrimitive.int
             val seconds = requireNotNull(value["skipped_ad_seconds"]).jsonPrimitive.double
             check(identity.matches(Regex("[0-9a-f]{64}")) && HlsResumeGuard.fingerprint(manifest) != null &&
-                ads in 0..(if (policy == POLICY) 16 else 4096) && segments >= 0 && seconds.isFinite() && seconds >= 0 &&
+                ads in 0..(if (policy == WeightedHlsAds.POLICY) 4096 else 16) && segments >= 0 && seconds.isFinite() && seconds >= 0 &&
                 (ads > 0 && segments > 0 && seconds > 0 ||
                     ads == 0 && segments == 0 && seconds == 0.0 && manifest == original.manifest)) {
                 "廣告辨識結果無效"
             }
             val complete = value["coverage"]?.jsonObject?.get("complete")?.jsonPrimitive?.booleanOrNull
-                ?: if (policy == POLICY) value["regions"]?.jsonArray?.let { rows ->
+                ?: if (policy != WeightedHlsAds.POLICY) value["regions"]?.jsonArray?.let { rows ->
                     value["unsupported_reason"]?.jsonPrimitive?.content == "null" && rows.all { row ->
                         val report = row.jsonObject
                         report["status"]?.jsonPrimitive?.content == "confirmed" ||
