@@ -18,6 +18,7 @@ enum class SearchFormat(val queryKey: String, val cards: String) {
     DETAILS("q", "#content .details-info-min"),
     POSTERS("wd", "main article.poster"),
     MYUI("wd", "#searchList > li"),
+    RESULT_ITEMS("q", ".search-page .result-item"),
 }
 
 sealed class SearchRule(val endpoint: String, val queryKey: String) {
@@ -57,6 +58,10 @@ class SeriesSearchRequest(
         if (target.encodedPath == endpoint.encodedPath) {
             if (target.queryParameterValues(rule.queryKey) != listOf(term)) return false
             if (number == 1 && target.querySize == 1) return true
+            if (rule is SearchRule.Html && rule.format == SearchFormat.RESULT_ITEMS) {
+                return target.querySize == 3 && target.queryParameter("f") == "_all" &&
+                    target.queryParameter("p") == number.toString()
+            }
             return target.querySize == 2 && target.queryParameter("page") == number.toString()
         }
         if (endpoint.pathSegments.last() != "-------------.html" || target.query != null) return false
@@ -100,6 +105,8 @@ class SeriesSearchRequest(
                 SearchFormat.DETAILS -> total == 0 && document.getElementById("content") != null
                 SearchFormat.MYUI -> document.getElementById("searchList") != null &&
                     document.select("h4").any { it.text().startsWith("沒有找到您想要的結果") }
+                SearchFormat.RESULT_ITEMS -> document.select(".search-page .no-result h2")
+                    .any { it.text().startsWith("找不到相應內容") }
                 SearchFormat.POSTERS -> document.select("main .page-empty, main .empty-state").any {
                     it.text().contains("沒有找到") || it.text().contains("找不到")
                 }
@@ -115,6 +122,10 @@ class SeriesSearchRequest(
                 finalUrl.toHttpUrl().newBuilder().setQueryParameter("page", (page + 1).toString()).build().toString()
             } else null
             SearchFormat.MYUI -> nextLink(document, finalUrl)
+            SearchFormat.RESULT_ITEMS -> document.selectFirst(".pagination")
+                ?.takeIf { it.selectFirst(".current")?.text()?.toIntOrNull() == page }
+                ?.select("a.inactive[href]")?.singleOrNull { it.text().toIntOrNull() == page + 1 }
+                ?.let { resolveHttpUrl(finalUrl, it.attr("href")) }
             SearchFormat.POSTERS -> document.selectFirst(".pager a[rel=next]")?.attr("href")
                 ?.let { resolveHttpUrl(finalUrl, it) }
         }
@@ -163,6 +174,14 @@ class SeriesSearchRequest(
                 year = field("年份：")
                 genre = field("分類：")
                 progress = link.selectFirst(".pic-text")?.text()
+            }
+            SearchFormat.RESULT_ITEMS -> {
+                link = card.selectFirst(".details .title a[href]") ?: return null
+                title = link.text()
+                thumbnail = card.selectFirst(".thumbnail img")?.attr("src")
+                year = card.select(".meta .dbl").firstOrNull { it.text().matches(Regex("\\d{4}")) }?.text()
+                genre = card.selectFirst(".thumbnail span")?.text()
+                progress = null
             }
             SearchFormat.POSTERS -> {
                 link = card.selectFirst(".poster__title a[href]") ?: return null

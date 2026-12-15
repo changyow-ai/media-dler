@@ -7,9 +7,9 @@ import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.SourceKind
 import java.net.URI
 
-enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE, MOMOVOD }
-enum class CatalogFormat { SINGLE_LIST, ROUTE_SID, PLAYLIST_TABS }
-enum class PlayerFormat { DPLAYER, MAC_CMS }
+enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE, MOMOVOD, MOVIEFFM }
+enum class CatalogFormat { SINGLE_LIST, ROUTE_SID, PLAYLIST_TABS, VIDEO_URLS }
+enum class PlayerFormat { DPLAYER, MAC_CMS, VIDEO_URLS }
 enum class PageType { CATALOG, PLAYBACK, PLAYER }
 
 class SeriesSite(
@@ -18,7 +18,7 @@ class SeriesSite(
     val kind: SourceKind,
     val hosts: Set<String>,
     val catalogPath: Regex,
-    val playbackPath: Regex,
+    val playbackPath: Regex?,
     val search: SearchRule,
     val catalog: CatalogFormat,
     val player: PlayerFormat,
@@ -41,12 +41,22 @@ class SitePage internal constructor(
     val playbackLineId: String get() = line?.toString() ?: SpecialSources.DEFAULT_LINE
     val directLineId: String? get() = if (site.directShareLine) line?.toString() else null
 
+    internal fun qualifiedMediaId(id: String) = "${site.mediaPrefix}_$id"
+
     fun matchesVideo(item: MediaItem): Boolean =
         !item.isImage && item.source.kind == site.kind && matches(item.source.pageUrl)
 
     fun matches(url: String): Boolean {
         val other = SpecialSources.pageOrNull(url) ?: return false
         return site == other.site && type == other.type && path == other.path
+    }
+}
+
+class EpisodeTarget internal constructor(val page: SitePage, val episode: EpisodePage) {
+    fun matchesVideo(item: MediaItem): Boolean {
+        if (!page.matchesVideo(item)) return false
+        val id = episode.embedded ?: return true
+        return item.id == page.qualifiedMediaId(id.key)
     }
 }
 
@@ -101,6 +111,17 @@ object SpecialSources {
             mediaPrefix = "momovod",
             ads = SeriesAdPolicy.MOMOVOD,
         ),
+        SeriesSite(
+            SiteId.MOVIEFFM, "MovieFFM", SourceKind.MOVIEFFM,
+            hosts = setOf("www.mvffm.net"),
+            catalogPath = Regex("""/(drama/\d+|movies/[A-Za-z0-9][A-Za-z0-9-]*)/"""),
+            playbackPath = null,
+            search = SearchRule.Html("https://www.mvffm.net/xssearch", SearchFormat.RESULT_ITEMS),
+            catalog = CatalogFormat.VIDEO_URLS,
+            player = PlayerFormat.VIDEO_URLS,
+            mediaPrefix = "movieffm",
+            ads = SeriesAdPolicy.MOVIEFFM,
+        ),
     )
 
     private val authority = Regex("""^[^:/?#]+://([^/?#]+)""")
@@ -136,7 +157,7 @@ object SpecialSources {
         site.playerPath?.matchEntire(path)?.let {
             return SitePage(url, site, PageType.PLAYER, it.groupValues[1], path.trimEnd('/'))
         }
-        val match = site.playbackPath.matchEntire(path)?.groupValues ?: return null
+        val match = site.playbackPath?.matchEntire(path)?.groupValues ?: return null
         if (match.size == 3) {
             return SitePage(url, site, PageType.PLAYBACK, match[1], path, index = match[2].toIntOrNull())
         }
@@ -149,5 +170,22 @@ object SpecialSources {
     fun playbackOrNull(url: String): SitePage? = pageOrNull(url)?.takeIf { it.type == PageType.PLAYBACK }
     fun playerOrNull(url: String): SitePage? = pageOrNull(url)?.takeIf { it.type == PageType.PLAYER }
 
-    fun episodePageOrNull(url: String): EpisodePage? = playbackOrNull(url)?.let { EpisodePage(url, it.site.kind) }
+    fun episodeTarget(episode: EpisodePage): EpisodeTarget? {
+        val page = pageOrNull(episode.playbackUrl)?.takeIf { it.site.kind == episode.kind } ?: return null
+        val id = episode.embedded
+        if (id == null) {
+            if (page.type != PageType.PLAYBACK) return null
+        } else {
+            if (page.type != PageType.CATALOG || page.site.player != PlayerFormat.VIDEO_URLS ||
+                page.site.id != id.site || episode.lineId != id.lineId || episode.catalogUrl?.let(page::matches) != true ||
+                !page.matches(episode.originalUrl) || !VideoUrlsParser.matches(page, id)) return null
+        }
+        return EpisodeTarget(page, episode)
+    }
+
+    fun episodeTarget(url: String): EpisodeTarget? = playbackOrNull(url)?.let {
+        EpisodeTarget(it, EpisodePage(url, it.site.kind))
+    }
+
+    fun episodePageOrNull(url: String): EpisodePage? = episodeTarget(url)?.episode
 }

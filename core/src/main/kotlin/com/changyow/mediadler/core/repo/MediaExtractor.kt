@@ -1,5 +1,6 @@
 package com.changyow.mediadler.core.repo
 
+import com.changyow.mediadler.core.extract.EpisodeTarget
 import com.changyow.mediadler.core.model.MediaItem
 
 /**
@@ -10,4 +11,9 @@ import com.changyow.mediadler.core.model.MediaItem
  */
 interface MediaExtractor {
     suspend fun extract(url: String): Result<List<MediaItem>>
+
+    suspend fun extract(target: EpisodeTarget): Result<List<MediaItem>> {
+        check(target.episode.embedded == null) { "無法辨識影片來源，請重新選擇單集" }
+        return extract(target.page.url)
+    }
 }

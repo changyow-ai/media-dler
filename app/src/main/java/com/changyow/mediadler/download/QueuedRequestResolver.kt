@@ -10,9 +10,8 @@ class QueuedRequestResolver(private val extractor: MediaExtractor) {
     suspend fun resolve(spec: QueuedSpec): DownloadRequest = when (spec) {
         is QueuedSpec.Resolved -> spec.request
         is QueuedSpec.Page -> {
-            val page = SpecialSources.playbackOrNull(spec.page.playbackUrl)
-            check(page != null && page.site.kind == spec.page.kind) { "無法辨識影片來源，請重新選擇單集" }
-            val item = extractor.extract(page.url).getOrThrow().singleOrNull()?.takeIf(page::matchesVideo)
+            val target = SpecialSources.episodeTarget(spec.page) ?: error("無法辨識影片來源，請重新選擇單集")
+            val item = extractor.extract(target).getOrThrow().singleOrNull()?.takeIf(target::matchesVideo)
                 ?: error("這個播放頁未提供唯一的影片，請重新選擇單集")
             val enriched = item.copy(
                 source = item.source.copy(originalUrl = spec.page.originalUrl),

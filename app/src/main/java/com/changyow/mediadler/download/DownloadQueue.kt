@@ -1,6 +1,7 @@
 package com.changyow.mediadler.download
 
 import com.changyow.mediadler.core.download.DownloadFailurePolicy
+import com.changyow.mediadler.core.extract.EpisodeTarget
 import com.changyow.mediadler.core.extract.SiteId
 import com.changyow.mediadler.core.extract.SitePage
 import com.changyow.mediadler.core.extract.SpecialSources
@@ -76,23 +77,21 @@ class DownloadQueue(
                 for (record in before) {
                     val page = (record.spec as? QueuedSpec.Page)?.page ?: continue
                     if (record.deleteRequested || record.adRemovalPolicy == null || record.task.status.isTerminal) continue
-                    val target = SpecialSources.playbackOrNull(page.playbackUrl) ?: continue
-                    if (target.site.kind == page.kind) active.putIfAbsent(pageKey(page, target), record.task.id)
+                    val target = SpecialSources.episodeTarget(page) ?: continue
+                    active.putIfAbsent(pageKey(target), record.task.id)
                 }
             }
             for (spec in specs) {
                 val page = (spec as? QueuedSpec.Page)?.page
                 val target = page?.let {
-                    val parsed = SpecialSources.playbackOrNull(it.playbackUrl)
-                    require(parsed != null && parsed.site.kind == it.kind) { "這個網址不是支援的單集播放頁" }
-                    parsed
+                    requireNotNull(SpecialSources.episodeTarget(it)) { "這個網址不是支援的單集播放頁，請重新選擇單集" }
                 }
-                val key = if (allowPageDuplicates || target == null) null else pageKey(page, target)
+                val key = if (allowPageDuplicates || target == null) null else pageKey(target)
                 val duplicate = key?.let(active::get)
                 if (duplicate != null) { ids += duplicate; continue }
                 val id = UUID.randomUUID().toString()
                 if (key != null) active[key] = id
-                records += QueuedDownload(taskFor(id, position++, spec, target), spec, adRemovalPolicy = adRemovalPolicy)
+                records += QueuedDownload(taskFor(id, position++, spec, target?.page), spec, adRemovalPolicy = adRemovalPolicy)
                 ids += id
             }
             records
@@ -243,7 +242,8 @@ class DownloadQueue(
 
     fun resolved(claim: DownloadClaim, request: DownloadRequest) = update(claim) { record ->
         val item = request.item
-        record.copy(resolvedRequest = request, task = record.task.copy(
+        val checkpoint = request.takeUnless { (record.spec as? QueuedSpec.Page)?.page?.embedded != null }
+        record.copy(resolvedRequest = checkpoint, task = record.task.copy(
             title = item.title, thumbnailUrl = item.thumbnailUrl ?: record.task.thumbnailUrl,
             pageUrl = item.source.pageUrl, sourceKind = item.source.kind, originalTitle = item.originalTitle,
             seriesTitle = item.seriesTitle ?: record.task.seriesTitle,
@@ -521,10 +521,13 @@ class DownloadQueue(
             lineName = page?.lineName)
         return page?.metadataOverride?.applyTo(task) ?: task
     }
-    private data class PageKey(val site: SiteId, val path: String, val line: String)
+    private data class PageKey(val site: SiteId, val work: String, val line: String, val episode: String?)
 
-    private fun pageKey(page: EpisodePage, target: SitePage) =
-        PageKey(target.site.id, target.path, page.lineId ?: target.playbackLineId)
+    private fun pageKey(target: EpisodeTarget): PageKey {
+        val id = target.episode.embedded
+        return PageKey(target.page.site.id, id?.workId ?: target.page.path,
+            target.episode.lineId ?: target.page.playbackLineId, id?.episodeId)
+    }
 
     private fun labelFor(selection: FormatSelection): String = when (selection) {
         FormatSelection.BestVideo -> "Best"

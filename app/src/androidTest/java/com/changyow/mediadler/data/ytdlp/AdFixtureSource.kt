@@ -12,6 +12,7 @@ internal fun adFixtureSource(url: String, kind: SourceKind): SourceContext {
         SourceKind.GENERAL -> url
         SourceKind.GIMY -> "https://gimytv.io/eps/12345-1-2.html"
         SourceKind.EIGHT_MAPLE -> "https://play.8maple.st/play/QA123-1-2.html"
+        SourceKind.MOVIEFFM -> "https://www.mvffm.net/drama/12345/"
         SourceKind.MOMOVOD -> "https://momovod.app/play/12345-1-2.html"
     }
     return SourceContext(page, page, kind)

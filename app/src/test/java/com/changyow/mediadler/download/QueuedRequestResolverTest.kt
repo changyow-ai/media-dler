@@ -1,7 +1,10 @@
 package com.changyow.mediadler.download
 
+import com.changyow.mediadler.core.extract.EpisodeTarget
+import com.changyow.mediadler.core.extract.SiteId
 import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.DownloadTarget
+import com.changyow.mediadler.core.model.EmbeddedEpisodeId
 import com.changyow.mediadler.core.model.EpisodePage
 import com.changyow.mediadler.core.model.EpisodeMetadata
 import com.changyow.mediadler.core.model.FormatSelection
@@ -71,6 +74,23 @@ class QueuedRequestResolverTest {
             })
             assertFailsWith<IllegalStateException> { resolver.resolve(spec) }
         }
+    }
+
+    @Test fun matchingCatalogUrlCannotSubstituteAnotherEmbeddedEpisode() = runTest {
+        val url = "https://www.mvffm.net/drama/430401/"
+        val id = EmbeddedEpisodeId(SiteId.MOVIEFFM, "430401", "推薦3", "01")
+        val page = EpisodePage(url, SourceKind.MOVIEFFM, catalogUrl = url, lineId = id.lineId, embedded = id)
+        val resolver = QueuedRequestResolver(object : MediaExtractor {
+            override suspend fun extract(url: String): Result<List<MediaItem>> = error("缺少單集識別")
+            override suspend fun extract(target: EpisodeTarget): Result<List<MediaItem>> {
+                assertEquals(id, target.episode.embedded)
+                val wrong = item("https://cdn.example/video.m3u8").copy(
+                    id = "movieffm_${id.copy(episodeId = "02").key}", source = SourceContext(url, url, page.kind),
+                )
+                return Result.success(listOf(wrong))
+            }
+        })
+        assertFailsWith<IllegalStateException> { resolver.resolve(QueuedSpec.Page(page, FormatSelection.BestVideo)) }
     }
 
     @Test fun parsingFailureRemainsAFailureForTheDurableTask() = runTest {

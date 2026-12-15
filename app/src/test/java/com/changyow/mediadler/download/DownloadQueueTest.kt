@@ -1,5 +1,6 @@
 package com.changyow.mediadler.download
 
+import com.changyow.mediadler.core.extract.SiteId
 import com.changyow.mediadler.core.model.*
 import com.changyow.mediadler.core.repo.DownloadQueueStore
 import java.io.File
@@ -14,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -65,6 +67,66 @@ class DownloadQueueTest {
         assertEquals(pages.map { QueuedSpec.Page(it, FormatSelection.CappedVideo(720)) }, stored.map { it.spec })
         assertTrue(stored.all { it.resolvedRequest == null && it.task.status == DownloadStatus.QUEUED })
         assertEquals(pages.first(), (assertNotNull(restarted.claimNext()).spec as QueuedSpec.Page).page)
+    }
+
+    @Test fun sharedPagesPersistStableUneditedIdsAndNeverCheckpointTheirTemporaryStreams() {
+        val fixture = fixture()
+        val url = "https://www.mvffm.net/drama/430401/"
+        fun episode(line: String, label: String) = EpisodePage(
+            url, SourceKind.MOVIEFFM, catalogUrl = url, lineId = line, episodeNumber = label.toInt(),
+            embedded = EmbeddedEpisodeId(SiteId.MOVIEFFM, "430401", line, label),
+        )
+        val pages = listOf(episode("推薦3", "01"), episode("推薦3", "02"), episode("推薦9", "01"))
+        val selection = FormatSelection.CappedVideo(720)
+        val ids = fixture.queue.submitPages(pages, selection, AdRemovalPolicy.WEIGHTED)
+        assertEquals(3, ids.distinct().size)
+        val queue = fixture.reopen()
+        val edit = EpisodeMetadata("編輯過", null, null, 2)
+        assertTrue(queue.editMetadata(ids.first(), edit))
+        assertEquals(ids, queue.submitPages(pages.map { it.copy(playbackUrl = "$url?share=1") }, selection))
+        val first = assertNotNull(queue.claimNext())
+        val corrected = assertIs<QueuedSpec.Page>(first.spec).page
+        assertEquals(pages.first().embedded, corrected.embedded)
+        assertEquals(2, corrected.episodeNumber)
+        val request = genericRequest()
+        val resolved = request.copy(item = request.item.copy(source = SourceContext(url, url, SourceKind.MOVIEFFM)))
+        queue.resolved(first, resolved)
+        assertFalse(fixture.file.readText().contains("token=retained"))
+        val reopened = fixture.reopen()
+        val resumed = assertNotNull(reopened.claimNext(true))
+        assertEquals(first.id, resumed.id)
+        assertEquals(first.spec, resumed.spec)
+        assertNull(resumed.resolvedRequest)
+        reopened.fail(resumed, "failed")
+        assertTrue(reopened.retry(first.id))
+        val retry = assertNotNull(reopened.claimNext(true))
+        assertEquals(first.id, retry.id)
+        assertEquals(first.spec, retry.spec)
+        assertEquals(AdRemovalPolicy.WEIGHTED, retry.adRemovalPolicy)
+        assertNull(retry.resolvedRequest)
+        val forced = reopened.submitBatch(listOf(retry.spec), allowPageDuplicates = true)
+        assertNotEquals(first.id, forced.single())
+    }
+
+    @Test fun incompleteOrInconsistentEmbeddedIdentifiersCannotEnterAnOtherwiseValidBatch() {
+        val fixture = fixture()
+        val url = "https://www.mvffm.net/drama/430401/"
+        val id = EmbeddedEpisodeId(SiteId.MOVIEFFM, "430401", "推薦3", "01")
+        val valid = EpisodePage(url, SourceKind.MOVIEFFM, catalogUrl = url, lineId = id.lineId, embedded = id)
+        for (invalid in listOf(
+            valid.copy(embedded = null),
+            valid.copy(lineId = "推薦9"),
+            valid.copy(embedded = id.copy(site = SiteId.MOMOVOD)),
+            valid.copy(embedded = id.copy(workId = "430402")),
+            valid.copy(embedded = id.copy(episodeId = "")),
+            valid.copy(catalogUrl = "https://www.mvffm.net/drama/430402/"),
+            episode(1).copy(embedded = id),
+        )) {
+            assertFailsWith<IllegalArgumentException> {
+                fixture.queue.submitPages(listOf(valid, invalid), FormatSelection.BestVideo)
+            }
+            assertTrue(fixture.diskRecords().isEmpty())
+        }
     }
 
     @Test fun concurrentClaimsAllowOnlyOneActiveDownload() {
