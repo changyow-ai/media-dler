@@ -5,7 +5,13 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -53,6 +59,25 @@ class SitePageClientTest {
         }
     }
 
+    @Test fun cancellingWhileWaitingForHeadersDoesNotWaitForServerTimeout() = runBlocking {
+        val requested = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val base = startServer {
+            requested.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            null
+        }
+        val job = launch(Dispatchers.IO) {
+            SitePageClient().read("$base/allowed/page", "測試站", "fixture-agent", allowed(base))
+        }
+        try {
+            assertTrue(requested.await(3, TimeUnit.SECONDS))
+            assertEquals(Unit, withTimeoutOrNull(1_000) { job.cancelAndJoin() })
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun refusesDisallowedInitialUrlWithoutSendingRequest() = runBlocking {
         val base = startServer { it.respond(200, "must not be requested") }
         val error = assertFailsWith<IllegalStateException> {
@@ -76,6 +101,27 @@ class SitePageClientTest {
         assertTrue(error.message.orEmpty().contains("測試站"))
         assertTrue(error.message.orEmpty().contains("支援"))
         assertEquals(listOf("/allowed/start"), requests.map { it.path })
+    }
+
+    @Test fun distinguishesVerificationPagesFromOrdinaryHttpErrors() = runBlocking {
+        val base = startServer {
+            val body = "<script>window._cf_chl_opt={};</script><script src='/cdn-cgi/challenge-platform/a'></script>"
+            when (it.path) {
+                "/allowed/block" -> it.respond(403, body)
+                "/allowed/interstitial" -> it.respond(200, body)
+                else -> it.respond(403, "Forbidden")
+            }
+        }
+        val client = SitePageClient()
+        listOf("block", "interstitial").forEach {
+            assertFailsWith<SitePageClient.VerificationRequired> {
+                client.read("$base/allowed/$it", "測試站", "fixture-agent", allowed(base))
+            }
+        }
+        assertFailsWith<SitePageClient.HttpError> {
+            client.read("$base/allowed/error", "測試站", "fixture-agent", allowed(base))
+        }
+        assertEquals(3, requests.size)
     }
 
     @Test fun reportsHttpErrorWithSiteAndStatus() = runBlocking {
@@ -137,7 +183,7 @@ class SitePageClientTest {
         assertTrue(error.message.orEmpty().contains("資料過大"))
     }
 
-    private fun startServer(handler: (Request) -> Response): String {
+    private fun startServer(handler: (Request) -> Response?): String {
         val listener = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
         server = listener
         serverThread = Thread({
@@ -162,7 +208,7 @@ class SitePageClientTest {
                             headers["user-agent"], headers["referer"], headers["accept"],
                         )
                         requests += request
-                        val response = handler(request)
+                        val response = handler(request) ?: return@use
                         val body = response.body.toByteArray(Charsets.UTF_8)
                         val responseHeaders = buildString {
                             append("HTTP/1.1 ${response.status} Fixture response\r\n")

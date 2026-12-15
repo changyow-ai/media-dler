@@ -156,6 +156,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.coil.compose)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     implementation(libs.youtubedl.library)
     implementation(libs.youtubedl.ffmpeg)

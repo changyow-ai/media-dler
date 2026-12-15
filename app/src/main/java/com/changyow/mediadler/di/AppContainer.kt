@@ -3,6 +3,7 @@ package com.changyow.mediadler.di
 import android.app.Application
 import com.changyow.mediadler.core.repo.Downloader
 import com.changyow.mediadler.core.repo.MediaExtractor
+import com.changyow.mediadler.core.repo.SeriesSearch
 import com.changyow.mediadler.core.repo.SettingsRepository
 import com.changyow.mediadler.data.history.HistoryStore
 import com.changyow.mediadler.data.post.InstagramPostExtractor
@@ -14,6 +15,7 @@ import com.changyow.mediadler.data.post.ThreadsPostExtractor
 import com.changyow.mediadler.data.post.XPostExtractor
 import com.changyow.mediadler.data.queue.SqliteDownloadQueueStore
 import com.changyow.mediadler.data.catalog.SiteSeriesCatalogExtractor
+import com.changyow.mediadler.data.catalog.SiteSeriesSearch
 import com.changyow.mediadler.data.settings.DataStoreSettingsRepository
 import com.changyow.mediadler.data.storage.MediaStoreStorage
 import com.changyow.mediadler.data.storage.SafStorage
@@ -104,6 +106,7 @@ class AppContainer(application: Application, isAppForeground: () -> Boolean = { 
         SocialPostPlatform.X to XPostExtractor(fetchInfo = ytDlp::extractInfo),
         SocialPostPlatform.REDDIT to RedditPostExtractor(),
     )
+    val seriesSearch: SeriesSearch = SiteSeriesSearch(sitePages)
     val seriesCatalogExtractor = SiteSeriesCatalogExtractor(sitePages)
 
     // Resolves a shared link to captions (CC shortcut) or a downloaded audio file (milestone 2).
