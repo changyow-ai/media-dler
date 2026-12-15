@@ -1,20 +1,20 @@
 package com.changyow.mediadler.core.download
 
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.MediaItem
-import com.changyow.mediadler.core.model.SourceKind
 
 /** Directory names use confirmed metadata only; source identity never comes from a CDN URL. */
 object DownloadDestinationPolicy {
     data class Destination(val folders: List<String>, val displayName: String)
 
     fun destination(item: MediaItem, extension: String): Destination {
-        val special = item.source.kind == SourceKind.GIMY || item.source.kind == SourceKind.EIGHT_MAPLE
-        val folders = if (!special) emptyList() else buildList {
-            add("drama")
+        val site = SpecialSources.downloadSite(item.source)
+        val folders = if (site == null) emptyList() else buildList {
+            add(site.downloadFolder)
             item.seriesTitle?.takeIf { it.isNotBlank() }?.let { add(sanitize(it)) }
             item.seasonNumber?.takeIf { it > 0 }?.let { add("Season ${it.toString().padStart(2, '0')}") }
         }
-        val prefix = if (special) item.episodeNumber?.takeIf { it > 0 }
+        val prefix = if (site != null) item.episodeNumber?.takeIf { it > 0 }
             ?.let { "E${it.toString().padStart(4, '0')} " }.orEmpty() else ""
         val name = sanitize(prefix + item.title)
         val ext = extension.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,12}")) } ?: "bin"

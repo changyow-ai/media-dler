@@ -63,7 +63,7 @@ class AdLiveProgressDeviceTest {
             .put("synthetic_progress", false).put("manual_ad_hints", false)
         val format = MediaFormat("qa-local-hls", "mp4", "QA HLS", null, true, true, false, null, MediaResource(url))
         val item = MediaItem(url, null, session, "實際短 HLS 分析 QA $session", null, null, false, listOf(format),
-            SourceContext(url, url, SourceKind.EIGHT_MAPLE), DownloadTarget.DIRECT)
+            adFixtureSource(url, SourceKind.EIGHT_MAPLE), DownloadTarget.DIRECT)
         val request = DownloadRequest(item, FormatSelection.BestVideo, policy)
         var claim: DownloadClaim? = null
         var publication: Uri? = null

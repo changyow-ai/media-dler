@@ -14,7 +14,6 @@ import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.MediaFormat
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.MediaResource
-import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.isActive
 import java.io.File
@@ -403,7 +402,7 @@ class WeightedAdDownloadTest {
         val format = MediaFormat("qa-hls", "mp4", "QA HLS", null, true, true, false,
             null, MediaResource(url))
         return MediaItem(url, null, id, id, null, null, false, listOf(format),
-            SourceContext(url, url, kind), DownloadTarget.DIRECT)
+            adFixtureSource(url, kind), DownloadTarget.DIRECT)
     }
 
     private fun sha256(file: File): String {

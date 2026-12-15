@@ -10,13 +10,13 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.model.DownloadPhase
 import com.changyow.mediadler.core.model.DownloadProgress
+import com.changyow.mediadler.core.download.SeriesAdPolicy
 import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.DownloadTarget
 import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.MediaFormat
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.MediaResource
-import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.repo.DownloadOutput
 import java.io.File
@@ -155,7 +155,7 @@ class KnownAdDownloadTest {
         }
         val stages = CopyOnWriteArrayList<String>()
         val rescanned = withTimeout(DOWNLOAD_TIMEOUT) {
-            context.appContainer.engine.cleanKnownAds(copy, stages::add)
+            context.appContainer.engine.cleanKnownAds(copy, requireNotNull(SeriesAdPolicy.EIGHT_MAPLE.mp4Asset), stages::add)
         }
         assertEquals("A verified output must not be cut twice", 0, rescanned.removedAds)
         assertEquals(0.0, rescanned.removedSeconds, 0.0)
@@ -719,7 +719,7 @@ class KnownAdDownloadTest {
             durationSeconds = null,
             isImage = false,
             formats = listOf(format),
-            source = SourceContext(url, url, kind),
+            source = adFixtureSource(url, kind),
             downloadTarget = DownloadTarget.DIRECT,
             seriesTitle = id,
         ), FormatSelection.SpecificFormat(format))

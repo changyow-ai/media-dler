@@ -111,7 +111,7 @@ object SeriesCatalogParser {
         val header = Regex("""<div\b[^>]*class=["'][^"']*details-play-title[^"']*["'][^>]*>(.*?)</div\s*>""", flags)
             .find(clean)?.groupValues?.get(1)
         val name = header?.let { anchors.find(it)?.groupValues?.get(2)?.let(::htmlText) }?.takeIf { it.isNotBlank() } ?: "在線播放"
-        return listOf(Line("default", name, blocks.single().groupValues[3]))
+        return listOf(Line(SpecialSources.DEFAULT_LINE, name, blocks.single().groupValues[3]))
     }
 
     private fun thumbnail(html: String, base: String): String? {

@@ -51,11 +51,9 @@ class LinkAudioResolver(
             // shortcut + best-audio path, which works directly off the original URL.
             if (SpecialSources.isRegistered(url)) {
                 val specialPage = SpecialSources.playbackOrNull(url) ?: error("請分享支援的單集播放頁網址")
-                val items = mediaExtractor.extract(url).getOrThrow()
-                check(items.size == 1 && !items.single().isImage && items.single().source.kind == specialPage.site.kind) {
-                    "這個播放頁沒有可轉文字的影片"
-                }
-                Resolved.Audio(downloadAudio(url, onDownloadProgress, items.single()))
+                val item = mediaExtractor.extract(url).getOrThrow().singleOrNull()?.takeIf(specialPage::matchesVideo)
+                    ?: error("這個播放頁沒有可轉文字的影片")
+                Resolved.Audio(downloadAudio(url, onDownloadProgress, item))
             } else if (ThreadsUrl.embedUrlOrNull(url) != null) {
                 val video = resolveThreadsVideo(url)
                 Resolved.Audio(downloadAudio(url, onDownloadProgress, video))

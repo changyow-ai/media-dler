@@ -170,7 +170,7 @@ class AdRunnerCheckpointDeviceTest {
         fun submit(): String {
             val format = MediaFormat("qa-local-hls", "mp4", "QA HLS", null, true, true, false, null, MediaResource(url))
             val item = MediaItem(url, null, session, session, null, null, false, listOf(format),
-                SourceContext(url, url, SourceKind.EIGHT_MAPLE), DownloadTarget.DIRECT)
+                adFixtureSource(url, SourceKind.EIGHT_MAPLE), DownloadTarget.DIRECT)
             return queue.submitBatch(listOf(QueuedSpec.Resolved(DownloadRequest(item, FormatSelection.BestVideo,
                 AdRemovalPolicy.WEIGHTED))), adRemovalPolicy = AdRemovalPolicy.WEIGHTED).single().also { id ->
                 ids += id

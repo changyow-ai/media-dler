@@ -92,6 +92,7 @@ import com.changyow.mediadler.ShareReceiverActivity
 import com.changyow.mediadler.TaskTranscribeActivity
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.extract.UrlExtractor
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.DownloadStatus
 import com.changyow.mediadler.core.model.DownloadTask
 import com.changyow.mediadler.core.model.EpisodeMetadata
@@ -675,11 +676,7 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
 }
 
 private fun sourceMetadata(task: DownloadTask): String? {
-    val source = when (task.sourceKind) {
-        SourceKind.GIMY -> "Gimy"
-        SourceKind.EIGHT_MAPLE -> "8maple"
-        SourceKind.GENERAL -> return null
-    }
+    val source = SpecialSources.sourceSite(task.sourceKind, task.pageUrl)?.displayName ?: return null
     return listOfNotNull(source, task.seriesTitle, task.seasonNumber?.let { "第 $it 季" },
         task.episodeNumber?.let { "第 $it 集" }, task.lineName ?: task.lineId?.let { "線路 $it" }).joinToString(" · ")
 }

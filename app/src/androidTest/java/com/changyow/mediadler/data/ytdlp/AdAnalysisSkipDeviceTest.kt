@@ -141,7 +141,7 @@ class AdAnalysisSkipDeviceTest {
             val title = "廣告分析略過 QA $session"
             val format = MediaFormat("qa-hls", "mp4", "QA HLS", null, true, true, false, null, MediaResource(url))
             val item = MediaItem(url, null, session, title, null, null, false, listOf(format),
-                SourceContext(url, url, source), DownloadTarget.DIRECT)
+                adFixtureSource(url, source), DownloadTarget.DIRECT)
             val request = DownloadRequest(item, FormatSelection.BestVideo, AdRemovalPolicy.WEIGHTED)
             val ownId = queue.submitBatch(listOf(QueuedSpec.Resolved(request)), adRemovalPolicy = AdRemovalPolicy.WEIGHTED).single()
             id = ownId

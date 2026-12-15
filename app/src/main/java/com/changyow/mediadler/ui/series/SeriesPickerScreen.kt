@@ -65,9 +65,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.compose.AsyncImage
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.PlaybackLine
 import com.changyow.mediadler.core.model.SeriesCatalog
-import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.ui.common.RequestNotificationPermission
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -181,11 +181,7 @@ private fun CatalogHeader(catalog: SeriesCatalog, modifier: Modifier = Modifier)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(catalog.title, style = MaterialTheme.typography.headlineSmall, maxLines = 3,
                 overflow = TextOverflow.Ellipsis)
-            val source = when (catalog.kind) {
-                SourceKind.GIMY -> "Gimy"
-                SourceKind.EIGHT_MAPLE -> "8maple"
-                SourceKind.GENERAL -> "影片"
-            }
+            val source = requireNotNull(SpecialSources.sourceSite(catalog.kind, catalog.pageUrl)).displayName
             Text("$source · ${catalog.lines.size} 條線路", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

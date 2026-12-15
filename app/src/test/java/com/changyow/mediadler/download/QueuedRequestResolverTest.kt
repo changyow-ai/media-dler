@@ -61,6 +61,18 @@ class QueuedRequestResolverTest {
         }
     }
 
+    @Test fun sameSourceKindCannotSubstituteAnotherGimySiteOrEpisode() = runTest {
+        val url = "https://gimyai.tw/play/123-1-2.html"
+        val spec = QueuedSpec.Page(EpisodePage(url, SourceKind.GIMY), FormatSelection.BestVideo)
+        for (other in listOf("https://gimytv.io/eps/123-1-2.html", "https://gimyai.tw/play/123-1-3.html")) {
+            val wrong = item("https://cdn.example/play.m3u8").copy(source = SourceContext(url, other, SourceKind.GIMY))
+            val resolver = QueuedRequestResolver(object : MediaExtractor {
+                override suspend fun extract(url: String) = Result.success(listOf(wrong))
+            })
+            assertFailsWith<IllegalStateException> { resolver.resolve(spec) }
+        }
+    }
+
     @Test fun parsingFailureRemainsAFailureForTheDurableTask() = runTest {
         val resolver = QueuedRequestResolver(object : MediaExtractor {
             override suspend fun extract(url: String) = Result.failure<List<MediaItem>>(IllegalStateException("播放頁暫時無法連線"))

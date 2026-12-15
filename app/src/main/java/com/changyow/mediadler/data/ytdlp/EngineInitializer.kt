@@ -185,7 +185,7 @@ class EngineInitializer(private val application: Application) {
     }
 
     /** Native children share download cancellation and finish before a result can be published. */
-    suspend fun cleanKnownAds(source: File, onStage: (String) -> Unit = {}): AdCleanupResult = withContext(Dispatchers.IO) {
+    suspend fun cleanKnownAds(source: File, mp4Asset: String, onStage: (String) -> Unit): AdCleanupResult = withContext(Dispatchers.IO) {
         val files = AdCleanupFiles.create(source)
         try {
             val result = executeNative { paths, process ->
@@ -193,7 +193,7 @@ class EngineInitializer(private val application: Application) {
                 application.assets.open("ad_cleanup.py").use { input ->
                     files.script.outputStream().use { output -> input.copyTo(output) }
                 }
-                application.assets.open("known_ads.json").use { input ->
+                application.assets.open(mp4Asset).use { input ->
                     files.signatures.outputStream().use { output -> input.copyTo(output) }
                 }
                 process.execute(listOf(files.script.absolutePath,

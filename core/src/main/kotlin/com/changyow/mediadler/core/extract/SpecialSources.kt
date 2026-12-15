@@ -1,6 +1,9 @@
 package com.changyow.mediadler.core.extract
 
+import com.changyow.mediadler.core.download.SeriesAdPolicy
 import com.changyow.mediadler.core.model.EpisodePage
+import com.changyow.mediadler.core.model.MediaItem
+import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.SourceKind
 import java.net.URI
 
@@ -21,6 +24,8 @@ class SeriesSite(
     val mediaPrefix: String,
     val playerPath: Regex? = null,
     val directShareLine: Boolean = false,
+    val downloadFolder: String = "drama",
+    val ads: SeriesAdPolicy = SeriesAdPolicy.NONE,
 )
 
 class SitePage internal constructor(
@@ -32,7 +37,11 @@ class SitePage internal constructor(
     val line: Int? = null,
     val index: Int? = null,
 ) {
+    val playbackLineId: String get() = line?.toString() ?: SpecialSources.DEFAULT_LINE
     val directLineId: String? get() = if (site.directShareLine) line?.toString() else null
+
+    fun matchesVideo(item: MediaItem): Boolean =
+        !item.isImage && item.source.kind == site.kind && matches(item.source.pageUrl)
 
     fun matches(url: String): Boolean {
         val other = SpecialSources.pageOrNull(url) ?: return false
@@ -41,6 +50,7 @@ class SitePage internal constructor(
 }
 
 object SpecialSources {
+    internal const val DEFAULT_LINE = "default"
     const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
     val sites = listOf(
@@ -72,6 +82,7 @@ object SpecialSources {
             player = PlayerFormat.MAC_CMS,
             mediaPrefix = "8maple",
             directShareLine = true,
+            ads = SeriesAdPolicy.EIGHT_MAPLE,
         ),
     )
 
@@ -89,6 +100,14 @@ object SpecialSources {
     }
 
     fun siteOrNull(url: String): SeriesSite? = secureUri(url)?.site()
+
+    fun sourceSite(kind: SourceKind, pageUrl: String): SeriesSite? =
+        if (kind == SourceKind.GENERAL) null else pageOrNull(pageUrl)?.site?.takeIf { it.kind == kind }
+
+    fun downloadSite(source: SourceContext): SeriesSite? {
+        if (source.kind == SourceKind.GENERAL) return null
+        return requireNotNull(sourceSite(source.kind, source.pageUrl)) { "無法辨識影片來源，請重新選擇單集" }
+    }
 
     fun pageOrNull(url: String): SitePage? {
         val uri = secureUri(url) ?: return null

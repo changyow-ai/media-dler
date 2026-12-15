@@ -315,6 +315,28 @@ class DownloadQueueTest {
         }
     }
 
+    @Test fun selectedEpisodesMatchDirectSharesAfterRestartWithoutChangingTheirDisplayedLines() {
+        val fixture = fixture()
+        val shares = listOf(
+            EpisodePage("https://gimytv.io/eps/123-1-2.html?share=a", SourceKind.GIMY),
+            EpisodePage("https://gimyai.tw/play/123-1-2.html", SourceKind.GIMY),
+            EpisodePage("https://play.8maple.st/play/123-1-2.html", SourceKind.EIGHT_MAPLE),
+        )
+        val ids = fixture.queue.submitPages(shares, FormatSelection.CappedVideo(720))
+        assertEquals(3, ids.distinct().size)
+        val reopened = fixture.reopen()
+        assertEquals(listOf(null, null, "1"), reopened.tasks.value.map { it.lineId })
+        val selected = listOf(
+            shares[0].copy(playbackUrl = "https://gimytw.cc/eps/123-1-2.html", lineId = "default"),
+            shares[1].copy(playbackUrl = "https://www.gimyai.tw/play/123-1-2.html?ref=other", lineId = "1"),
+            shares[2].copy(playbackUrl = "https://8maple.st/play/123-1-2.html", lineId = "1"),
+        )
+        assertEquals(ids, reopened.submitPages(selected, FormatSelection.BestVideo))
+        val other = selected[1].copy(playbackUrl = "https://gimyai.tw/play/123-2-2.html", lineId = "2")
+        assertFalse(reopened.submitPages(listOf(other), FormatSelection.BestVideo).single() in ids)
+        assertEquals(4, fixture.diskRecords().size)
+    }
+
     @Test fun generalResolvedRequestsStillAllowDuplicateSubmissions() {
         val fixture = fixture()
         val first = fixture.queue.submit(genericRequest())
