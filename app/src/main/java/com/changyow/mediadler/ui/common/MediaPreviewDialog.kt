@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -79,8 +80,7 @@ import kotlinx.coroutines.delay
 internal fun MediaPreviewDialog(uri: Uri, label: String, isVideo: Boolean, onDismiss: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val density = LocalDensity.current
-    val screenInsets = WindowInsets.safeDrawing
-    val bottomInset = with(density) { screenInsets.getBottom(density).toDp() }
+    val bottomInset = if (isVideo) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(density).toDp() }
     val zoom = remember(uri) { MediaPreviewZoom() }
     var failed by remember(uri) { mutableStateOf(false) }
     var video by remember(uri) { mutableStateOf<PreviewVideoView?>(null) }
@@ -233,7 +233,9 @@ private fun PlaybackControls(playing: Boolean, position: Int, duration: Int, onT
     val direction = LocalLayoutDirection.current
     val displayPosition = scrubPosition ?: position.coerceIn(0, duration).toFloat()
     Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Bottom))
+            .padding(start = 4.dp, end = 20.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onToggle) {
