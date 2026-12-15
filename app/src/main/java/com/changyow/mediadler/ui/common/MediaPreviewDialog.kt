@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -53,10 +53,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,7 +83,10 @@ import kotlinx.coroutines.delay
 internal fun MediaPreviewDialog(uri: Uri, label: String, isVideo: Boolean, onDismiss: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val density = LocalDensity.current
-    val bottomInset = if (isVideo) 0.dp else with(density) { WindowInsets.safeDrawing.getBottom(density).toDp() }
+    val host = LocalView.current.rootView
+    val hostInsets = if (isVideo) WindowInsets.safeContent else WindowInsets.safeDrawing
+    var dialogBottomOffset by remember(host, isVideo) { mutableFloatStateOf(0f) }
+    val bottomInset = with(density) { (hostInsets.getBottom(this) + dialogBottomOffset).coerceAtLeast(0f).toDp() }
     val zoom = remember(uri) { MediaPreviewZoom() }
     var failed by remember(uri) { mutableStateOf(false) }
     var video by remember(uri) { mutableStateOf<PreviewVideoView?>(null) }
@@ -113,6 +119,14 @@ internal fun MediaPreviewDialog(uri: Uri, label: String, isVideo: Boolean, onDis
         Surface(modifier = Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
             Column(
                 Modifier.fillMaxSize()
+                    .onGloballyPositioned { dialog ->
+                        if (isVideo) {
+                            val location = IntArray(2)
+                            host.getLocationOnScreen(location)
+                            val hostBottom = location[1] + host.height
+                            dialogBottomOffset = dialog.positionOnScreen().y + dialog.size.height - hostBottom
+                        }
+                    }
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     .padding(bottom = bottomInset),
             ) {
@@ -233,9 +247,7 @@ private fun PlaybackControls(playing: Boolean, position: Int, duration: Int, onT
     val direction = LocalLayoutDirection.current
     val displayPosition = scrubPosition ?: position.coerceIn(0, duration).toFloat()
     Row(
-        Modifier.fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Bottom))
-            .padding(start = 4.dp, end = 20.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onToggle) {
