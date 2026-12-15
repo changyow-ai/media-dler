@@ -7,9 +7,9 @@ import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.SourceKind
 import java.net.URI
 
-enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE, MOMOVOD, MOVIEFFM }
-enum class CatalogFormat { SINGLE_LIST, ROUTE_SID, PLAYLIST_TABS, VIDEO_URLS }
-enum class PlayerFormat { DPLAYER, MAC_CMS, VIDEO_URLS }
+enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE, MOMOVOD, MOVIEFFM, DBKU }
+enum class CatalogFormat { SINGLE_LIST, ROUTE_SID, PLAYLIST_TABS, PLAYLIST_BLOCKS, VIDEO_URLS }
+enum class PlayerFormat { DPLAYER, MAC_CMS, MAC_CMS_DATA, VIDEO_URLS }
 enum class PageType { CATALOG, PLAYBACK, PLAYER }
 
 class SeriesSite(
@@ -26,7 +26,7 @@ class SeriesSite(
     val playerPath: Regex? = null,
     val directShareLine: Boolean = false,
     val downloadFolder: String = "drama",
-    val ads: SeriesAdPolicy = SeriesAdPolicy.NONE,
+    val ads: SeriesAdPolicy,
 )
 
 class SitePage internal constructor(
@@ -121,6 +121,17 @@ object SpecialSources {
             player = PlayerFormat.VIDEO_URLS,
             mediaPrefix = "movieffm",
             ads = SeriesAdPolicy.MOVIEFFM,
+        ),
+        SeriesSite(
+            SiteId.DBKU, "獨播庫", SourceKind.DBKU,
+            hosts = setOf("www.dbku.tv"),
+            catalogPath = Regex("""/voddetail/(\d+)\.html"""),
+            playbackPath = Regex("""/vodplay/(\d+)-(\d+)-(\d+)\.html"""),
+            search = SearchRule.Html("https://www.dbku.tv/vodsearch/-------------.html", SearchFormat.MYUI_SIMPLIFIED),
+            catalog = CatalogFormat.PLAYLIST_BLOCKS,
+            player = PlayerFormat.MAC_CMS_DATA,
+            mediaPrefix = "dbku",
+            ads = SeriesAdPolicy.NONE,
         ),
     )
 

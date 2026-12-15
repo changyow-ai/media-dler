@@ -13,11 +13,13 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
+import org.jsoup.parser.Parser
 
 enum class SearchFormat(val queryKey: String, val cards: String) {
     DETAILS("q", "#content .details-info-min"),
     POSTERS("wd", "main article.poster"),
     MYUI("wd", "#searchList > li"),
+    MYUI_SIMPLIFIED("wd", "#searchList > li"),
     RESULT_ITEMS("q", ".search-page .result-item"),
 }
 
@@ -54,7 +56,9 @@ class SeriesSearchRequest(
     private fun matchesPage(candidate: String, number: Int): Boolean {
         if (SpecialSources.siteOrNull(candidate) != site) return false
         val target = candidate.toHttpUrlOrNull() ?: return false
-        if (rule is SearchRule.Suggestions) return number == 1 && target == first
+        if (rule is SearchRule.Suggestions || rule is SearchRule.Html && rule.format == SearchFormat.MYUI_SIMPLIFIED) {
+            return number == 1 && target == first
+        }
         if (target.encodedPath == endpoint.encodedPath) {
             if (target.queryParameterValues(rule.queryKey) != listOf(term)) return false
             if (number == 1 && target.querySize == 1) return true
@@ -92,7 +96,7 @@ class SeriesSearchRequest(
     }
 
     private fun htmlPage(html: String, finalUrl: String, format: SearchFormat): SearchPage {
-        val document = Jsoup.parse(html)
+        val document = Jsoup.parse(html, Parser.htmlParser().setTrackPosition(format == SearchFormat.MYUI_SIMPLIFIED))
         val cards = document.select(format.cards)
         val total = if (format == SearchFormat.DETAILS) {
             document.selectFirst("#total")?.text()?.toIntOrNull()?.takeIf { it >= 0 } ?: invalidPage()
@@ -105,6 +109,12 @@ class SeriesSearchRequest(
                 SearchFormat.DETAILS -> total == 0 && document.getElementById("content") != null
                 SearchFormat.MYUI -> document.getElementById("searchList") != null &&
                     document.select("h4").any { it.text().startsWith("沒有找到您想要的結果") }
+                SearchFormat.MYUI_SIMPLIFIED -> {
+                    val list = document.select("#searchList").singleOrNull()
+                    list != null && list.`is`("ul.myui-vodlist__media") && !list.endSourceRange().isImplicit &&
+                        list.childrenSize() == 0 && list.text().isEmpty() &&
+                        document.select("h3.title").any { it.wholeText() == "与 “$term” 相关的搜索结果" }
+                }
                 SearchFormat.RESULT_ITEMS -> document.select(".search-page .no-result h2")
                     .any { it.text().startsWith("找不到相應內容") }
                 SearchFormat.POSTERS -> document.select("main .page-empty, main .empty-state").any {
@@ -122,6 +132,7 @@ class SeriesSearchRequest(
                 finalUrl.toHttpUrl().newBuilder().setQueryParameter("page", (page + 1).toString()).build().toString()
             } else null
             SearchFormat.MYUI -> nextLink(document, finalUrl)
+            SearchFormat.MYUI_SIMPLIFIED -> null
             SearchFormat.RESULT_ITEMS -> document.selectFirst(".pagination")
                 ?.takeIf { it.selectFirst(".current")?.text()?.toIntOrNull() == page }
                 ?.select("a.inactive[href]")?.singleOrNull { it.text().toIntOrNull() == page + 1 }
@@ -164,7 +175,7 @@ class SeriesSearchRequest(
                 genre = field("類型：")
                 progress = field("狀態：")
             }
-            SearchFormat.MYUI -> {
+            SearchFormat.MYUI, SearchFormat.MYUI_SIMPLIFIED -> {
                 link = card.selectFirst("a.myui-vodlist__thumb[href]") ?: return null
                 title = link.attr("title").trim()
                 thumbnail = link.attr("data-original")
@@ -172,7 +183,7 @@ class SeriesSearchRequest(
                 fun field(label: String) = (labels.firstOrNull { it.text() == label }?.nextSibling() as? TextNode)
                     ?.text()?.trim()
                 year = field("年份：")
-                genre = field("分類：")
+                genre = field(if (format == SearchFormat.MYUI_SIMPLIFIED) "分类：" else "分類：")
                 progress = link.selectFirst(".pic-text")?.text()
             }
             SearchFormat.RESULT_ITEMS -> {

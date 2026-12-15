@@ -23,7 +23,7 @@ class SeriesMediaExtractor(private val client: SitePageClient) : MediaExtractor 
         val response = client.readPage(target.page)
         val item = when (target.page.site.player) {
             PlayerFormat.VIDEO_URLS -> VideoUrlsParser.resolve(response.html, response.url, target)
-            PlayerFormat.MAC_CMS -> MacCmsMediaParser.parse(response.html, response.url, url)
+            PlayerFormat.MAC_CMS, PlayerFormat.MAC_CMS_DATA -> MacCmsMediaParser.parse(response.html, response.url, url)
             PlayerFormat.DPLAYER -> {
                 val player = DPlayerMediaParser.playerFrame(response.html, response.url)
                 val frame = client.readPage(player, referer = response.url)

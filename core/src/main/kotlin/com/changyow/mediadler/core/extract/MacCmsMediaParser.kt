@@ -9,12 +9,17 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 
 object MacCmsMediaParser {
-    private val assignment = Regex("""\b(?:var\s+)?player_aaaa\s*=\s*""")
+    private val escapedUnicode = Regex("""/u(?=[0-9a-fA-F]{4})""")
     private val metaTag = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
 
     fun parse(html: String, pageUrl: String, originalUrl: String = pageUrl): MediaItem {
-        val page = SpecialSources.playbackOrNull(pageUrl)?.takeIf { it.site.player == PlayerFormat.MAC_CMS }
-            ?: error("請分享支援的單集播放頁網址")
+        val page = SpecialSources.playbackOrNull(pageUrl) ?: error("請分享支援的單集播放頁網址")
+        val variable = when (page.site.player) {
+            PlayerFormat.MAC_CMS -> "player_aaaa"
+            PlayerFormat.MAC_CMS_DATA -> "player_data"
+            else -> error("請分享支援的單集播放頁網址")
+        }
+        val assignment = Regex("""\b(?:var\s+)?$variable\s*=\s*""")
         val siteName = page.site.displayName
         val blocks = playerScripts.findAll(html).flatMap { script ->
             val body = script.groupValues[1]
@@ -37,6 +42,7 @@ object MacCmsMediaParser {
             else -> error("尚未支援這個 $siteName 網址編碼（$encoding），請選擇其他播放線路")
         }
         val series = (data["vod_data"] as? JsonObject)?.text("vod_name")?.trim()?.takeIf { it.isNotBlank() }
+            ?.let { if (page.site.player == PlayerFormat.MAC_CMS_DATA) unescape(it.replace(escapedUnicode, "%u")) else it }
         val originalTitle = pageTitle(html)
         val thumbnail = metaTag.findAll(html).mapNotNull { tag ->
             val attrs = htmlAttributes(tag.value)
