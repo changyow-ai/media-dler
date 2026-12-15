@@ -19,6 +19,7 @@ import org.junit.rules.TemporaryFolder
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -30,12 +31,17 @@ class ForcedPickerViewModelTest {
     @After fun clear() { viewModels.clear(); Dispatchers.resetMain() }
 
     @Test fun defaultSpecialPageQueuesWithoutExtractionRegardlessOfAskSetting() = runTest(dispatcher) {
-        for (url in listOf("https://play.8maple.st/play/OD4C-2-4.html", "https://gimytv.io/eps/12345-4.html")) {
-            val fixture = fixture(url, AppSettings(shareMode = ShareMode.ASK), force = false)
+        val settings = AppSettings(shareMode = ShareMode.ASK, defaultVideoQuality = VideoQuality.P720)
+        for (url in listOf("https://play.8maple.st/play/OD4C-2-4.html", "https://gimytv.io/eps/12345-4.html",
+            "https://gimyai.tw/play/916639-3-2.html")) {
+            val fixture = fixture(url, settings, force = false)
             assertIs<PickerViewModel.UiState.Submitted>(fixture.viewModel.state.first { it !is PickerViewModel.UiState.Loading })
             assertTrue(fixture.extractor.calls.isEmpty())
-            assertEquals(1, fixture.store.read().size)
-            assertIs<QueuedSpec.Page>(fixture.store.read().single().spec)
+            val record = fixture.store.read().single()
+            val spec = assertIs<QueuedSpec.Page>(record.spec)
+            assertEquals(url, spec.page.playbackUrl)
+            assertEquals(FormatSelection.CappedVideo(720), spec.selection)
+            assertNull(record.resolvedRequest)
         }
     }
 

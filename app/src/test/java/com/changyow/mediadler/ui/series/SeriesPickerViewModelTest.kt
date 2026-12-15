@@ -1,6 +1,7 @@
 package com.changyow.mediadler.ui.series
 
 import androidx.lifecycle.SavedStateHandle
+import com.changyow.mediadler.core.model.AdRemovalPolicy
 import com.changyow.mediadler.core.model.AppSettings
 import com.changyow.mediadler.core.model.CatalogEpisode
 import com.changyow.mediadler.core.model.EpisodePage
@@ -35,7 +36,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -86,6 +86,7 @@ class SeriesPickerViewModelTest {
         ready(model)
         val before = store.calls
         a.episodes.forEach { model.toggleEpisode(a.id, it.page.playbackUrl) }
+        settings.update { it.copy(weightedAdAnalysisEnabled = true) }
         model.submit()
         assertEquals(3, submitted(model).count)
         model.submit()
@@ -95,6 +96,7 @@ class SeriesPickerViewModelTest {
         assertTrue(specs.all { it.page.lineId == a.id && it.page.lineName == a.name && it.page.catalogUrl == catalog.pageUrl })
         assertTrue(specs.all { it.selection == FormatSelection.CappedVideo(720) })
         assertTrue(store.records.all { it.resolvedRequest == null })
+        assertTrue(store.records.all { it.adRemovalPolicy == AdRemovalPolicy.WEIGHTED })
         assertTrue(handle.get<ArrayList<String>>("series.selectedUrls").isNullOrEmpty())
     }
 
@@ -170,23 +172,33 @@ class SeriesPickerViewModelTest {
         assertEquals(setOf(a.episodes[1].page.playbackUrl), refreshed.selection.urls)
     }
 
-    @Test fun catalogFailureRetriesAndEmptyCatalogCannotSubmit() = runBlocking {
+    @Test fun retryAfterMissingLinesOrEpisodesRestoresChoicesOnlyWhenSelectable() = runBlocking {
         val store = Store()
-        var calls = 0
-        val model = model(queue(store), extractor = {
-            calls++
-            if (calls == 1) Result.failure(IllegalStateException("讀取失敗"))
-            else Result.success(catalog.copy(lines = emptyList()))
-        })
-        assertIs<SeriesPickerViewModel.UiState.Error>(withTimeout(5_000) { model.state.first { it is SeriesPickerViewModel.UiState.Error } })
-        model.retry()
-        val empty = ready(model)
-        assertTrue(empty.catalog.lines.isEmpty())
-        assertNull(empty.visibleLineId)
+        val queue = queue(store)
+        val handle = SavedStateHandle()
+        val original = model(queue, handle)
+        ready(original)
+        original.selectAll(a.id)
+        original.chooseQuality(VideoQuality.P480)
+        val responses = listOf(
+            Result.failure(IllegalStateException("讀取失敗")),
+            Result.success(catalog.copy(lines = emptyList())),
+            Result.success(catalog.copy(lines = catalog.lines.map { it.copy(episodes = emptyList()) })),
+            Result.success(catalog),
+        ).iterator()
+        val model = model(queue, handle) { responses.next() }
         val before = store.calls
-        model.submit()
-        assertEquals(before, store.calls)
-        assertEquals(2, calls)
+        repeat(3) {
+            val state = withTimeout(5_000) { model.state.first { it !is SeriesPickerViewModel.UiState.Loading } }
+            assertIs<SeriesPickerViewModel.UiState.Error>(state)
+            model.submit()
+            assertEquals(before, store.calls)
+            model.retry()
+        }
+        val restored = ready(model)
+        assertEquals(a.episodes.map { it.page.playbackUrl }.toSet(), restored.selection.urls)
+        assertEquals(VideoQuality.P480, restored.quality)
+        assertTrue(store.records.isEmpty())
     }
 
     private fun queue(store: Store) = DownloadQueue(store, temporary.newFolder())

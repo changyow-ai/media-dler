@@ -32,7 +32,7 @@ class SeriesPickerViewModel(
         data class Error(val message: String) : UiState
         data class Ready(
             val catalog: SeriesCatalog,
-            val visibleLineId: String?,
+            val visibleLineId: String,
             val selection: Selection,
             val quality: VideoQuality,
             val submitting: Boolean = false,
@@ -56,8 +56,12 @@ class SeriesPickerViewModel(
             try {
                 val current = settings.settings.first()
                 val catalog = extractor.extractCatalog(url).getOrThrow()
+                if (catalog.lines.all { it.episodes.isEmpty() }) {
+                    _state.value = UiState.Error("目前沒有可選取的線路與集數")
+                    return@launch
+                }
                 val visible = savedStateHandle.get<String>(VISIBLE_LINE)
-                    ?.takeIf { id -> catalog.lines.any { it.id == id } } ?: catalog.lines.firstOrNull()?.id
+                    ?.takeIf { id -> catalog.lines.any { it.id == id } } ?: catalog.lines.first().id
                 val selection = EpisodeSelectionPolicy.validate(catalog, Selection(
                     savedStateHandle[SELECTED_LINE], savedStateHandle.get<ArrayList<String>>(SELECTED_URLS)?.toSet().orEmpty()))
                 val quality = savedStateHandle.get<String>(QUALITY)?.let { name ->

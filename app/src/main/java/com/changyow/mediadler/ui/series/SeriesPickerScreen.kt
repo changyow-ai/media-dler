@@ -139,35 +139,26 @@ private fun androidx.compose.foundation.layout.ColumnScope.SeriesPickerContent(
 ) {
     val lines = state.catalog.lines
     if (!compact) CatalogHeader(state.catalog, Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
-    if (lines.isEmpty()) {
-        Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), Alignment.Center) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (compact) CatalogHeader(state.catalog)
-                Text("目前沒有可選取的線路與集數")
-            }
+    val initial = lines.indexOfFirst { it.id == state.visibleLineId }
+    val pager = rememberPagerState(initialPage = initial, pageCount = { lines.size })
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(pager, lines) {
+        snapshotFlow { pager.settledPage }.distinctUntilChanged().collect { index ->
+            lines.getOrNull(index)?.let { onShowLine(it.id) }
         }
-    } else {
-        val initial = lines.indexOfFirst { it.id == state.visibleLineId }.coerceAtLeast(0)
-        val pager = rememberPagerState(initialPage = initial, pageCount = { lines.size })
-        val scope = rememberCoroutineScope()
-        LaunchedEffect(pager, lines) {
-            snapshotFlow { pager.settledPage }.distinctUntilChanged().collect { index ->
-                lines.getOrNull(index)?.let { onShowLine(it.id) }
-            }
+    }
+    ScrollableTabRow(selectedTabIndex = pager.currentPage.coerceIn(lines.indices), edgePadding = 20.dp,
+        containerColor = MaterialTheme.colorScheme.background) {
+        lines.forEachIndexed { index, line ->
+            Tab(selected = pager.currentPage == index, enabled = !state.submitting,
+                onClick = { scope.launch { pager.animateScrollToPage(index) } },
+                modifier = Modifier.heightIn(min = 48.dp),
+                text = { Text(line.name, maxLines = 2, overflow = TextOverflow.Ellipsis) })
         }
-        ScrollableTabRow(selectedTabIndex = pager.currentPage.coerceIn(lines.indices), edgePadding = 20.dp,
-            containerColor = MaterialTheme.colorScheme.background) {
-            lines.forEachIndexed { index, line ->
-                Tab(selected = pager.currentPage == index, enabled = !state.submitting,
-                    onClick = { scope.launch { pager.animateScrollToPage(index) } },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    text = { Text(line.name, maxLines = 2, overflow = TextOverflow.Ellipsis) })
-            }
-        }
-        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(),
-            userScrollEnabled = !state.submitting, key = { lines[it].id }) { index ->
-            EpisodeGrid(state, lines[index], compact, onToggle, onSelectAll, onClear)
-        }
+    }
+    HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(),
+        userScrollEnabled = !state.submitting, key = { lines[it].id }) { index ->
+        EpisodeGrid(state, lines[index], compact, onToggle, onSelectAll, onClear)
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     SelectionFooter(state, compact, onQuality, onSubmit)
