@@ -346,6 +346,23 @@ class SafeRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def complete_segment_length(response):
+    headers = response.headers
+    lengths = headers.get_all('Content-Length') or []
+    if len(lengths) > 1 or lengths and not re.fullmatch(r'[0-9]+', lengths[0].strip()):
+        raise Unknown('invalid_content_length')
+    expected = int(lengths[0].strip()) if lengths else None
+    ranges = headers.get_all('Content-Range') or []
+    if response.status == 200 and not ranges:
+        return expected
+    if (response.status == 206 and expected and len(ranges) == 1
+            and ranges[0].strip().lower() == f'bytes 0-{expected - 1}/{expected}'
+            and 'Transfer-Encoding' not in headers and 'Content-Encoding' not in headers
+            and headers.get_content_maintype() != 'multipart'):
+        return expected
+    raise Unknown('requires_full_http_response')
+
+
 class SegmentCache:
     def __init__(self, root, snapshot_identity, headers, rate_limit=None, max_total_bytes=None):
         self.root, self.headers = Path(root), headers
@@ -437,12 +454,7 @@ class SegmentCache:
             with os.fdopen(descriptor, 'wb') as target, self._open_response(url) as response:
                 if not http_url(response.url):
                     raise Unknown('unsafe_response_url')
-                if response.status != 200 or response.headers.get('Content-Range') is not None:
-                    raise Unknown('requires_full_http_200_response')
-                lengths = response.headers.get_all('Content-Length') or []
-                if len(lengths) > 1 or lengths and not re.fullmatch(r'[0-9]+', lengths[0].strip()):
-                    raise Unknown('invalid_content_length')
-                expected = int(lengths[0].strip()) if lengths else None
+                expected = complete_segment_length(response)
                 if expected is not None and expected > allowance:
                     raise Unknown('download_byte_budget')
                 while True:

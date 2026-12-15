@@ -370,7 +370,46 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual((Path(temp) / entry['path']).read_bytes(), b'0123456789')
             self.assertEqual(requested, ['/candidate.ts', '/candidate.ts'])
 
-    def test_non_200_partial_and_invalid_lengths_never_publish_cache(self):
+    def test_full_range_206_retries_truncated_body_before_caching(self):
+        responses = [FakeResponse(body, status=206, content_length=3) for body in (b'A', b'ABC')]
+        for response in responses:
+            response.headers['Content-Range'] = 'bytes 0-2/3'
+        with tempfile.TemporaryDirectory() as temp:
+            cache = ads.SegmentCache(Path(temp), 'a' * 64, {})
+            with patch.object(cache.opener, 'open', side_effect=responses):
+                entry = cache.fetch('https://example.test/a.ts', 100)
+            self.assertEqual(cache.network_bytes, 4)
+            self.assertEqual(entry['sha256'], ads.digest(b'ABC'))
+            self.assertEqual((Path(temp) / entry['path']).read_bytes(), b'ABC')
+
+    def test_partial_or_ambiguous_ranges_never_publish_cache(self):
+        cases = [
+            (200, 3, 'bytes 0-2/3', {}),
+            (206, 3, 'bytes 1-3/4', {}),
+            (206, 3, 'bytes 0-2/4', {}),
+            (206, 3, 'bytes 0-2/*', {}),
+            (206, 3, 'bytes 0-3/4', {}),
+            (206, None, 'bytes 0-2/3', {}),
+            (206, 3, 'bytes 0-2/3', {'Content-Range': 'bytes 0-2/3'}),
+            (206, 3, 'bytes 0-2/3', {'Content-Length': '3'}),
+            (206, 3, 'bytes 0-2/3', {'Transfer-Encoding': 'chunked'}),
+            (206, 3, 'bytes 0-2/3', {'Content-Encoding': 'gzip'}),
+            (206, 3, 'bytes 0-2/3', {'Content-Type': 'multipart/byteranges'}),
+        ]
+        for status, length, byte_range, extra in cases:
+            with self.subTest(case=(status, length, byte_range, extra)), tempfile.TemporaryDirectory() as temp:
+                response = FakeResponse(b'ABC', status=status, content_length=length)
+                response.headers['Content-Range'] = byte_range
+                for key, value in extra.items():
+                    response.headers[key] = value
+                cache = ads.SegmentCache(Path(temp), 'a' * 64, {})
+                with patch.object(cache.opener, 'open', return_value=response):
+                    with self.assertRaises(ads.Unknown):
+                        cache.fetch('https://example.test/a.ts', 100)
+                self.assertFalse(cache.entries)
+                self.assertFalse(list(cache.directory.iterdir()))
+
+    def test_unexpected_status_and_invalid_lengths_never_publish_cache(self):
         cases = [(206, 3), (204, 3), (200, 'bad'), (200, -1), (200, '3,3')]
         for status, length in cases:
             with self.subTest(status=status, length=length), tempfile.TemporaryDirectory() as temp:

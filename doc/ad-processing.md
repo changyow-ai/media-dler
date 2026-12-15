@@ -67,6 +67,8 @@
 | MovieFFM | [hls_ads_movieffm.json](../app/src/main/assets/hls_ads_movieffm.json) | 288588、998858、yj357 |
 | 獨播庫 | 無 | 尚無已確認指紋 |
 
+快速與加權分析取得 TS 時，接受不含 `Content-Range` 的 HTTP 200。HTTP 206 僅接受單一完整範圍 `bytes 0-(N-1)/N`，須無分段封裝、傳輸編碼及內容編碼，且唯一的 `Content-Length` 與實收位元組數均為 N。部分範圍或長度不符的回應不會寫入快取。
+
 候選必須完整下載並 remux，且恰有一軌 H.264、一軌 AAC；工具警告亦視為無法確認。指紋同時核對：
 
 - codec、profile、level／尺寸／像素格式或取樣率／聲道等完整 metadata。
