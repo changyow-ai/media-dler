@@ -1,8 +1,11 @@
 package com.changyow.mediadler.ui.common
 
 import android.net.Uri
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,10 +25,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,15 +49,18 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -217,9 +225,12 @@ private fun Modifier.previewTransform(zoom: MediaPreviewZoom): Modifier = graphi
     translationY = zoom.offset.y
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaybackControls(playing: Boolean, position: Int, duration: Int, onToggle: () -> Unit, onSeek: (Int) -> Unit) {
     var scrubPosition by remember { mutableStateOf<Float?>(null) }
+    var trackWidth by remember { mutableIntStateOf(0) }
+    val direction = LocalLayoutDirection.current
     val displayPosition = scrubPosition ?: position.coerceIn(0, duration).toFloat()
     Row(
         Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, bottom = 8.dp),
@@ -239,22 +250,36 @@ private fun PlaybackControls(playing: Boolean, position: Int, duration: Int, onT
                 scrubPosition = null
             },
             valueRange = 0f..duration.toFloat(),
-            modifier = Modifier.weight(1f).semantics { contentDescription = "播放進度" },
+            track = { SliderDefaults.Track(it, Modifier.onSizeChanged { size -> trackWidth = size.width }) },
+            modifier = Modifier.weight(1f).semantics { contentDescription = "播放進度" }
+                .pointerInput(duration, direction, onSeek) {
+                    awaitEachGesture {
+                        awaitFirstDown(pass = PointerEventPass.Initial)
+                        val up = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
+                        val width = trackWidth
+                        if (width == 0) return@awaitEachGesture
+                        up.consume()
+                        val x = if (direction == LayoutDirection.Rtl) size.width - up.position.x else up.position.x
+                        val fraction = ((x - (size.width - width) / 2f) / width).coerceIn(0f, 1f)
+                        onSeek((fraction * duration).toInt())
+                    }
+                },
         )
         Text(
-            "${playbackTime(displayPosition.toInt())} / ${playbackTime(duration)}",
+            "${playbackTime(displayPosition.toInt(), duration)} / ${playbackTime(duration, duration)}",
             modifier = Modifier.padding(start = 12.dp),
             style = MaterialTheme.typography.labelMedium,
         )
     }
 }
 
-private fun playbackTime(milliseconds: Int): String {
+private fun playbackTime(milliseconds: Int, duration: Int): String {
     val seconds = milliseconds / 1000
-    val hours = seconds / 3600
-    val minutes = (seconds / 60) % 60
+    val durationHours = duration / 3_600_000
+    val hours = (seconds / 3600).toString().padStart(durationHours.toString().length, '0')
+    val minutes = ((seconds / 60) % 60).toString().padStart(if (duration >= 600_000) 2 else 1, '0')
     val remainder = (seconds % 60).toString().padStart(2, '0')
-    return if (hours == 0) "$minutes:$remainder" else "$hours:${minutes.toString().padStart(2, '0')}:$remainder"
+    return if (durationHours == 0) "$minutes:$remainder" else "$hours:$minutes:$remainder"
 }
 
 private class MediaPreviewZoom {
