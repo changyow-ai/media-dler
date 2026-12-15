@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.automirrored.filled.Subject
@@ -37,6 +38,7 @@ import com.changyow.mediadler.transcribe.TranscriptionService
 import kotlinx.coroutines.launch
 import com.changyow.mediadler.ui.home.DownloadContent
 import com.changyow.mediadler.ui.home.HomeScreen
+import com.changyow.mediadler.ui.search.SeriesSearchScreen
 import com.changyow.mediadler.ui.settings.SettingsScreen
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import com.changyow.mediadler.ui.transcribe.TranscriptHistoryScreen
@@ -107,6 +109,7 @@ private fun AppNavHost(archiveOpenRequest: Int) {
     var showingPosts by rememberSaveable { mutableStateOf(false) }
     val destinations = listOf(
         Triple("home", "下載", Icons.Filled.Download),
+        Triple("search", "搜尋", Icons.Filled.Search),
         Triple("transcripts", "轉錄記錄", Icons.AutoMirrored.Filled.Subject),
         Triple("archives", "貼文備份", Icons.Outlined.Bookmarks),
         Triple("settings", "設定", Icons.Filled.Settings),
@@ -159,6 +162,7 @@ private fun AppNavHost(archiveOpenRequest: Int) {
                     if (!showingPosts) downloadContent = content
                 }
             }
+            composable("search") { SeriesSearchScreen() }
             composable("settings") { SettingsScreen() }
             composable("transcripts") { TranscriptHistoryScreen() }
         }
