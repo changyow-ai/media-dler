@@ -4,6 +4,9 @@ import com.changyow.mediadler.core.model.SearchCursor
 import com.changyow.mediadler.core.model.SearchFailure
 import com.changyow.mediadler.core.model.SearchItem
 import com.changyow.mediadler.core.model.SearchPage
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
@@ -17,7 +20,19 @@ enum class SearchFormat(val queryKey: String, val cards: String) {
     MYUI("wd", "#searchList > li"),
 }
 
-class SearchRule(val endpoint: String, val format: SearchFormat)
+sealed class SearchRule(val endpoint: String, val queryKey: String) {
+    class Html(endpoint: String, val format: SearchFormat) : SearchRule(endpoint, format.queryKey)
+    class Suggestions(endpoint: String, val catalogPath: (Int) -> String) : SearchRule(endpoint, "wd")
+}
+
+private const val SUGGESTION_LIMIT = 50
+private val suggestionJson = Json { ignoreUnknownKeys = true }
+
+@Serializable
+private data class SuggestionPage(val code: Int, val total: Int, val list: List<Suggestion>)
+
+@Serializable
+private data class Suggestion(val id: Int, val name: String, val pic: String? = null)
 
 class SeriesSearchRequest(
     private val site: SeriesSite,
@@ -25,18 +40,22 @@ class SeriesSearchRequest(
     private val cursor: SearchCursor? = null,
 ) {
     private val term = keyword.trim().also { require(it.isNotEmpty()) }
-    private val endpoint = site.search.endpoint.toHttpUrl()
-    private val format = site.search.format
+    private val rule = site.search
+    private val endpoint = rule.endpoint.toHttpUrl()
     private val page = cursor?.page ?: 1
-    val url = cursor?.url ?: endpoint.newBuilder().addQueryParameter(format.queryKey, term).build().toString()
+    private val first = endpoint.newBuilder().addQueryParameter(rule.queryKey, term).apply {
+        if (rule is SearchRule.Suggestions) addQueryParameter("limit", SUGGESTION_LIMIT.toString())
+    }.build()
+    val url = cursor?.url ?: first.toString()
 
     fun matches(candidate: String): Boolean = matchesPage(candidate, page)
 
     private fun matchesPage(candidate: String, number: Int): Boolean {
         if (SpecialSources.siteOrNull(candidate) != site) return false
         val target = candidate.toHttpUrlOrNull() ?: return false
+        if (rule is SearchRule.Suggestions) return number == 1 && target == first
         if (target.encodedPath == endpoint.encodedPath) {
-            if (target.queryParameterValues(format.queryKey) != listOf(term)) return false
+            if (target.queryParameterValues(rule.queryKey) != listOf(term)) return false
             if (number == 1 && target.querySize == 1) return true
             return target.querySize == 2 && target.queryParameter("page") == number.toString()
         }
@@ -44,7 +63,30 @@ class SeriesSearchRequest(
         return target.pathSegments == endpoint.pathSegments.dropLast(1) + "$term----------$number---.html"
     }
 
-    fun parse(html: String, finalUrl: String): SearchPage {
+    fun parse(body: String, finalUrl: String): SearchPage = when (rule) {
+        is SearchRule.Suggestions -> suggestions(body, finalUrl, rule)
+        is SearchRule.Html -> htmlPage(body, finalUrl, rule.format)
+    }
+
+    private fun suggestions(body: String, finalUrl: String, rule: SearchRule.Suggestions): SearchPage {
+        val response = try {
+            suggestionJson.decodeFromString<SuggestionPage>(body)
+        } catch (error: SerializationException) {
+            throw SearchFailure(SearchFailure.Reason.STRUCTURE, error)
+        }
+        if (response.code != 1 || response.total < response.list.size ||
+            response.list.isEmpty() && response.total != 0) invalidPage()
+        val items = response.list.take(SUGGESTION_LIMIT).distinctBy { it.id }.map { card ->
+            if (card.id <= 0 || card.name.isBlank()) invalidPage()
+            val target = resolveHttpUrl(finalUrl, rule.catalogPath(card.id))?.let(SpecialSources::catalogOrNull)
+            if (target == null || target.site != site || target.id != card.id.toString()) invalidPage()
+            val thumbnail = card.pic?.takeIf { it.isNotBlank() }?.let { resolveHttpUrl(finalUrl, it) }
+            SearchItem(site.id, target.id, card.name.trim(), target.url, thumbnail)
+        }
+        return SearchPage(items.sortedByDescending { it.title == term }, total = response.total)
+    }
+
+    private fun htmlPage(html: String, finalUrl: String, format: SearchFormat): SearchPage {
         val document = Jsoup.parse(html)
         val cards = document.select(format.cards)
         val total = if (format == SearchFormat.DETAILS) {
@@ -65,7 +107,7 @@ class SeriesSearchRequest(
             if (!empty) invalidPage()
             return SearchPage(emptyList(), total = total)
         }
-        val items = cards.mapNotNull { item(it, finalUrl) }.distinctBy { it.id }
+        val items = cards.mapNotNull { item(it, finalUrl, format) }.distinctBy { it.id }
         if (items.isEmpty() || total == 0) invalidPage()
         val read = (cursor?.read ?: 0) + cards.size
         val next = when (format) {
@@ -92,7 +134,7 @@ class SeriesSearchRequest(
         return resolveHttpUrl(base, link.attr("href"))
     }
 
-    private fun item(card: Element, base: String): SearchItem? {
+    private fun item(card: Element, base: String, format: SearchFormat): SearchItem? {
         val link: Element
         val title: String
         val thumbnail: String?

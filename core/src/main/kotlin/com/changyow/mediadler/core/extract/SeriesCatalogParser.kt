@@ -4,6 +4,7 @@ import com.changyow.mediadler.core.model.CatalogEpisode
 import com.changyow.mediadler.core.model.EpisodePage
 import com.changyow.mediadler.core.model.PlaybackLine
 import com.changyow.mediadler.core.model.SeriesCatalog
+import org.jsoup.Jsoup
 
 object SeriesCatalogParser {
     private val flags = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -64,23 +65,22 @@ object SeriesCatalogParser {
     }
 
     private fun playlistTabs(clean: String, site: String): List<Line> {
+        val document = Jsoup.parse(clean)
         val tabs = linkedMapOf<String, String>()
-        anchors.findAll(clean).forEach { link ->
-            val attributes = htmlAttributes(link.groupValues[1])
-            if (attributes["data-toggle"] != "tab") return@forEach
-            val id = Regex("""#playlist(\d+)""").matchEntire(attributes["href"].orEmpty())?.groupValues?.get(1) ?: return@forEach
+        document.select("a[data-toggle=tab]").forEach { link ->
+            val id = Regex("""#playlist(\d+)""").matchEntire(link.attr("href"))?.groupValues?.get(1) ?: return@forEach
             check(id.toIntOrNull()?.let { it > 0 } == true) { "$site 線路編號無法辨識" }
-            val name = htmlText(link.groupValues[2]).ifBlank { "線路 $id" }
+            val name = link.text().ifBlank { "線路 $id" }
             check(tabs[id] == null || tabs[id] == name) { "$site 線路名稱重複且不一致" }
             tabs[id] = name
         }
-        val blocks = playlistBlocks.findAll(clean).filter { htmlAttributes(it.groupValues[1])["id"]?.matches(Regex("playlist\\d+")) == true }.toList()
-        val byId = blocks.groupBy { htmlAttributes(it.groupValues[1]).getValue("id") }
+        val byId = document.select("div[id~=^playlist\\d+$]").groupBy { it.id() }
         check(tabs.isNotEmpty() && byId.values.all { it.size == 1 }) { "$site 播放線路資料缺失或不明確" }
         return tabs.entries.map { (id, name) ->
             val block = byId["playlist$id"]?.singleOrNull() ?: error("$site 的 $name 清單缺失，請重新整理首頁")
-            check("myui-content__list" in htmlAttributes(block.groupValues[2])["class"].orEmpty().split(Regex("\\s+"))) { "$site 播放清單結構已變更" }
-            Line(id, name, block.groupValues[3])
+            val list = block.children().dropWhile { it.normalName() == "p" }.singleOrNull()
+            check(list != null && list.`is`("ul.myui-content__list")) { "$site 播放清單結構已變更" }
+            Line(id, name, list.html())
         }
     }
 

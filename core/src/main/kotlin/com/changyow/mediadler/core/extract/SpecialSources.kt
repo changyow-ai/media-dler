@@ -7,7 +7,7 @@ import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.SourceKind
 import java.net.URI
 
-enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE }
+enum class SiteId { GIMY_TV, GIMY_AI, EIGHT_MAPLE, MOMOVOD }
 enum class CatalogFormat { SINGLE_LIST, ROUTE_SID, PLAYLIST_TABS }
 enum class PlayerFormat { DPLAYER, MAC_CMS }
 enum class PageType { CATALOG, PLAYBACK, PLAYER }
@@ -60,7 +60,7 @@ object SpecialSources {
             hosts = setOf("gimytw.cc", "www.gimytw.cc", "gimytv.io", "www.gimytv.io"),
             catalogPath = Regex("""/voddetail2/(\d+)\.html"""),
             playbackPath = Regex("""/eps/(\d+)-([A-Za-z0-9-]+)\.html"""),
-            search = SearchRule("https://gimytw.cc/search", SearchFormat.DETAILS),
+            search = SearchRule.Html("https://gimytw.cc/search", SearchFormat.DETAILS),
             catalog = CatalogFormat.SINGLE_LIST,
             player = PlayerFormat.DPLAYER,
             mediaPrefix = "gimy",
@@ -72,7 +72,7 @@ object SpecialSources {
             hosts = setOf("gimyai.tw", "www.gimyai.tw"),
             catalogPath = Regex("""/detail/(\d+)\.html"""),
             playbackPath = Regex("""/play/(\d+)-(\d+)-(\d+)\.html"""),
-            search = SearchRule("https://gimyai.tw/find/-------------.html", SearchFormat.POSTERS),
+            search = SearchRule.Html("https://gimyai.tw/find/-------------.html", SearchFormat.POSTERS),
             catalog = CatalogFormat.ROUTE_SID,
             player = PlayerFormat.MAC_CMS,
             mediaPrefix = "gimy",
@@ -83,12 +83,23 @@ object SpecialSources {
             hosts = setOf("8maple.st", "www.8maple.st", "play.8maple.st"),
             catalogPath = Regex("""/video/([A-Za-z0-9]+)\.html"""),
             playbackPath = Regex("""/play/([A-Za-z0-9]+)-(\d+)-(\d+)\.html"""),
-            search = SearchRule("https://8maple.st/search/-------------.html", SearchFormat.MYUI),
+            search = SearchRule.Html("https://8maple.st/search/-------------.html", SearchFormat.MYUI),
             catalog = CatalogFormat.PLAYLIST_TABS,
             player = PlayerFormat.MAC_CMS,
             mediaPrefix = "8maple",
             directShareLine = true,
             ads = SeriesAdPolicy.EIGHT_MAPLE,
+        ),
+        SeriesSite(
+            SiteId.MOMOVOD, "MoMoVOD", SourceKind.MOMOVOD,
+            hosts = setOf("momovod.app"),
+            catalogPath = Regex("""/vod/(\d+)\.html"""),
+            playbackPath = Regex("""/play/(\d+)-(\d+)-(\d+)\.html"""),
+            search = SearchRule.Suggestions("https://momovod.app/index.php/ajax/suggest?mid=1") { "/vod/$it.html" },
+            catalog = CatalogFormat.PLAYLIST_TABS,
+            player = PlayerFormat.MAC_CMS,
+            mediaPrefix = "momovod",
+            ads = SeriesAdPolicy.MOMOVOD,
         ),
     )
 

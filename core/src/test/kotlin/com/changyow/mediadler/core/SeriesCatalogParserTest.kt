@@ -97,6 +97,24 @@ class SeriesCatalogParserTest {
         assertEquals("https://cdn02.kolvod.com/upload/vod/20260929-1/f3cfe658d1599c97705c84462a8942bc.jpg", catalog.thumbnailUrl)
     }
 
+    @Test fun tabbedPlaylistsSkipIntroParagraphsWithoutCollectingTheirLinks() {
+        val html = """
+            <a href="#playlist6" data-toggle="tab">索尼雲</a>
+            <div id="playlist6">
+                <p class="text-muted col-pd"><a href="/play/531488-6-99.html">第99集</a></p>
+                <ul class="myui-content__list">
+                    <li><a href="/play/531488-6-1.html">第01集</a></li>
+                    <li><a href="https://8maple.st/play/531488-6-2.html">第02集</a></li>
+                </ul>
+            </div>
+        """
+        val catalog = SeriesCatalogParser.parse(html, "https://momovod.app/vod/531488.html")
+        val episode = catalog.lines.single().episodes.single()
+        assertEquals("索尼雲", episode.page.lineName)
+        assertEquals("第01集", episode.label)
+        assertEquals("https://momovod.app/play/531488-6-1.html", episode.page.playbackUrl)
+    }
+
     @Test fun resolvesRelativeAndProtocolRelativeLinksAndUsesOnlyConfirmedEpisodeAndSeasonLabels() {
         val html = eightMaple(
             "4" to (link("/play/5uYC-4-99.html?x=1&amp;y=2", "第7話") +

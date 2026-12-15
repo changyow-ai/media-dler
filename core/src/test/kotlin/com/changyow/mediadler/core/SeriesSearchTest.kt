@@ -16,6 +16,7 @@ import kotlin.test.assertTrue
 class SeriesSearchTest {
     private val tv = SpecialSources.sites.single { it.id == SiteId.GIMY_TV }
     private val maple = SpecialSources.sites.single { it.id == SiteId.EIGHT_MAPLE }
+    private val momo = SpecialSources.sites.single { it.id == SiteId.MOMOVOD }
 
     @Test fun redirectsStayOnTheSameSearchAndPage() {
         val request = SeriesSearchRequest(tv, "  風  风 &+?  ")
@@ -86,6 +87,50 @@ class SeriesSearchTest {
             "https://gimyai.tw$nextPath", "/video/aB.html", request.url,
             "/search/X----------2---.html", nextPath.replace("2---", "3---"),
         ).forEach { assertNull(page(it, "1/2").next, it) }
+    }
+
+    @Test fun suggestionsRejectOtherQueriesAndUnverifiedPaging() {
+        val request = SeriesSearchRequest(momo, "  A & B  ")
+        assertEquals("https://momovod.app/index.php/ajax/suggest?mid=1&wd=A%20%26%20B&limit=50", request.url)
+        assertTrue(request.matches(request.url))
+        assertFalse(request.matches(request.url.replace("mid=1", "mid=2")))
+        assertFalse(request.matches(request.url.replace("limit=50", "limit=20")))
+        assertFalse(request.matches(request.url + "&page=2"))
+        assertFalse(request.matches(request.url + "&wd=other"))
+    }
+
+    @Test fun suggestionsPreserveExactNameTiesAndTheFirstCardPerIdWithoutOfferingPageTwo() {
+        val request = SeriesSearchRequest(momo, "海賊王")
+        val page = request.parse("""
+            {"code":1,"total":950,"pagecount":19,"list":[
+                {"id":529613,"name":"海賊王劇場版"},
+                {"id":329817,"name":"海賊王","pic":"/first.jpg"},
+                {"id":525285,"name":"海賊王特別篇"},
+                {"id":68055,"name":"海賊王","pic":"//img.example/second.jpg"},
+                {"id":329817,"name":"重複"}
+            ]}
+        """, request.url)
+        assertEquals(listOf("329817", "68055", "529613", "525285"), page.items.map { it.id })
+        assertEquals("https://momovod.app/first.jpg", page.items.first().thumbnailUrl)
+        assertEquals("https://img.example/second.jpg", page.items[1].thumbnailUrl)
+        assertEquals("https://momovod.app/vod/68055.html", page.items[1].catalogUrl)
+        assertEquals(950, page.total)
+        assertNull(page.next)
+    }
+
+    @Test fun suggestionsRequireSuccessfulExplicitZeroAndAnEmptyListForNoResults() {
+        val request = SeriesSearchRequest(momo, "test")
+        val empty = """{"code":1,"total":0,"list":[]}"""
+        assertEquals(emptyList(), request.parse(empty, request.url).items)
+        listOf(
+            """{"code":0,"total":0,"list":[]}""",
+            """{"code":1,"total":1,"list":[]}""",
+            """{"code":1,"total":0,"list":[{"id":1,"name":"A"}]}""",
+            """{"code":1,"total":1,"list":[{"id":0,"name":"A"}]}""",
+            """{"code":1,"list":[]}""", """{"code":1,"total":0}""", "<html></html>",
+        ).forEach {
+            assertEquals(SearchFailure.Reason.STRUCTURE, assertFailsWith<SearchFailure> { request.parse(it, request.url) }.reason)
+        }
     }
 
     @Test fun categoryPostersCannotBeReportedAsSearchResults() {
