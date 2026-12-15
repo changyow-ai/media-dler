@@ -202,7 +202,8 @@ class RuntimeTests(unittest.TestCase):
         self.catalog = ASSETS / 'hls_ad_fingerprints.json'
 
     def run_scan(self, fake=None):
-        with patch.object(runtime, 'load_policy', return_value=({}, 'b' * 64)), \
+        policy = {'assets': {'hls_ad_fingerprints.json': ads.digest(self.catalog.read_bytes())}}
+        with patch.object(runtime, 'load_policy', return_value=(policy, 'b' * 64)), \
              patch.object(runtime, 'feature_modules', return_value=(probe, scorer)), \
              patch.object(runtime.FeatureScanner, 'process', side_effect=fake or (lambda group: features())):
             return runtime.classify(self.input, self.catalog, self.policy, self.plan, '/ffmpeg', '/ffprobe')
@@ -264,6 +265,30 @@ class RuntimeTests(unittest.TestCase):
         self.assertIs(probe.run, original_run)
         self.assertIs(probe.ocr_png, original_ocr)
         self.assertIs(scorer.score_case, original_score)
+
+    def test_known_hit_reserves_only_its_own_range_and_keeps_independent_weighted_hit(self):
+        self.original['known_catalog_enabled'] = True
+        self.input.write_text(json.dumps(self.original))
+        with patch.object(ads, 'classify', return_value={'skipped_segment_indices': [1]}):
+            plan = self.run_scan(lambda group: features(commercial=group['duration_seconds'] == 20))
+        self.assertEqual(plan['skipped_segment_indices'], [1, 4, 5])
+        self.assertEqual([(g['reason'], g['region_indices']) for g in plan['groups']],
+                         [('exact_catalog', [1]), ('weighted_threshold', [4, 5])])
+        self.assertIn('part2.ts', plan['manifest'])
+        self.assertEqual(plan['skipped_ad_seconds'], 30)
+
+    def test_missing_or_swapped_catalog_cannot_reuse_frozen_weighted_plan(self):
+        self.original['known_catalog_enabled'] = True
+        self.input.write_text(json.dumps(self.original))
+        with patch.object(ads, 'classify', return_value={'skipped_segment_indices': [1]}):
+            self.run_scan()
+        saved = self.plan.read_bytes()
+        policy = {'assets': {'hls_ad_fingerprints.json': ads.digest(self.catalog.read_bytes())}}
+        with patch.object(runtime, 'load_policy', return_value=(policy, 'b' * 64)):
+            for other in (None, ASSETS / 'hls_ads_gimy_ai.json'):
+                with self.assertRaises(ads.FilterError):
+                    runtime.classify(self.input, other, self.policy, self.plan, '/ffmpeg', '/ffprobe')
+        self.assertEqual(self.plan.read_bytes(), saved)
 
     def test_known_catalog_current_wait_is_separate_from_saved_cost_and_weighted_work(self):
         self.original['known_catalog_enabled'] = True

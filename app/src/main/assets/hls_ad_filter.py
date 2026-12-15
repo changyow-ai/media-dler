@@ -579,7 +579,13 @@ def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progre
     skipped, reports, eligible = set(), [], 0
     eligible_total = min(MAX_REGIONS, sum(bool(r['segments']) and r['duration_seconds'] <= MAX_SECONDS
                                         and len(r['segments']) <= MAX_SEGMENTS for r in regions))
-    for region in regions:
+    audio = [s['fingerprint']['streams']['audio'] for s in catalog['signatures']]
+    durations = [a['packet_count'] * 1024 / int(a['metadata']['sample_rate']) for a in audio]
+
+    def duration_distance(region):
+        return min(abs(region['duration_seconds'] - seconds) for seconds in durations)
+
+    for region in sorted(regions, key=duration_distance):
         row = {key: region[key] for key in ('index', 'start_boundary', 'end_boundary', 'duration_seconds', 'marker_hint')}
         row.update(status='unknown', reason='not_scanned')
         if not region['segments']:
@@ -616,6 +622,7 @@ def classify(input_path, catalog_path, plan_path, ffmpeg, ffprobe, report_progre
         reports.append(row)
         if report_progress:
             _report_progress('scan', reports, total, time.monotonic() - started)
+    reports.sort(key=lambda row: row['index'])
     if skipped and len(skipped) == len(segments):
         skipped.clear()
         for row in reports:

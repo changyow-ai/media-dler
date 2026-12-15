@@ -2,7 +2,7 @@
 
 本文件描述目前正式執行路徑，供修改、除錯與驗收使用。廣告判定與媒體完整性是兩個不同問題：判定通過不代表成品一定可播放；成品驗證成功也不代表內容完全沒有廣告。
 
-以下驗證狀態整理至 2026-10-22；程式規則以連結的正式來源為準。
+程式規則以連結的正式來源為準。
 
 ## 設定、任務快照與入口
 
@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | 關 | 任意 | `OFF` | 保留原內容，不執行本文件的廣告分析或已知廣告清除 |
 | 開 | 關 | `CONFIRMED_ONLY` | 快速模式，只採用完整內容命中的已知規則 |
-| 開 | 開 | `WEIGHTED` | 加權候選分析；8maple 同時使用已知內容目錄 |
+| 開 | 開 | `WEIGHTED` | 加權候選分析，同時使用該站已驗證的內容目錄 |
 
 政策在加入佇列時寫入 [QueuedDownload.kt](../core/src/main/kotlin/com/changyow/mediadler/core/model/QueuedDownload.kt)，執行時由 claim 傳給下載請求；後續修改全域設定不會改寫既有任務。下載限速則在每次執行時讀取，適用候選抓取與正式下載，不納入媒體續傳身分。
 
@@ -23,11 +23,11 @@
   |
   +-- OFF / 任務略過分析 ---------> 原始完整清單
   |
-  +-- 快速：8maple ---------------> 完整已知指紋核對
-  |    快速：Gimy ----------------> 原始清單（沒有快速目錄規則）
+  +-- 快速 / 有本站目錄 ----------> 核對完整內容指紋
+  |   快速 / 無本站目錄 ----------> 原始清單
   |
-  +-- 加權：Gimy / 8maple --------> 候選特徵 + OCR + 分數
-                                   8maple 另合併完整已知命中
+  +-- 加權 -----------------------> 候選特徵 + OCR + 分數
+                                   合併本站目錄的完整命中
                                       |
                          固定 ad-plan / 刪除完整候選區間
                                       |
@@ -40,7 +40,7 @@
                          成品發布 / 成功任務紀錄
 ```
 
-一般來源 `GENERAL` 不進入特殊來源 HLS 分析。MP4 清除入口也限定 8maple、去 AD 政策非 `OFF`、未略過分析且輸出副檔名為 MP4；不是掃描使用者所有既有影片的功能。
+一般來源 `GENERAL` 不進入特殊來源 HLS 分析。[SpecialSources](../core/src/main/kotlin/com/changyow/mediadler/core/extract/SpecialSources.kt) 依保存的站方頁面和來源類別辨認站點。兩個 Gimy 站共用 `SourceKind.GIMY`，分別讀取各自的 [SeriesAdPolicy](../core/src/main/kotlin/com/changyow/mediadler/core/download/SeriesAdPolicy.kt)。MP4 清除只在該站有 MP4 目錄、政策非 `OFF`、未略過分析且輸出副檔名為 MP4 時執行。只有 8maple 有已確認的 MP4 目錄。
 
 ## 支援範圍與保留策略
 
@@ -56,15 +56,41 @@
 
 [hls_ad_filter.py](../app/src/main/assets/hls_ad_filter.py) 用 discontinuity 將清單切成完整 region；清單頭尾也可形成邊界。`# ppvod-ad-injected v1` 只記為 `marker_hint`。標記、網址外觀、片段時長與解析度都不是刪除授權。
 
-快速模式使用 [hls_ad_fingerprints.json](../app/src/main/assets/hls_ad_fingerprints.json)，政策為 `eightmaple-content-v1`。候選必須完整下載並 remux，且恰有一軌 H.264、一軌 AAC；工具警告亦視為無法確認。指紋同時核對：
+快速模式和加權模式共用本站完整指紋。以下為各站已核對的未加密 TS HLS 目錄，目錄格式識別為 `eightmaple-content-v1`。未登錄 HLS 目錄的站點可執行加權分析，快速模式保留原清單。
+
+| 站點 | HLS 目錄 | 完整編碼版本 |
+| --- | --- | --- |
+| Gimy TV | [hls_ads_gimy_tv.json](../app/src/main/assets/hls_ads_gimy_tv.json) | 288588、yj357 |
+| Gimy AI | [hls_ads_gimy_ai.json](../app/src/main/assets/hls_ads_gimy_ai.json) | 098098-A、098098-B |
+| 8maple | [hls_ad_fingerprints.json](../app/src/main/assets/hls_ad_fingerprints.json) | 288588、451451-A、451451-B |
+| MoMoVOD | [hls_ads_momovod.json](../app/src/main/assets/hls_ads_momovod.json) | 098098-A、098098-B、579106、yj357 |
+| MovieFFM | [hls_ads_movieffm.json](../app/src/main/assets/hls_ads_movieffm.json) | 288588、998858、yj357 |
+| 獨播庫 | 無 | 尚無已確認指紋 |
+
+候選必須完整下載並 remux，且恰有一軌 H.264、一軌 AAC；工具警告亦視為無法確認。指紋同時核對：
 
 - codec、profile、level／尺寸／像素格式或取樣率／聲道等完整 metadata。
 - 影音 extradata hash（包含解碼設定）。
 - 每軌完整有序 packet payload hash 序列及 packet 數量。
 
-只有整個指紋物件相等才命中，並略過該完整 region。相同畫面但重新編碼、內容前後增減或不同編碼設定可能不命中。快速掃描上限為每 region 60 秒、128 個片段、32 MiB；最多處理 16 個合格 region，總快取預算 128 MiB。若結果會刪掉所有媒體，清空略過集合並保留原內容。
+只有整個指紋物件相等才命中，並略過該完整 region。相同畫面但重新編碼、內容前後增減或不同編碼設定可能不命中。快速掃描上限為每 region 60 秒、128 個片段、32 MiB；最多處理 16 個合格 region，總快取預算 128 MiB。優先掃描時長最接近已知內容的區間。參考時長以 AAC 封包數乘 1,024 後除以取樣率估算，只影響掃描順序。若結果會刪掉所有媒體，清空略過集合並保留原內容。
 
 HLS 內容指紋與後述 MP4 byte payload 目錄是兩種不同表示，不能互換；新增素材需依各自格式與完整性規則建立證據。
+
+### HLS 核對樣本
+
+下表以原始清單 SHA-256 前 12 碼識別素材版本。時間區間為原片起點至終點，單位秒，取到毫秒。保留清單須依原順序包含表列區間以外的所有 TS。預期保留時長是這些 TS 的 `EXTINF` 總和。此表用於核對移除邊界，裝置播放須另驗。
+
+| 作品與清單版本 | 適用站點 | 完整編碼版本 | 預期移除區間 | 預期保留秒數 |
+| --- | --- | --- | --- | --- |
+| 活死人之夜 1968 `af90c59f46dd` | Gimy TV、8maple、MovieFFM | 288588 | 301.551–327.311、2008.157–2033.917、3834.215–3859.975 | 5796.457 |
+| 活死人之夜 1968 `e89ddd32d43a` | Gimy TV、MoMoVOD、MovieFFM | yj357 | 2028.000–2066.800 | 5796.440 |
+| 活死人之夜 1968 `6767426308da` | MoMoVOD | 098098-A、B 交替 | 497.539–514.005、1616.273–1633.940、3033.254–3049.721、5818.445–5836.111 | 5767.845 |
+| 互聯網之子 `134e490a1a60` | Gimy TV、MovieFFM | 288588 | 296.262–322.022、2002.611–2028.371、3830.385–3856.145 | 6274.079 |
+| 互聯網之子 `dbcce8ea1eeb` | Gimy AI、MoMoVOD | 098098-A、B 交替 | 496.454–512.921、1812.761–1830.428、3630.935–3647.401、6047.340–6065.007、6352.210–6368.677 | 6283.943 |
+| 互聯網之子 `52dd9fd18a4d` | MovieFFM | 998858 | 300.800–326.560、2426.600–2452.360 | 6034.920 |
+| 辛特爾 `64693998ae45` | MoMoVOD | 579106 | 86.400–103.968、330.768–348.336、887.536–905.104 | 852.400 |
+| 鋼鐵之淚 `3787b7bad417` | MoMoVOD | 579106 | 255.301–272.869、749.729–767.297 | 732.161 |
 
 ## 加權候選、分數與選取
 
@@ -95,7 +121,7 @@ score = clamp_0_100(S + A + C - edge_overlay - programme_negative)
 
 **55 分包含等於 55，沒有四捨五入後再判定。** 分數是尚未校準的證據分數，不能解讀為廣告機率或準確率。缺失項目不重新正規化，黑畫面／單色等診斷量也不是獨立刪除規則。
 
-8maple 的完整已知命中先占用片段；加權通過者按分數由高至低、時長由短至長、region indices 排序，只選與既選集合不重疊者。較低排名的重疊候選保留並記錄原因；同一 TS index 不會被計算或刪除兩次。所有群組必須恰好分割固定略過集合；若合併結果將刪光內容，整體退回保留。
+本站的完整已知命中先占用片段；加權通過者按分數由高至低、時長由短至長、region indices 排序，只選與既選集合不重疊者。較低排名的重疊候選保留並記錄原因；同一 TS index 不會被計算或刪除兩次。所有群組必須恰好分割固定略過集合；若合併結果將刪光內容，整體退回保留。
 
 ## OCR profile、重用與保守省略
 
@@ -123,7 +149,7 @@ OCR 引擎為 Android ML Kit 中文 `16.0.1`，介面在 [AndroidAdOcr.kt](../ap
 
 恢復時只接受相符候選及 gate／score／decision 自洽的連續記錄；缺漏或損壞處之後重做，舊檔以 rejected 名稱保留供排查。原始證據儲存上限每筆 16 MiB、總計 256 MiB；安全路徑或儲存錯誤會中止而非產生沒有證據的刪除計畫。`weighted-latest.json`、有界 `weighted-features.json` 是診斷輸出，不能當成續傳權威。
 
-[WeightedHlsAds.kt](../app/src/main/java/com/changyow/mediadler/data/ytdlp/WeightedHlsAds.kt) 將 Python 模組、指紋目錄、OCR 引擎／adapter 與已知目錄開關綁入政策。程式或目錄改動會改變 policy；[AdWorkPolicy.kt](../app/src/main/java/com/changyow/mediadler/data/ytdlp/AdWorkPolicy.kt) 阻止同一舊任務混用不同廣告執行政策，保留暫存並要求重建任務。
+[SeriesAdRuntime.kt](../app/src/main/java/com/changyow/mediadler/data/ytdlp/SeriesAdRuntime.kt) 依站點 ID、任務模式、適用的 HLS 與 MP4 目錄及程式內容識別政策。加權模式另由 [WeightedHlsAds.kt](../app/src/main/java/com/changyow/mediadler/data/ytdlp/WeightedHlsAds.kt) 綁定 Python 模組、OCR 引擎與 adapter。程式或目錄改動會改變 policy；[AdWorkPolicy.kt](../app/src/main/java/com/changyow/mediadler/data/ytdlp/AdWorkPolicy.kt) 阻止同一舊任務混用不同廣告執行政策，保留暫存並要求重建任務。
 
 來源快照則綁定實際 child URL、原始清單 bytes 與正規化 headers；來源、格式或政策身分改變會選到不同工作子目錄。來源變更會提示重新下載，舊暫存不套用到新內容；短暫抓清單失敗不冒充分類器版本變更。
 
@@ -189,7 +215,7 @@ FFmpeg 使用 `-xerror` 完整解碼影音；任何診斷、非零退出、缺�
 
 ## 驗證、效能與現有限制
 
-目前整合驗證紀錄為 **145 個 Python 測試、426 個 JVM 測試通過**，正式 ARM64 與隔離 QA／instrumentation APK 均已建置。新增 native 持續驗證案例因 OPPO 測試機未連線而為 **`SETUP_BLOCKED`**，沒有新案例的裝置執行證據，不應將 host FFmpeg 或 JVM 結果說成 Android native／實機通過。完整 lint 仍有既有的 3 項錯誤：分享模組兩項 `NewApi`，音訊封裝模組一項 `WrongConstant`。
+2026-10-22 的整合驗證紀錄為 **145 個 Python 測試、426 個 JVM 測試通過**，正式 ARM64 與隔離 QA／instrumentation APK 均已建置。新增 native 持續驗證案例因 OPPO 測試機未連線而為 **`SETUP_BLOCKED`**，沒有新案例的裝置執行證據，不應將 host FFmpeg 或 JVM 結果說成 Android native／實機通過。完整 lint 仍有既有的 3 項錯誤：分享模組兩項 `NewApi`，音訊封裝模組一項 `WrongConstant`。
 
 在專案根目錄使用既有工具鏈；Python 媒體測試需要 PATH 有 FFmpeg／ffprobe，JVM 依專案 Gradle wrapper 執行：
 

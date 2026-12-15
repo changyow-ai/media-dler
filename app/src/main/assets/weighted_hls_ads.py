@@ -39,7 +39,6 @@ MAX_CONTEXT_ENTRIES = 64
 MAX_REGION_FILES = 8
 MAX_OCR_ENTRIES = 512
 MAX_AUDIT_BYTES = 64 * 1024 * 1024
-# Match EightMapleHlsAds.Files.readResult; diagnostics must fit with the decision.
 MAX_PLAN_BYTES = 4 * 1024 * 1024
 
 
@@ -156,7 +155,9 @@ def load_policy(path, known):
                 or not isinstance(value.get('assets'), dict)):
             raise ads.FilterError('Invalid weighted policy')
         required = {'weighted_hls_ads.py', 'ad_analysis_checkpoint.py', 'hls_ad_filter.py', 'hls_resume.py', 'hls_media_validation.py',
-                    'probe_hls_ad_features.py', 'score_hls_ad_features.py', 'hls_ad_fingerprints.json'}
+                    'probe_hls_ad_features.py', 'score_hls_ad_features.py'}
+        if known:
+            required.add('hls_ad_fingerprints.json')
         if not required <= set(value['assets']):
             raise ads.FilterError('Incomplete weighted runtime policy')
         for name, sha in value['assets'].items():
@@ -616,16 +617,20 @@ def check_cached(plan, root, original):
 
 
 def classify(input_path, catalog_path, policy_path, plan_path, ffmpeg, ffprobe):
-    input_path, catalog_path, policy_path, plan_path = map(Path, (input_path, catalog_path, policy_path, plan_path))
+    input_path, policy_path, plan_path = map(Path, (input_path, policy_path, plan_path))
     root = input_path.parent
-    if (any(not p.is_absolute() for p in (input_path, catalog_path, policy_path, plan_path, Path(ffmpeg), Path(ffprobe)))
+    if (any(not p.is_absolute() for p in (input_path, policy_path, plan_path, Path(ffmpeg), Path(ffprobe)))
             or root.name != '.resume' or root.is_symlink() or plan_path.parent != root
             or input_path.is_symlink() or plan_path.is_symlink()):
         raise ads.FilterError('Weighted input and plan must share a real absolute resume directory')
     original = read_input(input_path)
     policy, policy_sha = load_policy(policy_path, original['known_catalog_enabled'])
-    if policy.get('assets') and ads.digest(catalog_path.read_bytes()) != policy['assets'].get('hls_ad_fingerprints.json'):
-        raise ads.FilterError('Supplied catalog does not match frozen weighted policy')
+    if original['known_catalog_enabled']:
+        if not catalog_path or not Path(catalog_path).is_absolute():
+            raise ads.FilterError('Missing verified catalog for weighted policy')
+        catalog_path = Path(catalog_path)
+        if ads.digest(catalog_path.read_bytes()) != policy['assets']['hls_ad_fingerprints.json']:
+            raise ads.FilterError('Supplied catalog does not match frozen weighted policy')
     # A frozen plan wins before importing feature tools, OCR, or any network.
     if plan_path.exists():
         plan = ads.validate_plan(json.loads(plan_path.read_text(encoding='utf-8')), original, policy_sha)
@@ -813,7 +818,8 @@ def classify(input_path, catalog_path, policy_path, plan_path, ffmpeg, ffprobe):
                      'enumeration_complete': unsupported is None,
                      'decoded_population_complete': unsupported is None and eligible == scanned and source_unknown == 0,
                      'analysis_complete': unsupported is None and eligible == scanned and source_unknown == 0 and ocr_failures == 0,
-                     'complete': unsupported is None and eligible == scanned and all(row['status'] == 'scored' for row in rows) and ocr_failures == 0
+                     'complete': unsupported is None and known_error is None and eligible == scanned
+                                 and all(row['status'] == 'scored' for row in rows) and ocr_failures == 0
                                  and all(r['segments'] and r['duration_seconds'] <= 60 for r in regions),
                      'out_of_scope_regions': [{'index': r['index'], 'reason': 'duration_above_60_seconds' if r['duration_seconds'] > 60 else 'empty_region'}
                                              for r in regions if not r['segments'] or r['duration_seconds'] > 60]},
@@ -1011,8 +1017,8 @@ def main(argv=None):
             parser.error('validation requires --expected-duration and --validation-result')
         return validate_media(args.validate_media, args.expected_duration, args.validation_result,
                               args.ffmpeg, args.ffprobe, args.audio_only, args.validation_session)
-    if not all((args.input, args.catalog, args.policy, args.plan)):
-        parser.error('scan requires --input --catalog --policy --plan')
+    if not all((args.input, args.policy, args.plan)):
+        parser.error('scan requires --input --policy --plan')
     return classify(args.input, args.catalog, args.policy, args.plan, args.ffmpeg, args.ffprobe)
 
 

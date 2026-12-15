@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "policy": "eightmaple-content-v1",
+  "normalizer": "h264-aac-complete-packet-sequences-v1",
+  "signatures": [
+    {
+      "label": "098098-A",
+      "fingerprint": {
+        "normalizer": "h264-aac-complete-packet-sequences-v1",
+        "streams": {
+          "video": {
+            "metadata": {
+              "codec_name": "h264",
+              "profile": "High",
+              "level": 40,
+              "width": 1920,
+              "height": 1080,
+              "pix_fmt": "yuv420p",
+              "extradata_hash": "SHA256:3e49356c9e262526a604b6c04f900817113db49c61d720274c4a22e4d30b4378"
+            },
+            "packet_count": 494,
+            "packet_sequence_sha256": "12de16519f8a3ec1d27633ad2670efcbd49909c896706106139c7dbb22308278"
+          },
+          "audio": {
+            "metadata": {
+              "codec_name": "aac",
+              "profile": "LC",
+              "sample_rate": "48000",
+              "channels": 2,
+              "channel_layout": "stereo",
+              "extradata_hash": "SHA256:b65f22439176f7827a0d82a66b34477888f0287450985d8e3dc836d7e32ce79b"
+            },
+            "packet_count": 773,
+            "packet_sequence_sha256": "06fc0dea5d0318de85b56b81d3db20820dc98d9db22f50473dcc4b15b5e9cdf6"
+          }
+        }
+      }
+    },
+    {
+      "label": "098098-B",
+      "fingerprint": {
+        "normalizer": "h264-aac-complete-packet-sequences-v1",
+        "streams": {
+          "video": {
+            "metadata": {
+              "codec_name": "h264",
+              "profile": "High",
+              "level": 40,
+              "width": 1920,
+              "height": 1080,
+              "pix_fmt": "yuv420p",
+              "extradata_hash": "SHA256:3e49356c9e262526a604b6c04f900817113db49c61d720274c4a22e4d30b4378"
+            },
+            "packet_count": 530,
+            "packet_sequence_sha256": "2c622f5b1bde5b4ea72439b93b8d6565e6ceac14f7434f6bf7f0d68ff2c830ae"
+          },
+          "audio": {
+            "metadata": {
+              "codec_name": "aac",
+              "profile": "LC",
+              "sample_rate": "48000",
+              "channels": 2,
+              "channel_layout": "stereo",
+              "extradata_hash": "SHA256:b65f22439176f7827a0d82a66b34477888f0287450985d8e3dc836d7e32ce79b"
+            },
+            "packet_count": 830,
+            "packet_sequence_sha256": "3020fd2adb295820a72bd2b29471316b36de958712072e4b73a2a12266be6813"
+          }
+        }
+      }
+    },
+    {
+      "label": "579106",
+      "fingerprint": {
+        "normalizer": "h264-aac-complete-packet-sequences-v1",
+        "streams": {
+          "video": {
+            "metadata": {
+              "codec_name": "h264",
+              "profile": "High",
+              "level": 40,
+              "width": 1920,
+              "height": 1080,
+              "pix_fmt": "yuv420p",
+              "extradata_hash": "SHA256:3e49356c9e262526a604b6c04f900817113db49c61d720274c4a22e4d30b4378"
+            },
+            "packet_count": 527,
+            "packet_sequence_sha256": "86c09664a165b420965334bae2404be6daa9328615648f1abd94b12064ba5478"
+          },
+          "audio": {
+            "metadata": {
+              "codec_name": "aac",
+              "profile": "LC",
+              "sample_rate": "44100",
+              "channels": 2,
+              "channel_layout": "stereo",
+              "extradata_hash": "SHA256:ba3d722a88cacce18f22962612eda4d50e7a61cd9b7db60694043efed2a61448"
+            },
+            "packet_count": 758,
+            "packet_sequence_sha256": "5f2694bd643e3e1cc94add29718d7442baacdce59a3a87cbdc2e4875a235d5d4"
+          }
+        }
+      }
+    },
+    {
+      "label": "yj357",
+      "fingerprint": {
+        "normalizer": "h264-aac-complete-packet-sequences-v1",
+        "streams": {
+          "video": {
+            "metadata": {
+              "codec_name": "h264",
+              "profile": "High",
+              "level": 40,
+              "width": 1920,
+              "height": 1080,
+              "pix_fmt": "yuv420p",
+              "extradata_hash": "SHA256:1ef218f692cf9fc430a84d06ee3a0140a68aadde50f389b1fbbfb93f69b51f17"
+            },
+            "packet_count": 970,
+            "packet_sequence_sha256": "7e2e4aa44046830fe036af8e2e0cb0cdb9c65af66b34a3c28527d4f782e9a4e5"
+          },
+          "audio": {
+            "metadata": {
+              "codec_name": "aac",
+              "profile": "LC",
+              "sample_rate": "44100",
+              "channels": 2,
+              "channel_layout": "stereo",
+              "extradata_hash": "SHA256:ba3d722a88cacce18f22962612eda4d50e7a61cd9b7db60694043efed2a61448"
+            },
+            "packet_count": 1672,
+            "packet_sequence_sha256": "2621819d620540fb93d8aebfa16301fcf4af481531929e2e984abf1f4a9829cf"
+          }
+        }
+      }
+    }
+  ]
+}

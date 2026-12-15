@@ -1,15 +1,23 @@
 package com.changyow.mediadler.data.ytdlp
 
-import java.io.File
+import com.changyow.mediadler.core.download.SeriesAdPolicy
+import com.changyow.mediadler.core.extract.SpecialSources
+import com.changyow.mediadler.core.model.AdRemovalPolicy
+import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.StorageMode
 import com.changyow.mediadler.core.repo.DownloadOutput
 import com.changyow.mediadler.data.storage.CompletedArtifact
 import com.changyow.mediadler.data.storage.CompletedArtifactPublication
 import com.changyow.mediadler.data.storage.PublicationTarget
+import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -17,6 +25,64 @@ import org.junit.rules.TemporaryFolder
 
 class AdWorkPolicyTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun sharedSourceKindRestoresSeparateCatalogsFromSavedPage() {
+        val tv = requireNotNull(SpecialSources.sourceSite(SourceKind.GIMY, "https://gimytw.cc/eps/7-hd.html"))
+        val ai = requireNotNull(SpecialSources.sourceSite(SourceKind.GIMY, "https://gimyai.tw/play/7-1-1.html"))
+        assertEquals(SeriesAdPolicy.GIMY_TV, tv.ads)
+        assertEquals(SeriesAdPolicy.GIMY_AI, ai.ads)
+        assertNotNull(tv.ads.hlsAsset)
+        assertNotNull(ai.ads.hlsAsset)
+        assertNotEquals(tv.ads.hlsAsset, ai.ads.hlsAsset)
+        assertNull(tv.ads.mp4Asset)
+        assertNull(ai.ads.mp4Asset)
+    }
+
+    @Test fun sameCatalogCannotShareFrozenDecisionsAcrossSitesOrModes() {
+        val tv = requireNotNull(SpecialSources.siteOrNull("https://gimytv.io"))
+        val ai = requireNotNull(SpecialSources.siteOrNull("https://gimyai.tw"))
+        val shared = "shared content".toByteArray()
+        val root = temporary.newFolder()
+        val fast = SeriesAdRuntime(tv, AdRemovalPolicy.CONFIRMED_ONLY, false) { shared }
+        AdWorkPolicy.requireCompatible(root, fast.identity)
+        val otherSite = SeriesAdRuntime(ai, AdRemovalPolicy.CONFIRMED_ONLY, false) { shared }
+        val otherMode = SeriesAdRuntime(tv, AdRemovalPolicy.WEIGHTED, false) { shared }
+        for (changed in listOf(otherSite, otherMode)) {
+            assertFailsWith<IllegalStateException> { AdWorkPolicy.requireCompatible(root, changed.identity) }
+        }
+        AdWorkPolicy.requireCompatible(root, fast.identity)
+    }
+
+    @Test fun onlyApplicableCatalogsAndExecutablesCanChangeTheFrozenPolicy() {
+        for (site in SpecialSources.sites) {
+            val policy = site.ads
+            for (mode in listOf(AdRemovalPolicy.CONFIRMED_ONLY, AdRemovalPolicy.WEIGHTED)) {
+                fun runtime(changed: String? = null) = SeriesAdRuntime(site, mode, false) { name ->
+                    (if (name == changed) "changed" else name).toByteArray()
+                }
+                val ads = runtime()
+                assertContentEquals(policy.hlsAsset?.toByteArray(), ads.catalog)
+                assertEquals(policy.mp4Asset, ads.mp4Asset)
+                for (asset in listOfNotNull(policy.hlsAsset, policy.mp4Asset)) {
+                    assertNotEquals(ads.identity, runtime(asset).identity)
+                }
+                if (policy.hlsAsset != null) assertNotEquals(ads.identity, runtime("hls_ad_filter.py").identity)
+                assertEquals(policy.mp4Asset != null, ads.identity != runtime("ad_cleanup.py").identity)
+                if (mode == AdRemovalPolicy.CONFIRMED_ONLY) assertContentEquals(ads.catalog, ads.hlsPolicy)
+            }
+        }
+    }
+
+    @Test fun offAndSkipNeverOpenAnalysisOrCleanupAssets() {
+        for (site in SpecialSources.sites) {
+            for (mode in AdRemovalPolicy.entries) {
+                val ads = SeriesAdRuntime(site, mode, mode != AdRemovalPolicy.OFF) { error("Unexpected read of $it") }
+                assertNull(ads.mp4Asset)
+                assertNull(ads.hlsPolicy)
+                assertFalse(ads.weighted)
+            }
+        }
+    }
 
     @Test fun runtimeChangePreservesFrozenPolicyAndExistingMedia() {
         val root = temporary.newFolder()

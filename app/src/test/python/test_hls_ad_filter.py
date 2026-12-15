@@ -202,6 +202,18 @@ class FilterTests(unittest.TestCase):
         plan = self.classify(failure=ads.Unknown('unsupported_codec'))
         self.assertEqual(plan['manifest'], MANIFEST)
 
+    def test_long_playlist_probes_late_known_durations_without_trusting_them(self):
+        regions = [f'#EXTINF:39,\n{i}.ts\n' for i in range(164)]
+        for i in (9, 53, 100, 132):
+            regions[i] = f'#EXTINF:25.760,\n{i}.ts\n'
+        self.original['manifest'] = '#EXTM3U\n' + '#EXT-X-DISCONTINUITY\n'.join(regions) + '#EXT-X-ENDLIST\n'
+        self.input.write_text(json.dumps(self.original))
+        plan = self.classify(matched=(9, 53, 100))
+        self.assertEqual(plan['skipped_segment_indices'], [9, 53, 100])
+        self.assertEqual(plan['regions'][132]['reason'], 'no_full_content_match')
+        self.assertEqual(sum('fingerprint' in r for r in plan['regions']), 16)
+        self.assertIn('132.ts', plan['manifest'])
+
     def test_would_remove_all_media_is_left_unchanged(self):
         plan = self.classify(matched=(0, 1, 2))
         self.assertEqual(plan['skipped_ads'], 0)

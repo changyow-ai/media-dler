@@ -62,6 +62,7 @@ object SpecialSources {
             catalog = CatalogFormat.SINGLE_LIST,
             player = PlayerFormat.DPLAYER,
             mediaPrefix = "gimy",
+            ads = SeriesAdPolicy.GIMY_TV,
             playerPath = Regex("""/_watch/(\d+)/?"""),
         ),
         SeriesSite(
@@ -72,6 +73,7 @@ object SpecialSources {
             catalog = CatalogFormat.ROUTE_SID,
             player = PlayerFormat.MAC_CMS,
             mediaPrefix = "gimy",
+            ads = SeriesAdPolicy.GIMY_AI,
         ),
         SeriesSite(
             SiteId.EIGHT_MAPLE, "8maple", SourceKind.EIGHT_MAPLE,

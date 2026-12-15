@@ -1,7 +1,6 @@
 package com.changyow.mediadler.data.ytdlp
 
 import com.changyow.mediadler.core.download.HlsResumeGuard
-import com.changyow.mediadler.core.download.SeriesAdPolicy
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.StandardCopyOption
@@ -18,9 +17,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /** Job-owned input and frozen result of native, complete-content HLS ad verification. */
-internal object EightMapleHlsAds {
+internal object ConfirmedHlsAds {
     const val POLICY = "eightmaple-content-v1"
-    val CATALOG_ASSET = requireNotNull(SeriesAdPolicy.EIGHT_MAPLE.hlsAsset)
 
     fun policyIdentity(catalog: ByteArray): String = "$POLICY\n${digest(catalog)}"
 
@@ -90,6 +88,6 @@ internal object EightMapleHlsAds {
             StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
-    private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+    fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it) }
 }

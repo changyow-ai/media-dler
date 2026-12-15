@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.AdRemovalPolicy
 import com.changyow.mediadler.core.model.DownloadTarget
@@ -184,7 +185,9 @@ class WeightedAdDownloadTest {
                 withTimeout(120_000) { context.appContainer.mediaExtractor.extract(page).getOrThrow() }.single()
             } else directFixture(requireNotNull(fixture), id)
             assertTrue("Must use a supported special-source HLS pipeline", item.source.kind != SourceKind.GENERAL)
+            val site = requireNotNull(SpecialSources.downloadSite(item.source))
             report.put("resolved_media_url", item.sourceUrl).put("source_kind", item.source.kind.name)
+                .put("site", site.id.name).put("hls_asset", site.ads.hlsAsset)
             val qaItem = item.copy(id = id, title = id, originalTitle = id,
                 seriesTitle = id, seasonNumber = null, episodeNumber = null)
             val seconds = args.getString("qaWeightedTimeoutSeconds")?.toLong() ?: 7200L
@@ -282,7 +285,7 @@ class WeightedAdDownloadTest {
             report.put("publication_uri", output.uri)
             val plans = work.walkTopDown().filter { it.isFile && it.name == "ad-plan.json" }.toList()
             val expectsPlan = adPolicy == AdRemovalPolicy.WEIGHTED ||
-                adPolicy == AdRemovalPolicy.CONFIRMED_ONLY && item.source.kind == SourceKind.EIGHT_MAPLE
+                adPolicy == AdRemovalPolicy.CONFIRMED_ONLY && site.ads.hlsAsset != null
             assertEquals("Frozen decisions must follow the task policy", if (expectsPlan) 1 else 0, plans.size)
             frozen?.let { (original, bytes) ->
                 assertEquals("Resume cannot select another work identity", original.canonicalFile, plans.single().canonicalFile)
@@ -305,9 +308,10 @@ class WeightedAdDownloadTest {
             }
             if (plan != null) {
                 assertEquals(if (adPolicy == AdRemovalPolicy.WEIGHTED) WeightedHlsAds.POLICY
-                    else EightMapleHlsAds.POLICY, plan.getString("policy"))
+                    else ConfirmedHlsAds.POLICY, plan.getString("policy"))
                 report.put("skipped_ads", plan.getInt("skipped_ads"))
                     .put("skipped_seconds", plan.getDouble("skipped_ad_seconds"))
+                    .put("groups", plan.optJSONArray("groups"))
                     .put("coverage", plan.optJSONObject("coverage"))
                     .put("cost", plan.getJSONObject("cost"))
             } else report.put("skipped_ads", 0).put("skipped_seconds", 0)

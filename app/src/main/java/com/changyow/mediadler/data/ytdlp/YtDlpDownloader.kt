@@ -65,15 +65,9 @@ class YtDlpDownloader(
         val originalPlan = DownloadPlanner.plan(request)
         val site = SpecialSources.downloadSite(request.item.source)
         val snapshot = site?.let { SpecialSourceResume.prepare(originalPlan.resource) }
-        val knownCatalogEnabled = site?.ads?.hlsAsset != null
-        val weightedEnabled = request.adRemovalPolicy == AdRemovalPolicy.WEIGHTED
-        val analyzeHls = !request.skipAdAnalysis && request.adRemovalPolicy != AdRemovalPolicy.OFF &&
-            (weightedEnabled || knownCatalogEnabled)
-        val executionAdPolicy = if (site != null && analyzeHls)
-            engine.hlsAdPolicyIdentity(knownCatalogEnabled, weightedEnabled) else null
-        // A transient manifest-fetch failure must not look like a classifier upgrade.
-        val adPolicy = executionAdPolicy.takeIf { snapshot != null }
-        val analysisProgress = if (adPolicy != null) AdAnalysisProgressAccumulator() else null
+        val ads = site?.let { engine.adRuntime(it, request.adRemovalPolicy, request.skipAdAnalysis) }
+        val analysis = ads?.takeIf { snapshot != null && it.hlsPolicy != null }
+        val analysisProgress = analysis?.let { AdAnalysisProgressAccumulator() }
         val canResume = site == null || snapshot != null
         fun reportProgress(progress: DownloadProgress) {
             onProgress(analysisProgress?.decorate(progress) ?: progress)
@@ -89,7 +83,7 @@ class YtDlpDownloader(
         // remain under this stable task directory until completion or explicit deletion.
         val resume = if (site == null) ""
             else snapshot?.let { "hls-checkpoint-v1\n${it.identity}" +
-                (adPolicy?.let { policy -> "\n$policy" } ?: "") } ?: UUID.randomUUID().toString()
+                (analysis?.let { "\n${it.identity}" } ?: "") } ?: UUID.randomUUID().toString()
         val identity = plan.resource.url + "\n" + plan.formatArguments.joinToString("\n") +
             (if (resume.isEmpty()) "" else "\n$resume") +
             (if (request.skipAdAnalysis) "\nfull-content-no-ad-analysis-v1" else "")
@@ -100,9 +94,8 @@ class YtDlpDownloader(
             else taskDirectory, fingerprint).apply { mkdirs() }
         try {
             AdWorkPolicy.requireRecoveryCompatible(workRoot, processId, request.skipAdAnalysis)
-            if (site != null) {
-                AdWorkPolicy.requireCompatible(taskDirectory,
-                    "${request.adRemovalPolicy}\n${executionAdPolicy ?: "no-hls-analysis"}", request.skipAdAnalysis)
+            if (ads != null) {
+                AdWorkPolicy.requireCompatible(taskDirectory, ads.identity, request.skipAdAnalysis)
                 val policyDirectory = if (request.skipAdAnalysis) AdWorkPolicy.fullContentDirectory(taskDirectory) else taskDirectory
                 if (snapshot != null && AdWorkPolicy.recordSourceIdentity(policyDirectory, snapshot.identity)) {
                     if (analysisProgress != null) {
@@ -115,7 +108,7 @@ class YtDlpDownloader(
             // The same cap covers candidate traffic and the remaining download. A cap
             // change on retry does not alter the frozen media/checkpoint identity.
             val rateLimit = settingsRepository.settings.first().downloadRateLimitBytesPerSecond
-            val hls = if (adPolicy != null) {
+            val hls = if (analysis != null) {
                 reportProgress(DownloadProgress(DownloadPhase.AD_ANALYSIS,
                     detail = "正在驗證廣告候選片段", canResume = true))
                 coroutineScope {
@@ -127,8 +120,7 @@ class YtDlpDownloader(
                         }
                     }
                     try {
-                        engine.prepareHlsAds(workDir, requireNotNull(snapshot), rateLimit,
-                            knownCatalogEnabled, weightedEnabled) { line ->
+                        engine.prepareHlsAds(workDir, requireNotNull(snapshot), rateLimit, analysis) { line ->
                             synchronized(progress) { progress.accept(line)?.let(onProgress) }
                         }
                     } finally { heartbeat.cancelAndJoin() }
@@ -137,7 +129,7 @@ class YtDlpDownloader(
                 val detail = when {
                     request.skipAdAnalysis -> "已略過廣告分析，下載完整原始內容（含廣告）"
                     request.adRemovalPolicy == AdRemovalPolicy.OFF -> "此任務已關閉去 AD，保留原始內容"
-                    !weightedEnabled && !knownCatalogEnabled && site != null ->
+                    ads != null && ads.hlsPolicy == null ->
                         "此來源沒有已確認的快速去 AD 規則，保留未確認片段"
                     else -> null
                 }
@@ -199,9 +191,8 @@ class YtDlpDownloader(
                 engine.validateHlsMedia(produced, hls, request.selection is FormatSelection.Audio)
             }
 
-            val mp4Asset = site?.ads?.mp4Asset
-            val cleaned = if (!request.skipAdAnalysis && request.adRemovalPolicy != AdRemovalPolicy.OFF &&
-                mp4Asset != null && produced.extension.equals("mp4", ignoreCase = true)) {
+            val mp4Asset = ads?.mp4Asset
+            val cleaned = if (mp4Asset != null && produced.extension.equals("mp4", ignoreCase = true)) {
                 reportProgress(DownloadProgress(DownloadPhase.PROCESSING, detail = "正在檢查影片中的已知廣告"))
                 engine.cleanKnownAds(produced, mp4Asset) { stage ->
                     val detail = when (stage) {
