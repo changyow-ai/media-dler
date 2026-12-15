@@ -1,8 +1,9 @@
 package com.changyow.mediadler.data
 
-import com.changyow.mediadler.core.extract.ThreadsUrl
-import com.changyow.mediadler.core.extract.SpecialSources
+import com.changyow.mediadler.core.extract.EpisodeTarget
 import com.changyow.mediadler.core.extract.ShopeeUrl
+import com.changyow.mediadler.core.extract.SpecialSources
+import com.changyow.mediadler.core.extract.ThreadsUrl
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.repo.MediaExtractor
 
@@ -12,6 +13,8 @@ class RoutingMediaExtractor(
     private val shopee: MediaExtractor,
     private val series: MediaExtractor,
 ) : MediaExtractor {
+    override suspend fun extract(target: EpisodeTarget) = series.extract(target)
+
     override suspend fun extract(url: String): Result<List<MediaItem>> {
         val result = when {
             SpecialSources.isRegistered(url) -> series.extract(url)

@@ -29,6 +29,12 @@ object SeriesCatalogParser {
             CatalogFormat.PLAYLIST_TABS -> playlistTabs(clean, page.site.displayName)
             CatalogFormat.ROUTE_SID -> routes(clean, page.site.displayName)
             CatalogFormat.SINGLE_LIST -> singleList(clean, page.site.displayName)
+            CatalogFormat.VIDEO_URLS -> {
+                val template = EpisodePage(pageUrl, kind, originalUrl, pageUrl, seriesTitle = series,
+                    seasonNumber = season, thumbnailUrl = thumbnail)
+                val lines = VideoUrlsParser.lines(html, page, template, title)
+                return SeriesCatalog(originalUrl, pageUrl, kind, title, thumbnail, lines)
+            }
         }
         val lines = rawLines.mapIndexed { lineOrder, (lineId, lineName, body) ->
             check(!Regex("""<ul\b""", RegexOption.IGNORE_CASE).containsMatchIn(body)) { "播放清單結構已變更，請稍後重試" }

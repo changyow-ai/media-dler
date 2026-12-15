@@ -62,12 +62,14 @@ class SeriesPickerViewModel(
                 }
                 val visible = savedStateHandle.get<String>(VISIBLE_LINE)
                     ?.takeIf { id -> catalog.lines.any { it.id == id } } ?: catalog.lines.first().id
-                val selection = EpisodeSelectionPolicy.validate(catalog, Selection(
-                    savedStateHandle[SELECTED_LINE], savedStateHandle.get<ArrayList<String>>(SELECTED_URLS)?.toSet().orEmpty()))
+                val saved = Selection(savedStateHandle[SELECTED_LINE],
+                    savedStateHandle.get<ArrayList<String>>(SELECTED_KEYS)?.toSet().orEmpty())
+                val selection = EpisodeSelectionPolicy.validate(catalog, saved)
+                val changed = if (saved.keys != selection.keys) "先前選取的集數已變更，請重新選擇" else null
                 val quality = savedStateHandle.get<String>(QUALITY)?.let { name ->
                     VideoQuality.entries.firstOrNull { it.name == name }
                 } ?: current.defaultVideoQuality
-                update(UiState.Ready(catalog, visible, selection, quality))
+                update(UiState.Ready(catalog, visible, selection, quality, submitError = changed))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -80,9 +82,9 @@ class SeriesPickerViewModel(
         if (state.catalog.lines.any { it.id == lineId }) state.copy(visibleLineId = lineId) else state
     }
 
-    fun toggleEpisode(lineId: String, url: String) = change { state ->
+    fun toggleEpisode(lineId: String, key: String) = change { state ->
         val line = state.catalog.lines.firstOrNull { it.id == lineId } ?: return@change state
-        state.copy(selection = EpisodeSelectionPolicy.toggle(state.selection, line, url), submitError = null)
+        state.copy(selection = EpisodeSelectionPolicy.toggle(state.selection, line, key), submitError = null)
     }
 
     fun selectAll(lineId: String) = change { state ->
@@ -109,7 +111,7 @@ class SeriesPickerViewModel(
                 val policy = settings.settings.first().adRemovalPolicy
                 val ids = withContext(Dispatchers.IO) { queue.submitPages(pages, selection, policy) }
                 savedStateHandle[SELECTED_LINE] = null
-                savedStateHandle[SELECTED_URLS] = arrayListOf<String>()
+                savedStateHandle[SELECTED_KEYS] = arrayListOf<String>()
                 _state.value = UiState.Submitted(ids.size)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -127,7 +129,7 @@ class SeriesPickerViewModel(
     private fun update(ready: UiState.Ready) {
         savedStateHandle[VISIBLE_LINE] = ready.visibleLineId
         savedStateHandle[SELECTED_LINE] = ready.selection.lineId
-        savedStateHandle[SELECTED_URLS] = ArrayList(ready.selection.urls)
+        savedStateHandle[SELECTED_KEYS] = ArrayList(ready.selection.keys)
         savedStateHandle[QUALITY] = ready.quality.name
         _state.value = ready
     }
@@ -135,7 +137,7 @@ class SeriesPickerViewModel(
     private companion object {
         const val VISIBLE_LINE = "series.visibleLine"
         const val SELECTED_LINE = "series.selectedLine"
-        const val SELECTED_URLS = "series.selectedUrls"
+        const val SELECTED_KEYS = "series.selectedUrls"
         const val QUALITY = "series.quality"
     }
 }

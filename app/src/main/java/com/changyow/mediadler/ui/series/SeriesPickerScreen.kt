@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -140,7 +141,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SeriesPickerContent(
     val lines = state.catalog.lines
     if (!compact) CatalogHeader(state.catalog, Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
     val initial = lines.indexOfFirst { it.id == state.visibleLineId }
-    val pager = rememberPagerState(initialPage = initial, pageCount = { lines.size })
+    val pager = key(lines.map { it.id }) { rememberPagerState(initialPage = initial, pageCount = { lines.size }) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(pager, lines) {
         snapshotFlow { pager.settledPage }.distinctUntilChanged().collect { index ->
@@ -197,8 +198,8 @@ private fun EpisodeGrid(
     onSelectAll: (String) -> Unit,
     onClear: (String) -> Unit,
 ) {
-    val selected = if (state.selection.lineId == line.id) state.selection.urls else emptySet()
-    val allSelected = line.episodes.isNotEmpty() && line.episodes.all { it.page.playbackUrl in selected }
+    val selected = if (state.selection.lineId == line.id) state.selection.keys else emptySet()
+    val allSelected = line.episodes.isNotEmpty() && line.episodes.all { it.page.selectionKey in selected }
     val minCell = (96 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
     LazyVerticalGrid(columns = GridCells.Adaptive(minCell), modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -227,15 +228,15 @@ private fun EpisodeGrid(
             Text("這條線路目前沒有集數，可切換其他線路。", Modifier.padding(vertical = 20.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        items(line.episodes.distinctBy { it.page.playbackUrl }, key = { it.page.playbackUrl }) { episode ->
-            val checked = episode.page.playbackUrl in selected
+        items(line.episodes.distinctBy { it.page.selectionKey }, key = { it.page.selectionKey }) { episode ->
+            val checked = episode.page.selectionKey in selected
             Surface(shape = MaterialTheme.shapes.medium,
                 color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                 border = BorderStroke(if (checked) 2.dp else 1.dp,
                     if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.medium)
                     .toggleable(checked, enabled = !state.submitting, role = Role.Checkbox,
-                        onValueChange = { onToggle(line.id, episode.page.playbackUrl) })) {
+                        onValueChange = { onToggle(line.id, episode.page.selectionKey) })) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(episode.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
@@ -252,7 +253,7 @@ private fun EpisodeGrid(
 @Composable
 private fun SelectionFooter(state: SeriesPickerViewModel.UiState.Ready, compact: Boolean,
     onQuality: (VideoQuality) -> Unit, onSubmit: () -> Unit) {
-    val count = state.selection.urls.size
+    val count = state.selection.keys.size
     val selectedLine = state.catalog.lines.firstOrNull { it.id == state.selection.lineId }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
         val wide = maxWidth >= 580.dp

@@ -1,9 +1,11 @@
 package com.changyow.mediadler.ui.series
 
 import androidx.lifecycle.SavedStateHandle
+import com.changyow.mediadler.core.extract.SiteId
 import com.changyow.mediadler.core.model.AdRemovalPolicy
 import com.changyow.mediadler.core.model.AppSettings
 import com.changyow.mediadler.core.model.CatalogEpisode
+import com.changyow.mediadler.core.model.EmbeddedEpisodeId
 import com.changyow.mediadler.core.model.EpisodePage
 import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.PlaybackLine
@@ -69,11 +71,11 @@ class SeriesPickerViewModelTest {
         val swiped = ready(model)
         assertEquals(b.id, swiped.visibleLineId)
         assertEquals(a.id, swiped.selection.lineId)
-        assertEquals(2, swiped.selection.urls.size)
+        assertEquals(2, swiped.selection.keys.size)
         model.clearLine(b.id)
         assertEquals(swiped.selection, ready(model).selection)
         model.toggleEpisode(b.id, b.episodes[0].page.playbackUrl)
-        assertEquals(setOf(b.episodes[0].page.playbackUrl), ready(model).selection.urls)
+        assertEquals(setOf(b.episodes[0].page.playbackUrl), ready(model).selection.keys)
         assertEquals(b.id, ready(model).selection.lineId)
         assertTrue(queue.tasks.value.isEmpty())
     }
@@ -144,7 +146,7 @@ class SeriesPickerViewModelTest {
         } } as SeriesPickerViewModel.UiState.Ready
         assertFalse(failed.submitting)
         assertEquals(a.id, failed.selection.lineId)
-        assertEquals(3, failed.selection.urls.size)
+        assertEquals(3, failed.selection.keys.size)
         assertEquals(VideoQuality.P1080, failed.quality)
         assertTrue(store.records.isEmpty())
         store.fail = false
@@ -164,12 +166,47 @@ class SeriesPickerViewModelTest {
         val restored = ready(model(queue, handle))
         assertEquals(b.id, restored.visibleLineId)
         assertEquals(a.id, restored.selection.lineId)
-        assertEquals(2, restored.selection.urls.size)
+        assertEquals(2, restored.selection.keys.size)
         assertEquals(VideoQuality.P480, restored.quality)
         val changed = catalog.copy(lines = listOf(a.copy(episodes = a.episodes.drop(1))))
         val refreshed = ready(model(queue, handle) { Result.success(changed) })
         assertEquals(a.id, refreshed.visibleLineId)
-        assertEquals(setOf(a.episodes[1].page.playbackUrl), refreshed.selection.urls)
+        assertEquals(setOf(a.episodes[1].page.playbackUrl), refreshed.selection.keys)
+    }
+
+    @Test fun sharedPageChoicesSurviveLineAndEpisodeReorderingButNeverMoveToAReplacementWork() = runBlocking {
+        val url = "https://www.mvffm.net/drama/123/"
+        fun catalogFor(work: String, reversed: Boolean): SeriesCatalog {
+            val lines = listOf("推薦3", "推薦9").mapIndexed { index, name ->
+                val episodes = listOf("01", "02", "03").mapIndexed { order, label ->
+                    CatalogEpisode(label, EpisodePage(url, SourceKind.MOVIEFFM, catalogUrl = url, lineId = name,
+                        episodeNumber = label.toInt(), embedded = EmbeddedEpisodeId(SiteId.MOVIEFFM, work, name, label)), order)
+                }
+                PlaybackLine(name, name, index, if (reversed) episodes.reversed() else episodes)
+            }
+            return SeriesCatalog(url, url, SourceKind.MOVIEFFM, "測試", null, if (reversed) lines.reversed() else lines)
+        }
+        val store = Store()
+        val queue = queue(store)
+        val handle = SavedStateHandle()
+        val first = model(queue, handle) { Result.success(catalogFor("123", false)) }
+        val line = ready(first).catalog.lines.first()
+        for (episode in line.episodes.take(2)) first.toggleEpisode(line.id, episode.page.selectionKey)
+        first.showLine("推薦9")
+        first.chooseQuality(VideoQuality.P480)
+        val second = model(queue, handle) { Result.success(catalogFor("123", true)) }
+        val restored = ready(second)
+        assertEquals("推薦9", restored.visibleLineId)
+        assertEquals("推薦3", restored.selection.lineId)
+        assertEquals(2, restored.selection.keys.size)
+        assertEquals(VideoQuality.P480, restored.quality)
+        val replacement = model(queue, handle) { Result.success(catalogFor("456", true)) }
+        val changed = ready(replacement)
+        assertTrue(changed.selection.keys.isEmpty())
+        assertTrue(changed.submitError.orEmpty().contains("重新選擇"))
+        second.submit()
+        assertEquals(2, submitted(second).count)
+        assertEquals(listOf("01", "02"), store.records.map { (it.spec as QueuedSpec.Page).page.embedded?.episodeId })
     }
 
     @Test fun retryAfterMissingLinesOrEpisodesRestoresChoicesOnlyWhenSelectable() = runBlocking {
@@ -196,7 +233,7 @@ class SeriesPickerViewModelTest {
             model.retry()
         }
         val restored = ready(model)
-        assertEquals(a.episodes.map { it.page.playbackUrl }.toSet(), restored.selection.urls)
+        assertEquals(a.episodes.map { it.page.playbackUrl }.toSet(), restored.selection.keys)
         assertEquals(VideoQuality.P480, restored.quality)
         assertTrue(store.records.isEmpty())
     }

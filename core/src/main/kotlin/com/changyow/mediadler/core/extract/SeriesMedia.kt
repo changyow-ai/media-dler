@@ -14,6 +14,36 @@ private val titleTag = Regex("""<title\b[^>]*>(.*?)</title\s*>""", setOf(RegexOp
 internal fun pageTitle(html: String): String? =
     titleTag.find(html)?.groupValues?.get(1)?.let(::htmlText)?.takeIf { it.isNotBlank() }
 
+internal fun jsonBlockAt(text: String, offset: Int, open: Char, close: Char): String? {
+    val start = text.indexOfFirstFrom(offset) { !it.isWhitespace() }
+    if (start < 0 || text[start] != open) return null
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for (i in start until text.length) {
+        val c = text[i]
+        if (quoted) {
+            if (escaped) escaped = false else if (c == '\\') escaped = true else if (c == '"') quoted = false
+        } else when (c) {
+            '"' -> quoted = true
+            open -> depth++
+            close -> if (--depth == 0) return text.substring(start, i + 1)
+        }
+    }
+    return null
+}
+
+private inline fun String.indexOfFirstFrom(offset: Int, predicate: (Char) -> Boolean): Int {
+    for (i in offset until length) if (predicate(this[i])) return i
+    return -1
+}
+
+internal fun isDirectVideo(mediaUrl: String): Boolean {
+    val uri = runCatching { URI(mediaUrl) }.getOrNull()
+    return uri != null && uri.scheme in setOf("http", "https") && uri.host != null && uri.rawUserInfo == null &&
+        (uri.path.endsWith(".m3u8", true) || uri.path.endsWith(".mp4", true))
+}
+
 internal fun SitePage.directVideo(
     mediaUrl: String,
     mediaId: String,
@@ -26,9 +56,7 @@ internal fun SitePage.directVideo(
     fallbackTitle: String,
     thumbnail: String? = null,
 ): MediaItem {
-    val uri = runCatching { URI(mediaUrl) }.getOrNull()
-    check(uri != null && uri.scheme in setOf("http", "https") && uri.host != null && uri.rawUserInfo == null &&
-        (uri.path.endsWith(".m3u8", true) || uri.path.endsWith(".mp4", true))) {
+    check(isDirectVideo(mediaUrl)) {
         "${site.displayName} 這條線路未提供直接 HTTP 影片，請選擇其他播放線路"
     }
     val headers = mapOf("Referer" to referer, "User-Agent" to SpecialSources.USER_AGENT)
@@ -36,7 +64,7 @@ internal fun SitePage.directVideo(
     return MediaItem(
         sourceUrl = mediaUrl,
         playlistIndex = null,
-        id = "${site.mediaPrefix}_$mediaId",
+        id = qualifiedMediaId(mediaId),
         title = originalTitle ?: series ?: fallbackTitle,
         thumbnailUrl = thumbnail,
         durationSeconds = null,

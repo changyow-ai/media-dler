@@ -1,6 +1,22 @@
 package com.changyow.mediadler.core.model
 
+import com.changyow.mediadler.core.extract.SiteId
+import java.util.Base64
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable data class EmbeddedEpisodeId(
+    val site: SiteId,
+    val workId: String,
+    val lineId: String,
+    val episodeId: String,
+) {
+    @Transient val key: String = Base64.getUrlEncoder().withoutPadding().encodeToString(
+        Json.encodeToString(listOf(site.name, workId, lineId, episodeId)).toByteArray()
+    )
+}
 
 /** A durable episode reference; temporary stream URLs are deliberately absent. */
 @Serializable data class EpisodePage(
@@ -16,7 +32,10 @@ import kotlinx.serialization.Serializable
     val episodeNumber: Int? = null,
     val thumbnailUrl: String? = null,
     val metadataOverride: EpisodeMetadata? = null,
-)
+    val embedded: EmbeddedEpisodeId? = null,
+) {
+    val selectionKey: String get() = embedded?.key ?: playbackUrl
+}
 
 @Serializable sealed interface QueuedSpec {
     @Serializable data class Page(val page: EpisodePage, val selection: FormatSelection) : QueuedSpec

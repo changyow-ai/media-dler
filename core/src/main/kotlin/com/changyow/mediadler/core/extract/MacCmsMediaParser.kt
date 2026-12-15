@@ -18,7 +18,7 @@ object MacCmsMediaParser {
         val siteName = page.site.displayName
         val blocks = playerScripts.findAll(html).flatMap { script ->
             val body = script.groupValues[1]
-            assignment.findAll(body).map { jsonObjectAt(body, it.range.last + 1) }
+            assignment.findAll(body).map { jsonBlockAt(body, it.range.last + 1, '{', '}') }
         }.toList()
         val block = blocks.singleOrNull() ?: error("$siteName 播放資料缺失或不明確，請重新選擇集數")
         val data = runCatching { Json.parseToJsonElement(block) as? JsonObject }.getOrNull()
@@ -58,30 +58,6 @@ object MacCmsMediaParser {
 
     private fun JsonObject.text(name: String): String? = (get(name) as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.number(name: String): Int? = (get(name) as? JsonPrimitive)?.intOrNull
-
-    private fun jsonObjectAt(text: String, offset: Int): String? {
-        val start = text.indexOfFirstFrom(offset) { !it.isWhitespace() }
-        if (start < 0 || text[start] != '{') return null
-        var depth = 0
-        var quoted = false
-        var escaped = false
-        for (i in start until text.length) {
-            val c = text[i]
-            if (quoted) {
-                if (escaped) escaped = false else if (c == '\\') escaped = true else if (c == '"') quoted = false
-            } else when (c) {
-                '"' -> quoted = true
-                '{' -> depth++
-                '}' -> if (--depth == 0) return text.substring(start, i + 1)
-            }
-        }
-        return null
-    }
-
-    private inline fun String.indexOfFirstFrom(offset: Int, predicate: (Char) -> Boolean): Int {
-        for (i in offset until length) if (predicate(this[i])) return i
-        return -1
-    }
 
     /** MacCMS uses JavaScript unescape, which preserves '+' (unlike form URL decoding). */
     private fun unescape(value: String): String = Regex("""%(?:u([0-9a-fA-F]{4})|([0-9a-fA-F]{2}))""")

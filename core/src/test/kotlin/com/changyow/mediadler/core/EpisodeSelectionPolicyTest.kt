@@ -23,7 +23,7 @@ class EpisodeSelectionPolicyTest {
     @Test fun selectionMovesOnlyOnExplicitPositiveSelectionAndTogglesOffToEmpty() {
         val first = EpisodeSelectionPolicy.toggle(Selection(), a, a.episodes[0].page.playbackUrl)
         val both = EpisodeSelectionPolicy.toggle(first, a, a.episodes[1].page.playbackUrl)
-        assertEquals(2, both.urls.size)
+        assertEquals(2, both.keys.size)
         // Viewing is deliberately not an input to this policy; clearing the visible B page also leaves A intact.
         assertEquals(both, EpisodeSelectionPolicy.clearLine(both, b.id))
         val switched = EpisodeSelectionPolicy.toggle(both, b, b.episodes[0].page.playbackUrl)
@@ -55,7 +55,7 @@ class EpisodeSelectionPolicyTest {
 
     @Test fun restoredSelectionDropsRemovedUrlsAndMissingLinesWithoutInventingChoices() {
         val selected = Selection(a.id, setOf(a.episodes[0].page.playbackUrl, "removed"))
-        assertEquals(setOf(a.episodes[0].page.playbackUrl), EpisodeSelectionPolicy.validate(catalog, selected).urls)
+        assertEquals(setOf(a.episodes[0].page.playbackUrl), EpisodeSelectionPolicy.validate(catalog, selected).keys)
         assertNull(EpisodeSelectionPolicy.validate(catalog.copy(lines = listOf(b)), selected).lineId)
         assertEquals(emptyList(), EpisodeSelectionPolicy.orderedPages(catalog, Selection()))
     }
