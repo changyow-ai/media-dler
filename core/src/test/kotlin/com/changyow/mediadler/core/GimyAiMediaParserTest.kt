@@ -12,7 +12,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class GimyAiMediaParserTest {
-    private val page = "https://gimyai.tw/play/916639-1-1.html"
+    private val page = checkNotNull(SpecialSources.playbackOrNull("https://gimyai.tw/play/916639-1-1.html"))
     // Reduced observed player_aaaa shape; CDN addresses are replaced with stable fixtures.
     private val html = """<title>Doctor X：白色黑手黨時代 第01集線上看 - Gimy 劇迷</title>
         <meta property="og:image" content="https://images.example/poster.webp">
@@ -23,24 +23,24 @@ class GimyAiMediaParserTest {
           "from":"xiguam3u8","id":"916639","sid":1,"nid":1};var player_data=player_aaaa;</script>"""
 
     @Test fun observedStaticPlayerResolvesCurrentEpisodeWithGimyIdentityAndHeaders() {
-        val original = "$page?share=original"
+        val original = "${page.url}?share=original"
         val item = MacCmsMediaParser.parse(html, page, original)
         assertEquals("https://cdn.example/current/index.m3u8?token=a+b", item.sourceUrl)
         assertEquals("gimy_916639_1_1", item.id)
         assertEquals(SourceKind.GIMY, item.source.kind)
         assertEquals(original, item.source.originalUrl)
-        assertEquals(page, item.source.pageUrl)
+        assertEquals(page.url, item.source.pageUrl)
         assertEquals("Doctor X：白色黑手黨時代", item.seriesTitle)
         assertEquals(1, item.episodeNumber)
         assertEquals(DownloadTarget.DIRECT, item.downloadTarget)
-        assertEquals(page, item.httpHeaders["Referer"])
+        assertEquals(page.url, item.httpHeaders["Referer"])
         assertEquals(SpecialSources.USER_AGENT, item.httpHeaders["User-Agent"])
         assertEquals(item.sourceUrl, item.formats.single().resource?.url)
     }
 
     @Test fun newPlaybackPagesUseTheSpecialEpisodeQueueAndStrictUrlBoundaries() {
-        assertEquals(SourceKind.GIMY, SpecialSources.episodePageOrNull(page)?.kind)
-        assertEquals("916639", SpecialSources.playbackOrNull(page)?.id)
+        assertEquals(SourceKind.GIMY, SpecialSources.episodePageOrNull(page.url)?.kind)
+        assertEquals("916639", SpecialSources.playbackOrNull(page.url)?.id)
         assertNotNull(SpecialSources.catalogOrNull("https://WWW.GIMYAI.TW:443/detail/916639.html?share=1"))
         for (url in listOf(
             "http://gimyai.tw/play/916639-1-1.html", "https://gimyai.tw.evil.example/play/916639-1-1.html",

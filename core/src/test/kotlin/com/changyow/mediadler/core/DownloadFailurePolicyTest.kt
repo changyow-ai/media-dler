@@ -37,6 +37,14 @@ class DownloadFailurePolicyTest {
         }
     }
 
+    @Test fun retainedMediaMismatchExplainsTheFailureWithoutAssumingAnAdMode() {
+        val error = IOException("下載程序失敗（exit 1）\nERROR: media-dler weighted HLS: " +
+            "Retained media validation failed: retained_duration_mismatch\n")
+        val message = DownloadFailurePolicy.sourceFailureMessage(error)
+        assertTrue("時長" in message)
+        assertFalse("weighted" in message)
+    }
+
     @Test fun storageAndProcessingErrorsKeepTheirOwnMessages() {
         val storage = LowStorageException()
         assertEquals(storage.message, DownloadFailurePolicy.sourceFailureMessage(storage))

@@ -46,13 +46,20 @@ class SitePage internal constructor(
     fun matchesVideo(item: MediaItem): Boolean =
         !item.isImage && item.source.kind == site.kind && matches(item.source.pageUrl)
 
-    fun matches(url: String): Boolean {
-        val other = SpecialSources.pageOrNull(url) ?: return false
-        return site == other.site && type == other.type && path == other.path
+    fun matchingPage(url: String): SitePage? {
+        if (url == this.url) return this
+        return SpecialSources.pageOrNull(url)?.takeIf { site == it.site && type == it.type && path == it.path }
     }
+
+    fun matches(url: String): Boolean = matchingPage(url) != null
 }
 
 class EpisodeTarget internal constructor(val page: SitePage, val episode: EpisodePage) {
+    data class Key(val site: SiteId, val work: String, val line: String, val episode: String?)
+
+    val key: Key get() = Key(page.site.id, episode.embedded?.workId ?: page.path,
+        episode.lineId ?: page.playbackLineId, episode.embedded?.episodeId)
+
     fun matchesVideo(item: MediaItem): Boolean {
         if (!page.matchesVideo(item)) return false
         val id = episode.embedded ?: return true

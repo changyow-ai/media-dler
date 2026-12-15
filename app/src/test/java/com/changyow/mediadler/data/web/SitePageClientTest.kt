@@ -34,6 +34,12 @@ class SitePageClientTest {
         serverFailures.firstOrNull()?.let { throw AssertionError("Fixture server failed", it) }
     }
 
+    @Test fun internalFailuresEscapeTheSiteRequestBoundary() {
+        assertFailsWith<IllegalStateException> {
+            runBlocking { siteRequest<Unit> { error("internal") } }
+        }
+    }
+
     @Test fun followsPermittedRelativeRedirectAndReadsUtf8WithRequestHeaders() = runBlocking {
         val html = "<html>劇集目錄：第十集</html>"
         val base = startServer { exchange ->

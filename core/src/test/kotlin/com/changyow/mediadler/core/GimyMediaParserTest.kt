@@ -16,8 +16,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class GimyMediaParserTest {
-    private val page = "https://gimytv.io/eps/202561679-2.html"
-    private val frame = "https://gimytv.io/_watch/2037949"
+    private val page = checkNotNull(SpecialSources.playbackOrNull("https://gimytv.io/eps/202561679-2.html"))
+    private val frame = checkNotNull(SpecialSources.playerOrNull("https://gimytv.io/_watch/2037949"))
     // Reduced public page structure sampled from the actual episode; no expiring CDN address.
     private val html = """<title>人來寶 Man Vs Baby 第02集 - Gimy TV 劇迷線上看</title>
         <h1 class="hidden-xs-"><a href="/voddetail2/202561679.html">人來寶線上看</a> - 第02集</h1>
@@ -30,28 +30,27 @@ class GimyMediaParserTest {
         </script>"""
 
     @Test fun observedPageAndIframeResolveWithHeadersAndStableIdentity() {
-        assertEquals(frame, DPlayerMediaParser.playerFrame(html, page).url)
+        assertEquals(frame.url, DPlayerMediaParser.playerFrame(html, page).url)
         val original = "https://gimytw.cc/eps/202561679-2.html"
         val item = DPlayerMediaParser.parse(html, player(), page, frame, original)
-        assertEquals(SourceContext(original, page, SourceKind.GIMY), item.source)
+        assertEquals(SourceContext(original, page.url, SourceKind.GIMY), item.source)
         assertEquals("人來寶", item.seriesTitle)
         assertEquals(2, item.episodeNumber)
         assertNull(item.seasonNumber)
         assertEquals("人來寶 Man Vs Baby 第02集 - Gimy TV 劇迷線上看", item.originalTitle)
         assertEquals("https://cdn.example/video/index.m3u8?token=a+b", item.sourceUrl)
         val plan = DownloadPlanner.plan(DownloadRequest(item, FormatSelection.BestVideo))
-        assertEquals(frame, plan.resource.httpHeaders["Referer"])
+        assertEquals(frame.url, plan.resource.httpHeaders["Referer"])
         assertEquals(SpecialSources.USER_AGENT, plan.resource.httpHeaders["User-Agent"])
     }
 
     @Test fun redirectsCanChangeAliasesButCannotSubstituteTheTitleEpisodeOrPlayer() {
-        val playback = assertNotNull(SpecialSources.playbackOrNull(page))
-        assertTrue(playback.matches("https://gimytw.cc/eps/202561679-2.html?share=x"))
-        assertFalse(playback.matches("https://gimytw.cc/eps/202561679-1.html"))
-        assertFalse(playback.matches("https://gimyai.tw/play/202561679-1-2.html"))
-        val target = assertNotNull(SpecialSources.playerOrNull(frame))
-        assertTrue(target.matches("https://gimytw.cc/_watch/2037949/"))
-        assertFalse(target.matches("https://gimytv.io/_watch/2037950"))
+        val alias = "https://gimytw.cc/eps/202561679-2.html?share=x"
+        assertEquals(alias, assertNotNull(page.matchingPage(alias)).url)
+        assertFalse(page.matches("https://gimytw.cc/eps/202561679-1.html"))
+        assertFalse(page.matches("https://gimyai.tw/play/202561679-1-2.html"))
+        assertTrue(frame.matches("https://gimytw.cc/_watch/2037949/"))
+        assertFalse(frame.matches("https://gimytv.io/_watch/2037950"))
         assertFailsWith<IllegalStateException> {
             DPlayerMediaParser.parse(html.replace("/voddetail2/202561679", "/voddetail2/999"), player(), page, frame)
         }
@@ -105,7 +104,7 @@ class GimyMediaParserTest {
     }
 
     @Test fun knownHostsSupportAliasRedirectsButNotLookalikesOrNonPlaybackPages() {
-        for (url in listOf(page, "https://gimytw.cc/eps/202561679-2.html", "https://WWW.GIMYTV.IO/eps/202561679-yu-gao-pian.html?share=1")) {
+        for (url in listOf(page.url, "https://gimytw.cc/eps/202561679-2.html", "https://WWW.GIMYTV.IO/eps/202561679-yu-gao-pian.html?share=1")) {
             assertNotNull(SpecialSources.siteOrNull(url))
             assertEquals("202561679", SpecialSources.playbackOrNull(url)?.id)
         }
@@ -113,7 +112,7 @@ class GimyMediaParserTest {
             assertNull(SpecialSources.siteOrNull(url))
         }
         assertNull(SpecialSources.playbackOrNull("https://gimytv.io/voddetail2/202561679.html")?.id)
-        assertNotNull(SpecialSources.playerOrNull(frame))
+        assertNotNull(SpecialSources.playerOrNull(frame.url))
         assertNull(SpecialSources.playerOrNull("https://cdn.example/_watch/2037949"))
     }
 }

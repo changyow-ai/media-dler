@@ -15,8 +15,9 @@ object SeriesCatalogParser {
 
     private data class Line(val id: String, val name: String, val body: String)
 
-    fun parse(html: String, pageUrl: String, originalUrl: String = pageUrl): SeriesCatalog {
-        val page = SpecialSources.catalogOrNull(pageUrl) ?: error("請分享支援的影片首頁網址")
+    fun parse(html: String, page: SitePage, originalUrl: String = page.url): SeriesCatalog {
+        require(page.type == PageType.CATALOG)
+        val pageUrl = page.url
         val clean = html.replace(Regex("""<!--.*?-->""", flags), "")
             .replace(Regex("""<(script|style)\b[^>]*>.*?</\1\s*>""", flags), "")
         val series = Regex("""<h1\b[^>]*>(.*?)</h1\s*>""", flags).find(clean)?.groupValues?.get(1)
@@ -45,7 +46,7 @@ object SeriesCatalogParser {
             }
         }
         val lines = rawLines.mapIndexed { lineOrder, (lineId, lineName, body) ->
-            check(!Regex("""<ul\b""", RegexOption.IGNORE_CASE).containsMatchIn(body)) { "播放清單結構已變更，請稍後重試" }
+            checkPage(!Regex("""<ul\b""", RegexOption.IGNORE_CASE).containsMatchIn(body)) { "播放清單結構已變更，請稍後重試" }
             val result = linkedMapOf<String, CatalogEpisode>()
             val numbers = mutableSetOf<Int>()
             anchors.findAll(body).forEachIndexed { order, link ->
@@ -61,10 +62,10 @@ object SeriesCatalogParser {
                 val key = target.path
                 val previous = result[key]
                 if (previous != null) {
-                    check(previous.label == label || number != null && previous.page.episodeNumber == number) { "播放清單有重複且不一致的集數，請重新整理首頁" }
+                    checkPage(previous.label == label || number != null && previous.page.episodeNumber == number) { "播放清單有重複且不一致的集數，請重新整理首頁" }
                     return@forEachIndexed
                 }
-                check(number == null || numbers.add(number)) { "同一線路有不明確的重複集數，請選擇其他線路" }
+                checkPage(number == null || numbers.add(number)) { "同一線路有不明確的重複集數，請選擇其他線路" }
                 result[key] = CatalogEpisode(label, EpisodePage(
                     playbackUrl = url, kind = kind, originalUrl = url, catalogUrl = pageUrl,
                     lineId = lineId, lineName = lineName, title = "$title $label", seriesTitle = series,
@@ -74,7 +75,7 @@ object SeriesCatalogParser {
             PlaybackLine(lineId, lineName, lineOrder, result.values.toList())
         }
 
-        check(lines.any { it.episodes.isNotEmpty() }) { "這個影片首頁目前沒有可選集數，請稍後重試" }
+        checkPage(lines.any { it.episodes.isNotEmpty() }) { "這個影片首頁目前沒有可選集數，請稍後重試" }
         return SeriesCatalog(originalUrl, pageUrl, kind, title, thumbnail, lines)
     }
 
@@ -88,16 +89,16 @@ object SeriesCatalogParser {
             document.select("a[data-toggle=tab]").forEach { link ->
                 val id = Regex("""#playlist(\d+)""").matchEntire(link.attr("href"))?.groupValues?.get(1) ?: return@forEach
                 val name = link.text().ifBlank { "線路 $id" }
-                check(lines[id] == null || lines[id] == name) { "$site 線路名稱重複且不一致" }
+                checkPage(lines[id] == null || lines[id] == name) { "$site 線路名稱重複且不一致" }
                 lines[id] = name
             }
         }
-        check(lines.isNotEmpty() && byId.values.all { it.size == 1 }) { "$site 播放線路資料缺失或不明確" }
+        checkPage(lines.isNotEmpty() && byId.values.all { it.size == 1 }) { "$site 播放線路資料缺失或不明確" }
         return lines.entries.map { (id, name) ->
-            check(id.toIntOrNull()?.let { it > 0 } == true) { "$site 線路編號無法辨識" }
-            val block = byId[id]?.singleOrNull() ?: error("$site 的 $name 清單缺失，請重新整理首頁")
+            checkPage(id.toIntOrNull()?.let { it > 0 } == true) { "$site 線路編號無法辨識" }
+            val block = byId[id]?.singleOrNull() ?: throw SitePageException("$site 的 $name 清單缺失，請重新整理首頁")
             val list = block.children().dropWhile { it.normalName() == "p" }.singleOrNull()
-            check(list != null && list.`is`("ul.myui-content__list")) { "$site 播放清單結構已變更" }
+            if (list == null || !list.`is`("ul.myui-content__list")) throw SitePageException("$site 播放清單結構已變更")
             Line(id, name, list.html())
         }
     }
@@ -106,12 +107,12 @@ object SeriesCatalogParser {
         val routes = Regex("""<(div|h3)\b[^>]*class=["']route-title["'][^>]*>(.*?)</\1\s*>\s*<div\b([^>]*)>(.*?)</div\s*>""", flags)
             .findAll(clean).toList()
         val seen = mutableSetOf<String>()
-        check(routes.isNotEmpty()) { "$site 首頁播放清單缺失，請稍後重試" }
+        checkPage(routes.isNotEmpty()) { "$site 首頁播放清單缺失，請稍後重試" }
         return routes.map { route ->
             val attributes = htmlAttributes(route.groupValues[3])
             val id = attributes["data-route-sid"]?.takeIf { it.toIntOrNull()?.let { n -> n > 0 } == true }
-                ?: error("$site 線路編號無法辨識")
-            check("episodes-route" in attributes["class"].orEmpty().split(Regex("\\s+")) && seen.add(id)) {
+                ?: throw SitePageException("$site 線路編號無法辨識")
+            checkPage("episodes-route" in attributes["class"].orEmpty().split(Regex("\\s+")) && seen.add(id)) {
                 "$site 播放線路資料缺失或不明確"
             }
             val name = htmlText(route.groupValues[2].replace(Regex("""<span\b[^>]*class=["']hd["'][^>]*>.*?</span\s*>""", flags), ""))
@@ -125,7 +126,7 @@ object SeriesCatalogParser {
             "playlist" in htmlAttributes(it.groupValues[1])["class"].orEmpty().split(Regex("\\s+")) &&
                 htmlAttributes(it.groupValues[2])["id"]?.matches(Regex("con_playlist_\\d+")) == true
         }.toList()
-        check(blocks.size == 1) { "$site 首頁播放清單缺失或線路結構已變更，請分享單集播放頁" }
+        checkPage(blocks.size == 1) { "$site 首頁播放清單缺失或線路結構已變更，請分享單集播放頁" }
         val header = Regex("""<div\b[^>]*class=["'][^"']*details-play-title[^"']*["'][^>]*>(.*?)</div\s*>""", flags)
             .find(clean)?.groupValues?.get(1)
         val name = header?.let { anchors.find(it)?.groupValues?.get(2)?.let(::htmlText) }?.takeIf { it.isNotBlank() } ?: "在線播放"

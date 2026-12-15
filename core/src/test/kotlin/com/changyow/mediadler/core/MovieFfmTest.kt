@@ -16,8 +16,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MovieFfmTest {
-    private val drama = "https://www.mvffm.net/drama/430401/"
-    private val film = "https://www.mvffm.net/movies/hidden-murder/"
+    private val drama = checkNotNull(SpecialSources.catalogOrNull("https://www.mvffm.net/drama/430401/"))
+    private val film = checkNotNull(SpecialSources.catalogOrNull("https://www.mvffm.net/movies/hidden-murder/"))
     private fun fixture(name: String) = checkNotNull(javaClass.getResource("/catalog/movieffm/$name.html")).readText()
 
     @Test fun searchesOnlySupportedResultsAndFollowsOnlyTheNextPageOfTheSameQuery() {
@@ -66,16 +66,16 @@ class MovieFfmTest {
         val selection = EpisodeSelectionPolicy.selectAll(first.lines.first())
         val pages = EpisodeSelectionPolicy.orderedPages(second, selection)
         assertEquals(listOf(1, 2), pages.map { it.episodeNumber })
-        assertTrue(pages.all { it.playbackUrl == drama && it.lineId == "推薦3" })
-        assertEquals(SeriesAdPolicy.MOVIEFFM, SpecialSources.sourceSite(first.kind, drama)?.ads)
-        assertNull(SpecialSources.episodePageOrNull(drama))
+        assertTrue(pages.all { it.playbackUrl == drama.url && it.lineId == "推薦3" })
+        assertEquals(SeriesAdPolicy.MOVIEFFM, SpecialSources.sourceSite(first.kind, drama.url)?.ads)
+        assertNull(SpecialSources.episodePageOrNull(drama.url))
         for (line in first.lines) {
             for (entry in line.episodes) {
                 val target = checkNotNull(SpecialSources.episodeTarget(entry.page))
                 val original = VideoUrlsParser.resolve(fixture("drama-original"), drama, target)
                 val reordered = VideoUrlsParser.resolve(fixture("drama-reorder"), drama, target)
                 assertEquals(original, reordered)
-                assertEquals(drama, reordered.httpHeaders["Referer"])
+                assertEquals(drama.url, reordered.httpHeaders["Referer"])
                 assertEquals(entry.label, entry.page.embedded?.episodeId)
                 assertEquals("430401", entry.page.embedded?.workId)
                 assertEquals("https://media.example/${2 * line.sourceOrder + entry.sourceOrder + 1}.m3u8", reordered.sourceUrl)

@@ -98,50 +98,85 @@ class SeriesSearchRequest(
     private fun htmlPage(html: String, finalUrl: String, format: SearchFormat): SearchPage {
         val document = Jsoup.parse(html, Parser.htmlParser().setTrackPosition(format == SearchFormat.MYUI_SIMPLIFIED))
         val cards = document.select(format.cards)
-        val total = if (format == SearchFormat.DETAILS) {
-            document.selectFirst("#total")?.text()?.toIntOrNull()?.takeIf { it >= 0 } ?: invalidPage()
-        } else null
-        if (format == SearchFormat.POSTERS && !Regex("搜[尋索]").containsMatchIn(document.select("title, main h1").text())) {
-            invalidPage()
-        }
-        if (cards.isEmpty()) {
-            val empty = when (format) {
-                SearchFormat.DETAILS -> total == 0 && document.getElementById("content") != null
-                SearchFormat.MYUI -> document.getElementById("searchList") != null &&
-                    document.select("h4").any { it.text().startsWith("沒有找到您想要的結果") }
-                SearchFormat.MYUI_SIMPLIFIED -> {
-                    val list = document.select("#searchList").singleOrNull()
-                    list != null && list.`is`("ul.myui-vodlist__media") && !list.endSourceRange().isImplicit &&
-                        list.childrenSize() == 0 && list.text().isEmpty() &&
-                        document.select("h3.title").any { it.wholeText() == "与 “$term” 相关的搜索结果" }
-                }
-                SearchFormat.RESULT_ITEMS -> document.select(".search-page .no-result h2")
-                    .any { it.text().startsWith("找不到相應內容") }
-                SearchFormat.POSTERS -> document.select("main .page-empty, main .empty-state").any {
-                    it.text().contains("沒有找到") || it.text().contains("找不到")
+        val read = (cursor?.read ?: 0) + cards.size
+        val next: String?
+        var total: Int? = null
+        val items = when (format) {
+            SearchFormat.DETAILS -> {
+                total = document.selectFirst("#total")?.text()?.toIntOrNull()?.takeIf { it >= 0 } ?: invalidPage()
+                if (cards.isEmpty()) return emptyPage(total == 0 && document.getElementById("content") != null, total)
+                if (total == 0) invalidPage()
+                next = if (read < total) {
+                    finalUrl.toHttpUrl().newBuilder().setQueryParameter("page", (page + 1).toString()).build().toString()
+                } else null
+                cards.mapNotNull { card ->
+                    val link = card.selectFirst("a.video-pic[href]") ?: return@mapNotNull null
+                    val fields = card.select(".details-info .info > li")
+                    val title = fields.first()?.selectFirst("a")?.text() ?: return@mapNotNull null
+                    fun field(label: String) = fields.firstOrNull { it.firstElementChild()?.text() == label }
+                        ?.text()?.removePrefix(label)?.trim()
+                    item(finalUrl, link, title, link.attr("data-original"), field("年代："), field("類型："), field("狀態："))
                 }
             }
-            if (!empty) invalidPage()
-            return SearchPage(emptyList(), total = total)
-        }
-        val items = cards.mapNotNull { item(it, finalUrl, format) }.distinctBy { it.id }
-        if (items.isEmpty() || total == 0) invalidPage()
-        val read = (cursor?.read ?: 0) + cards.size
-        val next = when (format) {
-            SearchFormat.DETAILS -> if (read < checkNotNull(total)) {
-                finalUrl.toHttpUrl().newBuilder().setQueryParameter("page", (page + 1).toString()).build().toString()
-            } else null
-            SearchFormat.MYUI -> nextLink(document, finalUrl)
-            SearchFormat.MYUI_SIMPLIFIED -> null
-            SearchFormat.RESULT_ITEMS -> document.selectFirst(".pagination")
-                ?.takeIf { it.selectFirst(".current")?.text()?.toIntOrNull() == page }
-                ?.select("a.inactive[href]")?.singleOrNull { it.text().toIntOrNull() == page + 1 }
-                ?.let { resolveHttpUrl(finalUrl, it.attr("href")) }
-            SearchFormat.POSTERS -> document.selectFirst(".pager a[rel=next]")?.attr("href")
-                ?.let { resolveHttpUrl(finalUrl, it) }
-        }
+            SearchFormat.MYUI, SearchFormat.MYUI_SIMPLIFIED -> {
+                val simplified = format == SearchFormat.MYUI_SIMPLIFIED
+                if (cards.isEmpty()) {
+                    return emptyPage(if (simplified) {
+                        val list = document.select("#searchList").singleOrNull()
+                        list != null && list.`is`("ul.myui-vodlist__media") && !list.endSourceRange().isImplicit &&
+                            list.childrenSize() == 0 && list.text().isEmpty() &&
+                            document.select("h3.title").any { it.wholeText() == "与 “$term” 相关的搜索结果" }
+                    } else {
+                        document.getElementById("searchList") != null && document.select("h4").any { it.text().startsWith("沒有找到您想要的結果") }
+                    })
+                }
+                next = if (simplified) null else nextLink(document, finalUrl)
+                cards.mapNotNull { card ->
+                    val link = card.selectFirst("a.myui-vodlist__thumb[href]") ?: return@mapNotNull null
+                    val labels = card.select(".detail p span")
+                    fun field(label: String) = (labels.firstOrNull { it.text() == label }?.nextSibling() as? TextNode)
+                        ?.text()?.trim()
+                    item(finalUrl, link, link.attr("title").trim(), link.attr("data-original"),
+                        field("年份："), field(if (simplified) "分类：" else "分類："), link.selectFirst(".pic-text")?.text())
+                }
+            }
+            SearchFormat.RESULT_ITEMS -> {
+                if (cards.isEmpty()) return emptyPage(document.select(".search-page .no-result h2")
+                    .any { it.text().startsWith("找不到相應內容") })
+                next = document.selectFirst(".pagination")
+                    ?.takeIf { it.selectFirst(".current")?.text()?.toIntOrNull() == page }
+                    ?.select("a.inactive[href]")?.singleOrNull { it.text().toIntOrNull() == page + 1 }
+                    ?.let { resolveHttpUrl(finalUrl, it.attr("href")) }
+                cards.mapNotNull { card ->
+                    val link = card.selectFirst(".details .title a[href]") ?: return@mapNotNull null
+                    val year = card.select(".meta .dbl").firstOrNull { it.text().matches(Regex("\\d{4}")) }?.text()
+                    item(finalUrl, link, link.text(), card.selectFirst(".thumbnail img")?.attr("src"),
+                        year, card.selectFirst(".thumbnail span")?.text(), null)
+                }
+            }
+            SearchFormat.POSTERS -> {
+                if (!Regex("搜[尋索]").containsMatchIn(document.select("title, main h1").text())) invalidPage()
+                if (cards.isEmpty()) return emptyPage(document.select("main .page-empty, main .empty-state").any {
+                    it.text().contains("沒有找到") || it.text().contains("找不到")
+                })
+                next = document.selectFirst(".pager a[rel=next]")?.attr("href")?.let { resolveHttpUrl(finalUrl, it) }
+                cards.mapNotNull { card ->
+                    val link = card.selectFirst(".poster__title a[href]") ?: return@mapNotNull null
+                    val meta = card.selectFirst(".poster__meta")?.text()?.split(" · ")
+                    val year = meta?.getOrNull(1)?.takeIf { it.matches(Regex("\\d{4}")) }
+                    item(finalUrl, link, link.text(), card.selectFirst(".poster__thumb img")?.attr("src"),
+                        year, if (year == null) null else meta.first(), card.selectFirst(".poster__status")?.text())
+                }
+            }
+        }.distinctBy { it.id }
+        if (items.isEmpty()) invalidPage()
         val nextCursor = next?.takeIf { matchesPage(it, page + 1) }?.let { SearchCursor(it, page + 1, read) }
         return SearchPage(items, nextCursor, total)
+    }
+
+    private fun emptyPage(confirmed: Boolean, total: Int? = null): SearchPage {
+        if (!confirmed) invalidPage()
+        return SearchPage(emptyList(), total = total)
     }
 
     private fun nextLink(document: Document, base: String): String? {
@@ -156,54 +191,10 @@ class SeriesSearchRequest(
         return resolveHttpUrl(base, link.attr("href"))
     }
 
-    private fun item(card: Element, base: String, format: SearchFormat): SearchItem? {
-        val link: Element
-        val title: String
-        val thumbnail: String?
-        val year: String?
-        val genre: String?
-        val progress: String?
-        when (format) {
-            SearchFormat.DETAILS -> {
-                link = card.selectFirst("a.video-pic[href]") ?: return null
-                val fields = card.select(".details-info .info > li")
-                title = fields.first()?.selectFirst("a")?.text() ?: return null
-                thumbnail = link.attr("data-original")
-                fun field(label: String) = fields.firstOrNull { it.firstElementChild()?.text() == label }
-                    ?.text()?.removePrefix(label)?.trim()
-                year = field("年代：")
-                genre = field("類型：")
-                progress = field("狀態：")
-            }
-            SearchFormat.MYUI, SearchFormat.MYUI_SIMPLIFIED -> {
-                link = card.selectFirst("a.myui-vodlist__thumb[href]") ?: return null
-                title = link.attr("title").trim()
-                thumbnail = link.attr("data-original")
-                val labels = card.select(".detail p span")
-                fun field(label: String) = (labels.firstOrNull { it.text() == label }?.nextSibling() as? TextNode)
-                    ?.text()?.trim()
-                year = field("年份：")
-                genre = field(if (format == SearchFormat.MYUI_SIMPLIFIED) "分类：" else "分類：")
-                progress = link.selectFirst(".pic-text")?.text()
-            }
-            SearchFormat.RESULT_ITEMS -> {
-                link = card.selectFirst(".details .title a[href]") ?: return null
-                title = link.text()
-                thumbnail = card.selectFirst(".thumbnail img")?.attr("src")
-                year = card.select(".meta .dbl").firstOrNull { it.text().matches(Regex("\\d{4}")) }?.text()
-                genre = card.selectFirst(".thumbnail span")?.text()
-                progress = null
-            }
-            SearchFormat.POSTERS -> {
-                link = card.selectFirst(".poster__title a[href]") ?: return null
-                title = link.text()
-                thumbnail = card.selectFirst(".poster__thumb img")?.attr("src")
-                val meta = card.selectFirst(".poster__meta")?.text()?.split(" · ")
-                year = meta?.getOrNull(1)?.takeIf { it.matches(Regex("\\d{4}")) }
-                genre = if (year == null) null else meta.first()
-                progress = card.selectFirst(".poster__status")?.text()
-            }
-        }
+    private fun item(
+        base: String, link: Element, title: String, thumbnail: String?,
+        year: String?, genre: String?, progress: String?,
+    ): SearchItem? {
         if (title.isBlank()) return null
         val target = resolveHttpUrl(base, link.attr("href"))?.let(SpecialSources::catalogOrNull) ?: return null
         if (target.site != site) return null

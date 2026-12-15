@@ -24,7 +24,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class EightMapleMediaParserTest {
-    private val page = "https://play.8maple.st/play/OD4C-2-4.html"
+    private val page = checkNotNull(SpecialSources.playbackOrNull("https://play.8maple.st/play/OD4C-2-4.html"))
     private val stream = "https://unrelated-cdn.example/2026/master.m3u8?token=runtime"
     // Minimal structure observed on the requested page; no expired production stream is bundled.
     private val player = Json.parseToJsonElement("""{
@@ -47,7 +47,7 @@ class EightMapleMediaParserTest {
     @Test fun observedPlayerShapeResolvesOneVideoWithIdentityHeadersAndEpisode() {
         val original = "https://8maple.st/play/OD4C-2-4.html?share=1"
         val item = MacCmsMediaParser.parse(html(), page, original)
-        assertEquals(SourceContext(original, page, SourceKind.EIGHT_MAPLE), item.source)
+        assertEquals(SourceContext(original, page.url, SourceKind.EIGHT_MAPLE), item.source)
         assertEquals(DownloadTarget.DIRECT, item.downloadTarget)
         assertEquals(stream, item.sourceUrl)
         assertNull(item.playlistIndex)
@@ -57,7 +57,7 @@ class EightMapleMediaParserTest {
         assertEquals(4, item.episodeNumber)
         assertNull(item.seasonNumber)
         assertEquals("https://images.example/cover.jpg?a=1&b=2", item.thumbnailUrl)
-        assertEquals(page, item.httpHeaders["Referer"])
+        assertEquals(page.url, item.httpHeaders["Referer"])
         assertEquals(SpecialSources.USER_AGENT, item.httpHeaders["User-Agent"])
         val plan = DownloadPlanner.plan(DownloadRequest(item, FormatSelection.BestVideo))
         assertEquals(item.formats.single().resource, plan.resource)
@@ -134,7 +134,7 @@ class EightMapleMediaParserTest {
     }
 
     @Test fun onlyKnownSiteHostsAndSinglePlaybackPagesAreAccepted() {
-        for (url in listOf(page, "https://8maple.st/play/hweC-2-5.html", "https://WWW.8MAPLE.ST/play/OD4C-2-4.html?share=1#player")) {
+        for (url in listOf(page.url, "https://8maple.st/play/hweC-2-5.html", "https://WWW.8MAPLE.ST/play/OD4C-2-4.html?share=1#player")) {
             assertNotNull(SpecialSources.siteOrNull(url))
             assertNotNull(SpecialSources.playbackOrNull(url))
         }

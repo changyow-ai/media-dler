@@ -554,16 +554,19 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(task.sourceUrl))) }
                                 .onFailure { Toast.makeText(context, "無法開啟原始網頁", Toast.LENGTH_SHORT).show() }
                         })
-                        DropdownMenuItem(text = { Text("手動選擇格式") }, enabled = !busy, onClick = {
+                        val reselect = SpecialSources.catalogOrNull(menuTask.pageUrl) != null
+                        DropdownMenuItem(text = { Text(if (reselect) "重新選集" else "手動選擇格式") }, enabled = !busy, onClick = {
                             showMenu = false
                             context.startActivity(Intent(context, ShareReceiverActivity::class.java)
                                 .putExtra(Intent.EXTRA_TEXT, task.pageUrl)
-                                .putExtra(ShareReceiverActivity.EXTRA_MANUAL_PICKER, true))
+                                .putExtra(ShareReceiverActivity.EXTRA_MANUAL_PICKER, !reselect))
                         })
-                        DropdownMenuItem(text = { Text("轉文字") }, enabled = !busy && transcriptSourceFor(task) != null, onClick = {
-                            showMenu = false
-                            transcribeTask(context, task)
-                        })
+                        if (!reselect || menuTask.hasDownloadedFile) {
+                            DropdownMenuItem(text = { Text("轉文字") }, enabled = !busy && transcriptSourceFor(task) != null, onClick = {
+                                showMenu = false
+                                transcribeTask(context, task)
+                            })
+                        }
                         if (menuTask.sourceKind != SourceKind.GENERAL) {
                             DropdownMenuItem(text = { Text("修正劇集資料") }, enabled = !busy && !task.status.isActive,
                                 onClick = { showMenu = false; onEdit() })

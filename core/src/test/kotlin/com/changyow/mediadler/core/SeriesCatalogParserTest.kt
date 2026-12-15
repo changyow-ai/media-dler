@@ -12,16 +12,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeriesCatalogParserTest {
-    private val eightMapleUrl = "https://8maple.st/video/5uYC.html"
-    private val gimyUrl = "https://gimytv.io/voddetail2/202561679.html"
+    private val eightMaplePage = checkNotNull(SpecialSources.catalogOrNull("https://8maple.st/video/5uYC.html"))
+    private val gimyPage = checkNotNull(SpecialSources.catalogOrNull("https://gimytv.io/voddetail2/202561679.html"))
 
     @Test fun gimyAiDetailRoutesToSeriesPicker() {
         assertNotNull(SpecialSources.catalogOrNull("https://gimyai.tw/detail/916639.html"))
     }
 
     @Test fun actualGimyAiCatalogPreservesItsRoutesAndNumericEpisodeLabels() {
-        val url = "https://gimyai.tw/detail/916639.html"
-        val catalog = SeriesCatalogParser.parse(fixture("gimyai-916639.html"), url)
+        val page = assertNotNull(SpecialSources.catalogOrNull("https://gimyai.tw/detail/916639.html"))
+        val catalog = SeriesCatalogParser.parse(fixture("gimyai-916639.html"), page)
         assertEquals(SourceKind.GIMY, catalog.kind)
         assertEquals("Doctor X：白色黑手黨時代", catalog.title)
         assertEquals(listOf("3", "2", "1", "6", "4", "5", "7", "8"), catalog.lines.map { it.id })
@@ -33,7 +33,7 @@ class SeriesCatalogParserTest {
             assertEquals((1..line.episodes.size).toList(), line.episodes.map { it.page.episodeNumber })
             line.episodes.forEachIndexed { index, episode ->
                 assertEquals("https://gimyai.tw/play/916639-${line.id}-${index + 1}.html", episode.page.playbackUrl)
-                assertEquals(url, episode.page.catalogUrl)
+                assertEquals(page.url, episode.page.catalogUrl)
                 assertEquals(line.id, episode.page.lineId)
                 assertEquals(line.name, episode.page.lineName)
                 assertEquals(catalog.title, episode.page.seriesTitle)
@@ -50,7 +50,7 @@ class SeriesCatalogParserTest {
                 <a href="https://8maple.st/play/934809-7-2.html">02</a>
             </div>
         """
-        val line = SeriesCatalogParser.parse(html, "https://gimyai.tw/detail/934809.html").lines.single()
+        val line = SeriesCatalogParser.parse(html, assertNotNull(SpecialSources.catalogOrNull("https://gimyai.tw/detail/934809.html"))).lines.single()
         assertEquals("電光雲", line.name)
         assertEquals("01", line.episodes.single().label)
         assertEquals(1, line.episodes.single().page.episodeNumber)
@@ -60,17 +60,17 @@ class SeriesCatalogParserTest {
         val html = fixture("gimyai-916639.html").replace(
             "href=\"/play/916639-3-2.html\"", "href=\"/play/999999-3-2.html\"",
         ).replace("href=\"/play/916639-2-2.html\"", "href=\"/play/916639-1-2.html\"")
-        val catalog = SeriesCatalogParser.parse(html, "https://gimyai.tw/detail/916639.html")
+        val catalog = SeriesCatalogParser.parse(html, assertNotNull(SpecialSources.catalogOrNull("https://gimyai.tw/detail/916639.html")))
         assertEquals(1, catalog.lines[0].episodes.size)
         assertEquals(1, catalog.lines[1].episodes.size)
     }
 
     @Test fun actualEightMapleCatalogPreservesFourLinesAndAllEpisodeLabelsInPageOrder() {
-        val original = "$eightMapleUrl?share=original"
-        val catalog = SeriesCatalogParser.parse(fixture("8maple-5uYC.html"), eightMapleUrl, original)
+        val original = "${eightMaplePage.url}?share=original"
+        val catalog = SeriesCatalogParser.parse(fixture("8maple-5uYC.html"), eightMaplePage, original)
 
         assertEquals(original, catalog.originalUrl)
-        assertEquals(eightMapleUrl, catalog.pageUrl)
+        assertEquals(eightMaplePage.url, catalog.pageUrl)
         assertEquals(SourceKind.EIGHT_MAPLE, catalog.kind)
         assertEquals("媽媽發瘋了", catalog.title)
         assertEquals(listOf("4", "3", "1", "2"), catalog.lines.map { it.id })
@@ -82,7 +82,7 @@ class SeriesCatalogParserTest {
             assertEquals((1..13).toList(), line.episodes.map { it.page.episodeNumber })
             assertEquals((0..12).toList(), line.episodes.map { it.sourceOrder })
             line.episodes.forEach { episode ->
-                assertEquals(eightMapleUrl, episode.page.catalogUrl)
+                assertEquals(eightMaplePage.url, episode.page.catalogUrl)
                 assertEquals(line.id, episode.page.lineId)
                 assertEquals(line.name, episode.page.lineName)
                 assertEquals("媽媽發瘋了", episode.page.seriesTitle)
@@ -108,7 +108,7 @@ class SeriesCatalogParserTest {
                 </ul>
             </div>
         """
-        val catalog = SeriesCatalogParser.parse(html, "https://momovod.app/vod/531488.html")
+        val catalog = SeriesCatalogParser.parse(html, assertNotNull(SpecialSources.catalogOrNull("https://momovod.app/vod/531488.html")))
         val episode = catalog.lines.single().episodes.single()
         assertEquals("索尼雲", episode.page.lineName)
         assertEquals("第01集", episode.label)
@@ -121,7 +121,7 @@ class SeriesCatalogParserTest {
                 link("//play.8maple.st/play/5uYC-4-100.html", "特別篇")),
             title = "影集 第3季",
         )
-        val episodes = SeriesCatalogParser.parse(html, eightMapleUrl).lines.single().episodes
+        val episodes = SeriesCatalogParser.parse(html, eightMaplePage).lines.single().episodes
         assertEquals(listOf("第7話", "特別篇"), episodes.map { it.label })
         assertEquals("https://8maple.st/play/5uYC-4-99.html?x=1&y=2", episodes.first().page.playbackUrl)
         assertEquals("https://play.8maple.st/play/5uYC-4-100.html", episodes.last().page.playbackUrl)
@@ -131,7 +131,7 @@ class SeriesCatalogParserTest {
     }
 
     @Test fun actualGimyCatalogHasOneDefaultLineAndRetainsDescendingSourceOrderAndUnknownTrailer() {
-        val catalog = SeriesCatalogParser.parse(fixture("gimy-202561679.html"), gimyUrl)
+        val catalog = SeriesCatalogParser.parse(fixture("gimy-202561679.html"), gimyPage)
         assertEquals(SourceKind.GIMY, catalog.kind)
         assertEquals("人來寶", catalog.title)
         assertEquals("https://gimytv.io/poster/202561679.jpg", catalog.thumbnailUrl)
@@ -144,7 +144,7 @@ class SeriesCatalogParserTest {
         assertEquals((0..4).toList(), line.episodes.map { it.sourceOrder })
         assertEquals("https://gimytv.io/eps/202561679-yu-gao-pian.html", line.episodes.last().page.playbackUrl)
         line.episodes.forEach {
-            assertEquals(gimyUrl, it.page.catalogUrl)
+            assertEquals(gimyPage.url, it.page.catalogUrl)
             assertEquals("default", it.page.lineId)
             assertEquals("人來寶", it.page.seriesTitle)
             assertNull(it.page.seasonNumber)
@@ -163,7 +163,7 @@ class SeriesCatalogParserTest {
         val catalog = SeriesCatalogParser.parse(
             eightMaple("4" to (link("/play/5uYC-4-1.html", "第01集") + noise)) +
                 link("/play/5uYC-4-3.html", "第03集"),
-            eightMapleUrl,
+            eightMaplePage,
         )
         assertEquals(listOf("第01集"), catalog.lines.single().episodes.map { it.label })
 
@@ -172,7 +172,7 @@ class SeriesCatalogParserTest {
             link("/eps/202561679-92.html", "廣告") +
             link("/eps/999999999-2.html", "第02集")
         val gimy = SeriesCatalogParser.parse(
-            gimy(link("/eps/202561679-1.html", "第01集") + gimyNoise), gimyUrl,
+            gimy(link("/eps/202561679-1.html", "第01集") + gimyNoise), gimyPage,
         )
         assertEquals(listOf("第01集"), gimy.lines.single().episodes.map { it.label })
     }
@@ -182,7 +182,7 @@ class SeriesCatalogParserTest {
             link("/play/5uYC-4-1.html?share=first", "第01集") +
                 link("//play.8maple.st/play/5uYC-4-1.html?share=again", "第1集")
             ))
-        val episodes = SeriesCatalogParser.parse(html, eightMapleUrl).lines.single().episodes
+        val episodes = SeriesCatalogParser.parse(html, eightMaplePage).lines.single().episodes
         assertEquals(1, episodes.size)
         assertEquals("第01集", episodes.single().label)
         assertEquals(1, episodes.single().page.episodeNumber)
@@ -193,7 +193,7 @@ class SeriesCatalogParserTest {
         val html = eightMaple("4" to (
             link("/play/5uYC-4-1.html", "第01集") + link("/play/5uYC-4-99.html", "第1集")
             ))
-        val error = assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, eightMapleUrl) }
+        val error = assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, eightMaplePage) }
         assertTrue(error.message.orEmpty().contains("重複集數"))
     }
 
@@ -205,7 +205,7 @@ class SeriesCatalogParserTest {
             eightMaple("4" to body) + block("4", body),
         )
         cases.forEach { html ->
-            val error = assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, eightMapleUrl) }
+            val error = assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, eightMaplePage) }
             assertTrue(error.message.orEmpty().contains("8maple"))
             assertTrue(error.message.orEmpty().contains("缺失") || error.message.orEmpty().contains("不明確"))
         }
@@ -213,13 +213,13 @@ class SeriesCatalogParserTest {
 
     @Test fun retainsEmptyLineButRejectsCatalogWithNoSelectableEpisodes() {
         val catalog = SeriesCatalogParser.parse(
-            eightMaple("4" to "", "3" to link("/play/5uYC-3-1.html", "第01集")), eightMapleUrl,
+            eightMaple("4" to "", "3" to link("/play/5uYC-3-1.html", "第01集")), eightMaplePage,
         )
         assertEquals(listOf("4", "3"), catalog.lines.map { it.id })
         assertTrue(catalog.lines.first().episodes.isEmpty())
         assertEquals(1, catalog.lines.last().episodes.size)
         val error = assertFailsWith<IllegalStateException> {
-            SeriesCatalogParser.parse(eightMaple("4" to "", "3" to ""), eightMapleUrl)
+            SeriesCatalogParser.parse(eightMaple("4" to "", "3" to ""), eightMaplePage)
         }
         assertTrue(error.message.orEmpty().contains("沒有可選集數"))
     }
@@ -228,7 +228,7 @@ class SeriesCatalogParserTest {
         val html = "<title>看似影集 第8季 - 第99集</title>" + eightMaple(
             "4" to link("/play/5uYC-4-99.html", "特別篇"), title = null,
         )
-        val catalog = SeriesCatalogParser.parse(html, eightMapleUrl)
+        val catalog = SeriesCatalogParser.parse(html, eightMaplePage)
         assertTrue(catalog.title.contains("5uYC"))
         val page = catalog.lines.single().episodes.single().page
         assertNull(page.seriesTitle)
@@ -239,10 +239,10 @@ class SeriesCatalogParserTest {
 
     @Test fun commentedAndScriptedFakePlaylistsDoNotChangeParsedCatalog() {
         val html = fixture("8maple-5uYC.html")
-        val expected = SeriesCatalogParser.parse(html, eightMapleUrl)
+        val expected = SeriesCatalogParser.parse(html, eightMaplePage)
         val fake = "<h1>假的 第99季</h1>" + eightMaple("4" to link("/play/5uYC-4-999.html", "第999集"))
         val actual = SeriesCatalogParser.parse(
-            "<!--$fake--><script>const fake = `$fake`;</script><style>/*$fake*/</style>$html", eightMapleUrl,
+            "<!--$fake--><script>const fake = `$fake`;</script><style>/*$fake*/</style>$html", eightMaplePage,
         )
         assertEquals(expected, actual)
     }
@@ -250,7 +250,7 @@ class SeriesCatalogParserTest {
     @Test fun unobservedGimyMultipleListsFailInsteadOfGuessingIframeLineNumbers() {
         val html = gimy(link("/eps/202561679-1.html", "第01集")) +
             "<div class='playlist'><ul id='con_playlist_2'>${link("/eps/202561679-2.html", "第02集")}</ul></div>"
-        val error = assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, gimyUrl) }
+        val error = assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, gimyPage) }
         assertTrue(error.message.orEmpty().contains("Gimy"))
         assertTrue(error.message.orEmpty().contains("線路結構已變更"))
         assertTrue(error.message.orEmpty().contains("單集播放頁"))
@@ -258,8 +258,8 @@ class SeriesCatalogParserTest {
 
     @Test fun catalogGuardAcceptsOnlyKnownHttpsCatalogPages() {
         val accepted = listOf(
-            eightMapleUrl, "https://www.8maple.st/video/5uYC.html?share=a#episodes",
-            "https://play.8maple.st:443/video/5uYC.html", gimyUrl,
+            eightMaplePage.url, "https://www.8maple.st/video/5uYC.html?share=a#episodes",
+            "https://play.8maple.st:443/video/5uYC.html", gimyPage.url,
             "https://www.gimytw.cc/voddetail2/202561679.html?share=a",
         )
         accepted.forEach { assertNotNull(SpecialSources.catalogOrNull(it), it) }
@@ -273,8 +273,10 @@ class SeriesCatalogParserTest {
             "https://gimytv.io/_watch/123", "https://gimytv.io/voddetail2/not-a-number.html", "not a URL",
         )
         rejected.forEach { assertNull(SpecialSources.catalogOrNull(it), it) }
-        assertFailsWith<IllegalStateException> {
-            SeriesCatalogParser.parse(fixture("8maple-5uYC.html"), "https://evil.example/video/5uYC.html")
+        assertNull(SpecialSources.catalogOrNull("https://evil.example/video/5uYC.html"))
+        assertFailsWith<IllegalArgumentException> {
+            val playback = assertNotNull(SpecialSources.playbackOrNull("https://8maple.st/play/5uYC-4-1.html"))
+            SeriesCatalogParser.parse(fixture("8maple-5uYC.html"), playback)
         }
     }
 

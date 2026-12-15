@@ -20,14 +20,14 @@ class SeriesMediaExtractor(private val client: SitePageClient) : MediaExtractor 
 
     override suspend fun extract(target: EpisodeTarget): Result<List<MediaItem>> = siteRequest {
         val url = target.episode.originalUrl
-        val response = client.readPage(target.page)
-        val item = when (target.page.site.player) {
-            PlayerFormat.VIDEO_URLS -> VideoUrlsParser.resolve(response.html, response.url, target)
-            PlayerFormat.MAC_CMS, PlayerFormat.MAC_CMS_DATA -> MacCmsMediaParser.parse(response.html, response.url, url)
+        val (page, html) = client.readPage(target.page)
+        val item = when (page.site.player) {
+            PlayerFormat.VIDEO_URLS -> VideoUrlsParser.resolve(html, page, target)
+            PlayerFormat.MAC_CMS, PlayerFormat.MAC_CMS_DATA -> MacCmsMediaParser.parse(html, page, url)
             PlayerFormat.DPLAYER -> {
-                val player = DPlayerMediaParser.playerFrame(response.html, response.url)
-                val frame = client.readPage(player, referer = response.url)
-                DPlayerMediaParser.parse(response.html, frame.html, response.url, frame.url, url)
+                val player = DPlayerMediaParser.playerFrame(html, page)
+                val (frame, frameHtml) = client.readPage(player, referer = page.url)
+                DPlayerMediaParser.parse(html, frameHtml, page, frame, url)
             }
         }
         listOf(item)

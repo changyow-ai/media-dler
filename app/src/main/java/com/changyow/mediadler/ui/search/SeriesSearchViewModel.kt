@@ -88,7 +88,8 @@ internal class SeriesSearchViewModel(private val search: SeriesSearch) : ViewMod
                     previous.copy(page = combined)
                 },
                 onFailure = { error ->
-                    previous.copy(error = (error as? SearchFailure)?.reason ?: SearchFailure.Reason.STRUCTURE)
+                    if (error !is SearchFailure) throw error
+                    previous.copy(error = error.reason)
                 },
             )
             cache[loading.site.id] = result

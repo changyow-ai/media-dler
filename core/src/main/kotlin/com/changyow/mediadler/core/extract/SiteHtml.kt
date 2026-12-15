@@ -2,6 +2,12 @@ package com.changyow.mediadler.core.extract
 
 import java.net.URI
 
+open class SitePageException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
+internal inline fun checkPage(condition: Boolean, message: () -> String) {
+    if (!condition) throw SitePageException(message())
+}
+
 private val attributes = Regex("""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 internal fun htmlAttributes(value: String): Map<String, String> = attributes.findAll(value).associate {

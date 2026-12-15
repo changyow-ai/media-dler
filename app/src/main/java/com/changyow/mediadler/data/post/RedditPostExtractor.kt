@@ -49,7 +49,7 @@ class RedditPostExtractor(
         url: String,
         allowed: (String) -> Boolean,
         accept: String = "text/html,application/xhtml+xml",
-    ): SitePageClient.Page? = try {
+    ): SitePageClient.Page<String>? = try {
         pages.read(url, "Reddit", redditUserAgent, allowed, accept = accept)
     } catch (error: CancellationException) {
         throw error

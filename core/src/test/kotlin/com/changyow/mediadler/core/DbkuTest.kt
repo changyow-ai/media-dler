@@ -16,7 +16,7 @@ import kotlin.test.assertNull
 
 class DbkuTest {
     private val host = "https://www.dbku.tv"
-    private val play = "$host/vodplay/152177-1-2.html"
+    private val play = checkNotNull(SpecialSources.playbackOrNull("$host/vodplay/152177-1-2.html"))
 
     @Test fun emptyListNeedsTheMatchingSearchHeadingAndNoUnrecognizedContent() {
         val site = assertNotNull(SpecialSources.siteOrNull(host))
@@ -54,7 +54,7 @@ class DbkuTest {
     }
 
     @Test fun untabbedPlaylistRequiresUniqueNumbersAndMatchingWorkAndLine() {
-        val url = "$host/voddetail/152177.html"
+        val page = assertNotNull(SpecialSources.catalogOrNull("$host/voddetail/152177.html"))
         val html = """
             <div class="myui-content__thumb"><a class="myui-vodlist__thumb picture">
               <img src="/loading.png" data-original="/poster.jpg"></a></div>
@@ -65,15 +65,15 @@ class DbkuTest {
               <li><a href="/vodplay/152177-1-2.html">正片</a></li>
             </ul></div>
         """
-        val catalog = SeriesCatalogParser.parse(html, url)
+        val catalog = SeriesCatalogParser.parse(html, page)
         assertEquals("$host/poster.jpg", catalog.thumbnailUrl)
         val line = catalog.lines.single()
         assertEquals("1", line.id)
         val episode = line.episodes.single()
-        assertEquals(play, episode.page.playbackUrl)
+        assertEquals(play.url, episode.page.playbackUrl)
         assertNull(episode.page.episodeNumber)
-        assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html + html, url) }
-        assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, "https://momovod.app/vod/152177.html") }
+        assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html + html, page) }
+        assertFailsWith<IllegalStateException> { SeriesCatalogParser.parse(html, assertNotNull(SpecialSources.catalogOrNull("https://momovod.app/vod/152177.html"))) }
     }
 
     @Test fun stringPlayerIdsMustMatchAndOnlyTheCurrentUrlIsDecoded() {
@@ -89,7 +89,7 @@ class DbkuTest {
         assertEquals("反诈·猎蜂者1994", item.seriesTitle)
         assertEquals(2, item.episodeNumber)
         assertEquals("https://media.example/2.mp4/chunklist.m3u8", item.sourceUrl)
-        assertEquals(play, item.httpHeaders["Referer"])
+        assertEquals(play.url, item.httpHeaders["Referer"])
         for (invalid in listOf(html + html, html.replace("player_data", "player_aaaa"),
             html.replace("152177", "152178"), html.replace("\"1\"", "\"3\""), html.replace("\"2\"", "\"1\""))) {
             assertFailsWith<IllegalStateException> { MacCmsMediaParser.parse(invalid, play) }

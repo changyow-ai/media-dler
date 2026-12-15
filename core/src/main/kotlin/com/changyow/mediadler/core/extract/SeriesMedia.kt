@@ -47,7 +47,6 @@ internal fun isDirectVideo(mediaUrl: String): Boolean {
 internal fun SitePage.directVideo(
     mediaUrl: String,
     mediaId: String,
-    pageUrl: String,
     originalUrl: String,
     referer: String,
     originalTitle: String?,
@@ -56,7 +55,7 @@ internal fun SitePage.directVideo(
     fallbackTitle: String,
     thumbnail: String? = null,
 ): MediaItem {
-    check(isDirectVideo(mediaUrl)) {
+    checkPage(isDirectVideo(mediaUrl)) {
         "${site.displayName} 這條線路未提供直接 HTTP 影片，請選擇其他播放線路"
     }
     val headers = mapOf("Referer" to referer, "User-Agent" to SpecialSources.USER_AGENT)
@@ -70,7 +69,7 @@ internal fun SitePage.directVideo(
         durationSeconds = null,
         isImage = false,
         formats = listOf(MediaFormat("best", "mp4", "最佳畫質", null, true, true, false, null, resource)),
-        source = SourceContext(originalUrl, pageUrl, site.kind),
+        source = SourceContext(originalUrl, url, site.kind),
         downloadTarget = DownloadTarget.DIRECT,
         httpHeaders = headers,
         originalTitle = originalTitle,

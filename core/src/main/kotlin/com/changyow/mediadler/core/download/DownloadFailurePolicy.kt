@@ -53,6 +53,16 @@ object DownloadFailurePolicy {
     /** A source failure does not establish that the device is offline or the video was removed. */
     fun sourceFailureMessage(error: Throwable): String {
         pauseFor(error)?.let { return it.message }
+        val validation = causes(error).mapNotNull {
+            it.message?.substringAfter("Retained media validation failed: ", "")?.trim()
+        }.firstOrNull { it.isNotEmpty() }
+        if (validation != null) {
+            return if (validation == "retained_duration_mismatch") {
+                "去廣告後的影音時長與預期不符，未儲存成品。請更換線路重試。"
+            } else {
+                "去廣告後的影音未通過完整性驗證，未儲存成品。\n${validation.take(500)}"
+            }
+        }
         val detail = message(error)
         val statuses = causes(error).flatMap { httpStatus.findAll(it.message.orEmpty()) }
             .map { it.groupValues[1].toInt() }.toSet()

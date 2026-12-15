@@ -2,7 +2,6 @@ package com.changyow.mediadler.download
 
 import com.changyow.mediadler.core.download.DownloadFailurePolicy
 import com.changyow.mediadler.core.extract.EpisodeTarget
-import com.changyow.mediadler.core.extract.SiteId
 import com.changyow.mediadler.core.extract.SitePage
 import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.*
@@ -72,13 +71,13 @@ class DownloadQueue(
         mutate { before ->
             val records = before.toMutableList()
             var position = (records.maxOfOrNull { it.task.queuePosition } ?: 0L) + 1
-            val active = mutableMapOf<PageKey, String>()
+            val active = mutableMapOf<EpisodeTarget.Key, String>()
             if (!allowPageDuplicates && specs.any { it is QueuedSpec.Page }) {
                 for (record in before) {
                     val page = (record.spec as? QueuedSpec.Page)?.page ?: continue
                     if (record.deleteRequested || record.adRemovalPolicy == null || record.task.status.isTerminal) continue
                     val target = SpecialSources.episodeTarget(page) ?: continue
-                    active.putIfAbsent(pageKey(target), record.task.id)
+                    active.putIfAbsent(target.key, record.task.id)
                 }
             }
             for (spec in specs) {
@@ -86,7 +85,7 @@ class DownloadQueue(
                 val target = page?.let {
                     requireNotNull(SpecialSources.episodeTarget(it)) { "這個網址不是支援的單集播放頁，請重新選擇單集" }
                 }
-                val key = if (allowPageDuplicates || target == null) null else pageKey(target)
+                val key = if (allowPageDuplicates) null else target?.key
                 val duplicate = key?.let(active::get)
                 if (duplicate != null) { ids += duplicate; continue }
                 val id = UUID.randomUUID().toString()
@@ -520,13 +519,6 @@ class DownloadQueue(
             lineId = page?.lineId ?: target?.directLineId,
             lineName = page?.lineName)
         return page?.metadataOverride?.applyTo(task) ?: task
-    }
-    private data class PageKey(val site: SiteId, val work: String, val line: String, val episode: String?)
-
-    private fun pageKey(target: EpisodeTarget): PageKey {
-        val id = target.episode.embedded
-        return PageKey(target.page.site.id, id?.workId ?: target.page.path,
-            target.episode.lineId ?: target.page.playbackLineId, id?.episodeId)
     }
 
     private fun labelFor(selection: FormatSelection): String = when (selection) {

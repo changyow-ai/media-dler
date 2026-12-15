@@ -2,6 +2,7 @@ package com.changyow.mediadler.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.DownloadTask
 import com.changyow.mediadler.core.model.DownloadPhase
 import com.changyow.mediadler.core.model.DownloadStatus
@@ -112,6 +113,9 @@ internal fun transcriptSourceFor(task: DownloadTask): TranscriptSource? {
     if (task.status == DownloadStatus.COMPLETED && output != null &&
         (task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true)) {
         return TranscriptSource(output, false)
+    }
+    if (SpecialSources.isRegistered(task.pageUrl)) {
+        return SpecialSources.playbackOrNull(task.pageUrl)?.let { TranscriptSource(it.url, true) }
     }
     val page = runCatching { URI(task.pageUrl) }.getOrNull()
         ?.takeIf { it.scheme in setOf("https", "http") && it.host != null && it.rawUserInfo == null }
