@@ -1,8 +1,11 @@
 package com.changyow.mediadler.data.web
 
+import com.changyow.mediadler.core.extract.SitePage
+import com.changyow.mediadler.core.extract.SpecialSources
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -18,6 +21,9 @@ class SitePageClient(
     }
 
     data class Page(val url: String, val html: String)
+
+    suspend fun readPage(target: SitePage, referer: String? = null): Page =
+        read(target.url, target.site.displayName, SpecialSources.USER_AGENT, target::matches, referer)
 
     suspend fun read(
         url: String,
@@ -73,5 +79,15 @@ class SitePageClient(
             }
             error("$siteName 頁面轉址過多，請重新分享網址")
         }
+    }
+}
+
+internal suspend fun <T> siteRequest(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 }

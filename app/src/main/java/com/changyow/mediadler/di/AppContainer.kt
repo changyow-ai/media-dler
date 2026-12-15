@@ -21,8 +21,8 @@ import com.changyow.mediadler.data.storage.DownloadPublisher
 import com.changyow.mediadler.data.ytdlp.EngineInitializer
 import com.changyow.mediadler.data.ytdlp.YtDlpDownloader
 import com.changyow.mediadler.data.RoutingMediaExtractor
-import com.changyow.mediadler.data.eightmaple.EightMapleExtractor
-import com.changyow.mediadler.data.gimy.GimyExtractor
+import com.changyow.mediadler.data.catalog.SeriesMediaExtractor
+import com.changyow.mediadler.data.web.SitePageClient
 import com.changyow.mediadler.data.threads.ThreadsExtractor
 import com.changyow.mediadler.data.shopee.ShopeeExtractor
 import com.changyow.mediadler.data.ytdlp.YtDlpMediaExtractor
@@ -86,12 +86,12 @@ class AppContainer(application: Application, isAppForeground: () -> Boolean = { 
 
     private val threads = ThreadsExtractor()
     private val ytDlp = YtDlpMediaExtractor(engine)
+    private val sitePages = SitePageClient()
     val mediaExtractor: MediaExtractor = RoutingMediaExtractor(
         threads = threads,
         fallback = ytDlp,
         shopee = ShopeeExtractor(application),
-        eightMaple = EightMapleExtractor(),
-        gimy = GimyExtractor(),
+        series = SeriesMediaExtractor(sitePages),
     )
     private val postArchiveRoot = File(application.filesDir, "post-archives").canonicalFile
     val postArchives = PostArchiveStore(postArchiveRoot, engine)
@@ -104,7 +104,7 @@ class AppContainer(application: Application, isAppForeground: () -> Boolean = { 
         SocialPostPlatform.X to XPostExtractor(fetchInfo = ytDlp::extractInfo),
         SocialPostPlatform.REDDIT to RedditPostExtractor(),
     )
-    val seriesCatalogExtractor = SiteSeriesCatalogExtractor()
+    val seriesCatalogExtractor = SiteSeriesCatalogExtractor(sitePages)
 
     // Resolves a shared link to captions (CC shortcut) or a downloaded audio file (milestone 2).
     // Threads links are routed through mediaExtractor first (yt-dlp can't extract Threads).

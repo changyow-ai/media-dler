@@ -49,10 +49,10 @@ class LinkAudioResolver(
             // Resolve it through the media extractor first (which scrapes the shared post's direct
             // CDN video), then transcribe that concrete media URL. Other links keep the captions
             // shortcut + best-audio path, which works directly off the original URL.
-            val specialPage = SpecialSources.episodePageOrNull(url)
-            if (specialPage != null) {
+            if (SpecialSources.isRegistered(url)) {
+                val specialPage = SpecialSources.playbackOrNull(url) ?: error("請分享支援的單集播放頁網址")
                 val items = mediaExtractor.extract(url).getOrThrow()
-                check(items.size == 1 && !items.single().isImage && items.single().source.kind == specialPage.kind) {
+                check(items.size == 1 && !items.single().isImage && items.single().source.kind == specialPage.site.kind) {
                     "這個播放頁沒有可轉文字的影片"
                 }
                 Resolved.Audio(downloadAudio(url, onDownloadProgress, items.single()))

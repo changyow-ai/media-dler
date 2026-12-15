@@ -1,5 +1,7 @@
 package com.changyow.mediadler.data
 
+import com.changyow.mediadler.data.catalog.SeriesMediaExtractor
+import com.changyow.mediadler.data.web.SitePageClient
 import com.changyow.mediadler.core.model.MediaFormat
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.SourceContext
@@ -9,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class RoutingMediaExtractorTest {
     @Test fun linkedInstagramReelIsResolvedThroughFallback() = runTest {
@@ -27,7 +30,7 @@ class RoutingMediaExtractorTest {
         val threads = RecordingExtractor(Result.success(listOf(placeholder)))
         val fallback = RecordingExtractor(Result.success(listOf(resolved)))
 
-        val items = RoutingMediaExtractor(threads, fallback, unusedExtractor())
+        val items = RoutingMediaExtractor(threads, fallback, unusedExtractor(), unusedExtractor())
             .extract("https://www.threads.com/share/BAVuGHGtpT/")
             .getOrThrow()
 
@@ -51,7 +54,7 @@ class RoutingMediaExtractorTest {
         val threads = RecordingExtractor(Result.success(listOf(hosted)))
         val fallback = RecordingExtractor(Result.failure(AssertionError("must not be called")))
 
-        val items = RoutingMediaExtractor(threads, fallback, unusedExtractor())
+        val items = RoutingMediaExtractor(threads, fallback, unusedExtractor(), unusedExtractor())
             .extract("https://www.threads.com/@u/post/ABC")
             .getOrThrow()
 
@@ -64,7 +67,7 @@ class RoutingMediaExtractorTest {
         val shopee = RecordingExtractor(result)
         val fallback = unusedExtractor()
         val threads = unusedExtractor()
-        val extractor = RoutingMediaExtractor(threads, fallback, shopee)
+        val extractor = RoutingMediaExtractor(threads, fallback, shopee, unusedExtractor())
         val urls = listOf("https://tw.shp.ee/pcTWnyJ1", "https://shopee.tw/product/50662979/28020313896")
 
         urls.forEach { url ->
@@ -81,7 +84,7 @@ class RoutingMediaExtractorTest {
         val failure = IllegalStateException("No public product data")
         val fallback = unusedExtractor()
         val extractor = RoutingMediaExtractor(unusedExtractor(), fallback,
-            RecordingExtractor(Result.failure(failure)))
+            RecordingExtractor(Result.failure(failure)), unusedExtractor())
 
         assertEquals(failure, extractor.extract("https://tw.shp.ee/pcTWnyJ1").exceptionOrNull())
         assertEquals(emptyList(), fallback.urls)
@@ -93,7 +96,7 @@ class RoutingMediaExtractorTest {
         val fallback = RecordingExtractor(result)
         val shopee = unusedExtractor()
 
-        assertEquals(result.getOrThrow(), RoutingMediaExtractor(unusedExtractor(), fallback, shopee)
+        assertEquals(result.getOrThrow(), RoutingMediaExtractor(unusedExtractor(), fallback, shopee, unusedExtractor())
             .extract(url).getOrThrow())
         assertEquals(listOf(url), fallback.urls)
         assertEquals(emptyList(), shopee.urls)
@@ -140,7 +143,7 @@ class RoutingMediaExtractorTest {
             .copy(source = SourceContext(canonical, canonical, SourceKind.GIMY))
         val special = RecordingExtractor(Result.success(listOf(video)))
         val fallback = unusedExtractor()
-        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), gimy = special)
+        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), series = special)
             .extract(original).getOrThrow().single()
         assertEquals(original, result.source.originalUrl)
         assertEquals(canonical, result.source.pageUrl)
@@ -153,7 +156,7 @@ class RoutingMediaExtractorTest {
         val failure = IllegalStateException("Gimy 播放器資料缺失")
         val fallback = unusedExtractor()
         val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(),
-            gimy = RecordingExtractor(Result.failure(failure))).extract("https://gimytv.io/eps/202561679-2.html")
+            series = RecordingExtractor(Result.failure(failure))).extract("https://gimytv.io/eps/202561679-2.html")
         assertEquals(failure, result.exceptionOrNull())
         assertEquals(emptyList(), fallback.urls)
     }
@@ -164,10 +167,23 @@ class RoutingMediaExtractorTest {
             .copy(source = SourceContext(page, page, SourceKind.GIMY))
         val special = RecordingExtractor(Result.success(listOf(video)))
         val fallback = unusedExtractor()
-        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), gimy = special)
+        val result = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), series = special)
             .extract(page).getOrThrow().single()
         assertEquals(video, result)
         assertEquals(listOf(page), special.urls)
+        assertEquals(emptyList(), fallback.urls)
+    }
+
+    @Test fun invalidRegisteredPagesNeverFallBackToGenericExtraction() = runTest {
+        val fallback = unusedExtractor()
+        val route = RoutingMediaExtractor(unusedExtractor(), fallback, unusedExtractor(), SeriesMediaExtractor(SitePageClient()))
+        for (url in listOf(
+            "https://gimyai.tw:bad/play/1-1-2.html", "https://8maple.st/play/%zz",
+            "http://8maple.st/play/1-1-2.html", "https://gimytw.cc:8443/eps/1-2.html",
+            "https://user@gimyai.tw/play/1-1-2.html", "https://gimytv.io/_watch/123", "https://8maple.st/other",
+        )) {
+            assertTrue(route.extract(url).exceptionOrNull()?.message.orEmpty().contains("單集播放頁"), url)
+        }
         assertEquals(emptyList(), fallback.urls)
     }
 

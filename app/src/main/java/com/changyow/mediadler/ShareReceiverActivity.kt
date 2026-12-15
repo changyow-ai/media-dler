@@ -14,7 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.changyow.mediadler.core.extract.UrlExtractor
-import com.changyow.mediadler.core.extract.SeriesCatalogParser
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.DownloadTarget
 import com.changyow.mediadler.core.model.FormatSelection
@@ -84,7 +84,7 @@ open class ShareReceiverActivity : ComponentActivity() {
             finish()
             return
         }
-        if (SeriesCatalogParser.isCatalogUrl(url)) {
+        if (SpecialSources.catalogOrNull(url) != null) {
             enableEdgeToEdge()
             setContent {
                 MediaDlerTheme {

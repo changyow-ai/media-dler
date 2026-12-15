@@ -1,15 +1,13 @@
 package com.changyow.mediadler.core
 
-import com.changyow.mediadler.core.extract.GimyMediaParser
-import com.changyow.mediadler.core.extract.GimyUrl
-import com.changyow.mediadler.core.extract.SeriesCatalogParser
+import com.changyow.mediadler.core.extract.MacCmsMediaParser
 import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.DownloadTarget
 import com.changyow.mediadler.core.model.SourceKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -26,7 +24,7 @@ class GimyAiMediaParserTest {
 
     @Test fun observedStaticPlayerResolvesCurrentEpisodeWithGimyIdentityAndHeaders() {
         val original = "$page?share=original"
-        val item = GimyMediaParser.parsePage(html, page, original)
+        val item = MacCmsMediaParser.parse(html, page, original)
         assertEquals("https://cdn.example/current/index.m3u8?token=a+b", item.sourceUrl)
         assertEquals("gimy_916639_1_1", item.id)
         assertEquals(SourceKind.GIMY, item.source.kind)
@@ -36,36 +34,36 @@ class GimyAiMediaParserTest {
         assertEquals(1, item.episodeNumber)
         assertEquals(DownloadTarget.DIRECT, item.downloadTarget)
         assertEquals(page, item.httpHeaders["Referer"])
-        assertEquals(GimyMediaParser.USER_AGENT, item.httpHeaders["User-Agent"])
+        assertEquals(SpecialSources.USER_AGENT, item.httpHeaders["User-Agent"])
         assertEquals(item.sourceUrl, item.formats.single().resource?.url)
     }
 
     @Test fun newPlaybackPagesUseTheSpecialEpisodeQueueAndStrictUrlBoundaries() {
         assertEquals(SourceKind.GIMY, SpecialSources.episodePageOrNull(page)?.kind)
-        assertEquals("916639", GimyUrl.playbackId(page))
-        assertTrue(SeriesCatalogParser.isCatalogUrl("https://WWW.GIMYAI.TW:443/detail/916639.html?share=1"))
+        assertEquals("916639", SpecialSources.playbackOrNull(page)?.id)
+        assertNotNull(SpecialSources.catalogOrNull("https://WWW.GIMYAI.TW:443/detail/916639.html?share=1"))
         for (url in listOf(
             "http://gimyai.tw/play/916639-1-1.html", "https://gimyai.tw.evil.example/play/916639-1-1.html",
             "https://user@gimyai.tw/play/916639-1-1.html", "https://gimyai.tw:8443/play/916639-1-1.html",
             "https://gimyai.tw/play/916639-0-1.html", "https://gimyai.tw/play/916639-1-0.html",
             "https://gimyai.tw/eps/916639-1.html", "https://gimytv.io/play/916639-1-1.html",
-        )) assertNull(GimyUrl.playbackId(url), url)
-        assertFalse(SeriesCatalogParser.isCatalogUrl("https://gimyai.tw/voddetail2/916639.html"))
-        assertFalse(SeriesCatalogParser.isCatalogUrl("https://gimytv.io/detail/916639.html"))
-        assertFalse(GimyUrl.isPlayer("https://gimyai.tw/_watch/123"))
+        )) assertNull(SpecialSources.playbackOrNull(url)?.id, url)
+        assertNull(SpecialSources.catalogOrNull("https://gimyai.tw/voddetail2/916639.html"))
+        assertNull(SpecialSources.catalogOrNull("https://gimytv.io/detail/916639.html"))
+        assertNull(SpecialSources.playerOrNull("https://gimyai.tw/_watch/123"))
     }
 
     @Test fun anotherSeriesRouteOrEpisodeCannotResolveAsTheRequestedPage() {
         for ((before, after) in listOf("\"916639\"" to "\"123456\"", "\"sid\":1" to "\"sid\":2", "\"nid\":1" to "\"nid\":2")) {
-            val error = assertFailsWith<IllegalStateException> { GimyMediaParser.parsePage(html.replace(before, after), page) }
+            val error = assertFailsWith<IllegalStateException> { MacCmsMediaParser.parse(html.replace(before, after), page) }
             assertTrue(error.message.orEmpty().contains("不符"))
         }
     }
 
     @Test fun opaquePlayerCodesAndAmbiguousDataFailWithoutChoosingAnotherRoute() {
         val opaque = html.replace("https:\\/\\/cdn.example\\/current\\/index.m3u8?token=a+b", "qsvip-opaque-player-code")
-        val error = assertFailsWith<IllegalStateException> { GimyMediaParser.parsePage(opaque, page) }
+        val error = assertFailsWith<IllegalStateException> { MacCmsMediaParser.parse(opaque, page) }
         assertTrue(error.message.orEmpty().contains("其他播放線路"))
-        assertFailsWith<IllegalStateException> { GimyMediaParser.parsePage(html + html, page) }
+        assertFailsWith<IllegalStateException> { MacCmsMediaParser.parse(html + html, page) }
     }
 }

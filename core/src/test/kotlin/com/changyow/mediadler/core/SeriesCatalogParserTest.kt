@@ -1,11 +1,13 @@
 package com.changyow.mediadler.core
 
 import com.changyow.mediadler.core.extract.SeriesCatalogParser
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.SourceKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -14,7 +16,7 @@ class SeriesCatalogParserTest {
     private val gimyUrl = "https://gimytv.io/voddetail2/202561679.html"
 
     @Test fun gimyAiDetailRoutesToSeriesPicker() {
-        assertTrue(SeriesCatalogParser.isCatalogUrl("https://gimyai.tw/detail/916639.html"))
+        assertNotNull(SpecialSources.catalogOrNull("https://gimyai.tw/detail/916639.html"))
     }
 
     @Test fun actualGimyAiCatalogPreservesItsRoutesAndNumericEpisodeLabels() {
@@ -37,6 +39,21 @@ class SeriesCatalogParserTest {
                 assertEquals(catalog.title, episode.page.seriesTitle)
             }
         }
+    }
+
+    @Test fun routeHeadingsIgnoreTheAutomaticPlaylistAndRejectCrossSiteLinksWithMatchingPaths() {
+        val html = """
+            <div class="episodes-route" data-route-sid="7"><a href="/play/934809-7-1.html">自動</a></div>
+            <h3 class="route-title">電光雲</h3>
+            <div class="eps episodes-route is-open" data-route-sid="7">
+                <a href="/play/934809-7-1.html">01</a>
+                <a href="https://8maple.st/play/934809-7-2.html">02</a>
+            </div>
+        """
+        val line = SeriesCatalogParser.parse(html, "https://gimyai.tw/detail/934809.html").lines.single()
+        assertEquals("電光雲", line.name)
+        assertEquals("01", line.episodes.single().label)
+        assertEquals(1, line.episodes.single().page.episodeNumber)
     }
 
     @Test fun gimyAiCatalogScopesEpisodesToTheirSeriesAndRoute() {
@@ -227,7 +244,7 @@ class SeriesCatalogParserTest {
             "https://play.8maple.st:443/video/5uYC.html", gimyUrl,
             "https://www.gimytw.cc/voddetail2/202561679.html?share=a",
         )
-        accepted.forEach { assertTrue(SeriesCatalogParser.isCatalogUrl(it), it) }
+        accepted.forEach { assertNotNull(SpecialSources.catalogOrNull(it), it) }
         val rejected = listOf(
             "http://8maple.st/video/5uYC.html", "https://8maple.st.evil.example/video/5uYC.html",
             "https://8maple.st@evil.example/video/5uYC.html", "https://user@8maple.st/video/5uYC.html",
@@ -237,7 +254,7 @@ class SeriesCatalogParserTest {
             "https://gimytv.io:8443/voddetail2/202561679.html", "https://gimytv.io/eps/202561679-1.html",
             "https://gimytv.io/_watch/123", "https://gimytv.io/voddetail2/not-a-number.html", "not a URL",
         )
-        rejected.forEach { assertFalse(SeriesCatalogParser.isCatalogUrl(it), it) }
+        rejected.forEach { assertNull(SpecialSources.catalogOrNull(it), it) }
         assertFailsWith<IllegalStateException> {
             SeriesCatalogParser.parse(fixture("8maple-5uYC.html"), "https://evil.example/video/5uYC.html")
         }

@@ -1,6 +1,7 @@
 package com.changyow.mediadler.download
 
 import com.changyow.mediadler.core.download.DownloadFailurePolicy
+import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.*
 import com.changyow.mediadler.core.repo.DownloadQueueStore
 import java.io.File
@@ -72,7 +73,7 @@ class DownloadQueue(
             for (spec in specs) {
                 if (spec is QueuedSpec.Page) {
                     require(spec.page.kind != SourceKind.GENERAL &&
-                        com.changyow.mediadler.core.extract.SpecialSources.episodePageOrNull(spec.page.playbackUrl)?.kind == spec.page.kind) {
+                        SpecialSources.playbackOrNull(spec.page.playbackUrl)?.site?.kind == spec.page.kind) {
                         "這個網址不是支援的單集播放頁"
                     }
                 }
@@ -508,7 +509,7 @@ class DownloadQueue(
             pageUrl = page?.playbackUrl ?: requireNotNull(item).source.pageUrl,
             seriesTitle = page?.seriesTitle ?: item?.seriesTitle, seasonNumber = page?.seasonNumber ?: item?.seasonNumber,
             episodeNumber = page?.episodeNumber ?: item?.episodeNumber, originalTitle = item?.originalTitle, queuePosition = position,
-            lineId = page?.lineId ?: page?.let { com.changyow.mediadler.core.extract.EightMapleUrl.playbackOrNull(it.playbackUrl)?.line?.toString() },
+            lineId = page?.lineId ?: page?.let { SpecialSources.playbackOrNull(it.playbackUrl)?.directLineId },
             lineName = page?.lineName)
         return page?.metadataOverride?.applyTo(task) ?: task
     }
