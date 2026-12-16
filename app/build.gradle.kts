@@ -30,8 +30,8 @@ android {
         minSdk = 28
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 29
-        versionName = "0.3.0"
+        versionCode = 30
+        versionName = "0.3.1"
 
         // yt-dlp / ffmpeg ship native libraries for these ABIs.
         // TEMP (Phase 1): arm64-v8a (devices) + x86_64 (emulator testing) only, to keep the
@@ -131,6 +131,8 @@ android {
         }
     }
 }
+
+base.archivesName.set("${rootProject.name}-v${android.defaultConfig.versionName}")
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")

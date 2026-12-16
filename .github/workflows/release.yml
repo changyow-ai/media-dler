@@ -69,33 +69,33 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: media-dler-arm64-v8a-${{ github.ref_name }}
-          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          path: app/build/outputs/apk/release/media-dler-v*-arm64-v8a-release.apk
           if-no-files-found: error
 
       - name: Upload armeabi-v7a APK
         uses: actions/upload-artifact@v4
         with:
           name: media-dler-armeabi-v7a-${{ github.ref_name }}
-          path: app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+          path: app/build/outputs/apk/release/media-dler-v*-armeabi-v7a-release.apk
           if-no-files-found: ignore
 
       - name: Upload x86_64 APK
         uses: actions/upload-artifact@v4
         with:
           name: media-dler-x86_64-${{ github.ref_name }}
-          path: app/build/outputs/apk/release/app-x86_64-release.apk
+          path: app/build/outputs/apk/release/media-dler-v*-x86_64-release.apk
           if-no-files-found: ignore
 
       - name: Upload x86 APK
         uses: actions/upload-artifact@v4
         with:
           name: media-dler-x86-${{ github.ref_name }}
-          path: app/build/outputs/apk/release/app-x86-release.apk
+          path: app/build/outputs/apk/release/media-dler-v*-x86-release.apk
           if-no-files-found: ignore
 
       - name: Upload universal APK
         uses: actions/upload-artifact@v4
         with:
           name: media-dler-universal-${{ github.ref_name }}
-          path: app/build/outputs/apk/release/app-universal-release.apk
+          path: app/build/outputs/apk/release/media-dler-v*-universal-release.apk
           if-no-files-found: error
