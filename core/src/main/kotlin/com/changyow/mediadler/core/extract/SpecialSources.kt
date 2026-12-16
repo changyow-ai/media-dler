@@ -96,7 +96,7 @@ object SpecialSources {
             hosts = setOf("gimyai.tw", "www.gimyai.tw"),
             catalogPath = Regex("""/detail/(\d+)\.html"""),
             playbackPath = Regex("""/play/(\d+)-(\d+)-(\d+)\.html"""),
-            search = SearchRule.Html("https://gimyai.tw/find/-------------.html", SearchFormat.POSTERS),
+            search = null,
             catalog = CatalogFormat.ROUTE_SID,
             player = PlayerFormat.MAC_CMS,
             mediaPrefix = "gimy",

@@ -58,7 +58,7 @@
 
 [hls_ad_filter.py](../app/src/main/assets/hls_ad_filter.py) 用 discontinuity 將清單切成完整 region；清單頭尾也可形成邊界。`# ppvod-ad-injected v1` 只記為 `marker_hint`。標記、網址外觀、片段時長與解析度都不是刪除授權。
 
-快速模式和加權模式共用本站完整指紋。以下為六個搜尋站的未加密 TS HLS 目錄，目錄格式識別為 `eightmaple-content-v1`。未登錄 HLS 目錄的站點可執行加權分析，快速模式保留原清單。
+快速模式和加權模式共用本站完整指紋。以下為六個來源的未加密 TS HLS 目錄，目錄格式識別為 `eightmaple-content-v1`。未登錄 HLS 目錄的站點可執行加權分析，快速模式保留原清單。
 
 | 站點 | HLS 目錄 | 完整編碼版本 |
 | --- | --- | --- |

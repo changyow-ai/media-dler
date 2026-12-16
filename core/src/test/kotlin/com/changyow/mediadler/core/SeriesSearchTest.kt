@@ -133,18 +133,10 @@ class SeriesSearchTest {
         }
     }
 
-    @Test fun categoryPostersCannotBeReportedAsSearchResults() {
-        val ai = SpecialSources.sites.single { it.id == SiteId.GIMY_AI }
-        val request = SeriesSearchRequest(ai, "Doctor")
-        assertEquals("https://gimyai.tw/find/-------------.html?wd=Doctor", request.url)
-        assertFalse(request.matches("https://gimyai.tw/explore/2-----------.html"))
-        val category = """
-            <title>電視劇線上看</title>
-            <main><article class="poster">
-              <h3 class="poster__title"><a href="/detail/1.html">劇名</a></h3>
-            </article></main>
-        """
-        assertFailsWith<SearchFailure> { request.parse(category, request.url) }
+    @Test fun gimyTvIsTheDefaultAndGimyAiRemainsAvailableByLinkOnly() {
+        assertEquals(tv, SpecialSources.searchableSites.first())
+        assertFalse(SpecialSources.searchableSites.any { it.id == SiteId.GIMY_AI })
+        assertEquals(SiteId.GIMY_AI, SpecialSources.catalogOrNull("https://gimyai.tw/detail/1.html")?.site?.id)
     }
 
     @Test fun missingOrInvalidCardsAreNotEvidenceOfNoMatches() {

@@ -13,6 +13,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class DbkuTest {
     private val host = "https://www.dbku.tv"
@@ -21,34 +22,35 @@ class DbkuTest {
     @Test fun emptyListNeedsTheMatchingSearchHeadingAndNoUnrecognizedContent() {
         val site = assertNotNull(SpecialSources.siteOrNull(host))
         val request = SeriesSearchRequest(site, " 雲初令 ")
-        assertEquals("$host/vodsearch/-------------.html?wd=%E9%9B%B2%E5%88%9D%E4%BB%A4", request.url)
-        assertFalse(request.matches(SeriesSearchRequest(site, "云初令").url))
+        assertEquals("$host/vodsearch/-------------.html?wd=%E4%BA%91%E5%88%9D%E4%BB%A4", request.url)
+        assertTrue(request.matches(SeriesSearchRequest(site, "云初令").url))
+        assertFalse(request.matches("$host/vodsearch/-------------.html?wd=%E9%9B%B2%E5%88%9D%E4%BB%A4"))
         assertFalse(request.matches(request.url + "&page=2"))
-        val heading = """<h3 class="title">与 <span class="text-red">“雲初令”</span> 相关的搜索结果</h3>"""
+        val heading = """<h3 class="title">与 <span class="text-red">“云初令”</span> 相关的搜索结果</h3>"""
         val list = """<ul class="myui-vodlist__media clearfix" id="searchList"></ul>"""
         assertEquals(emptyList(), request.parse(heading + list, request.url).items)
-        for (invalid in listOf(heading, list, heading.replace("雲", "云") + list,
+        for (invalid in listOf(heading, list, heading.replace("云", "雲") + list,
             heading + list.replace("</ul>", "<div>載入失敗</div></ul>"), heading + list.removeSuffix("</ul>"))) {
             assertEquals(SearchFailure.Reason.STRUCTURE,
                 assertFailsWith<SearchFailure> { request.parse(invalid, request.url) }.reason)
         }
     }
 
-    @Test fun simplifiedFieldsUseTheCatalogThumbnailAndIgnoreOtherLinksAndCategoryPaging() {
+    @Test fun simplifiedResultsDisplayTraditionalTextAndKeepCatalogAndThumbnailLinks() {
         val site = assertNotNull(SpecialSources.siteOrNull(host))
         val request = SeriesSearchRequest(site, "云初令")
         val page = request.parse("""
             <ul id="searchList"><li>
               <a class="myui-vodlist__thumb" href="/voddetail/152336.html" title="云初令" data-original="/poster.jpg">
-                <span class="pic-text">更新至15集</span>
+                <span class="pic-text">已完结</span>
               </a>
               <div class="detail"><p><span>分类：</span>陆剧<span>年份：</span>2026</p>
                 <a href="/vodplay/152336-1-1.html">立即播放</a></div>
             </li><li><a class="myui-vodlist__thumb" href="https://8maple.st/video/1.html" title="其他"></a></li></ul>
             <div class="myui-page"><a href="/vodtype/2.html">下一页</a></div>
         """, request.url)
-        assertEquals(SearchItem(site.id, "152336", "云初令", "$host/voddetail/152336.html",
-            "$host/poster.jpg", "2026", "陆剧", "更新至15集"), page.items.single())
+        assertEquals(SearchItem(site.id, "152336", "雲初令", "$host/voddetail/152336.html",
+            "$host/poster.jpg", "2026", "陸劇", "已完結"), page.items.single())
         assertNull(page.next)
         assertNull(page.total)
     }

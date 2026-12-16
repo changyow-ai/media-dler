@@ -19,6 +19,7 @@ kotlin {
 dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.opencc4j)
     implementation("org.jsoup:jsoup:1.24.1")
 
     // Protocol engines; Android supplies URI-backed storage and service lifetime.

@@ -1,5 +1,6 @@
 package com.changyow.mediadler.ui.search
 
+import com.changyow.mediadler.core.extract.SiteId
 import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.SearchCursor
 import com.changyow.mediadler.core.model.SearchFailure
@@ -27,8 +28,8 @@ class SeriesSearchViewModelTest {
     @Before fun mainDispatcher() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
     @After fun resetDispatcher() { Dispatchers.resetMain() }
 
-    private val tv = SpecialSources.sites.first()
-    private val ai = SpecialSources.sites[1]
+    private val tv = SpecialSources.searchableSites.first()
+    private val dbku = SpecialSources.searchableSites.single { it.id == SiteId.DBKU }
     private val doctor = SearchItem(tv.id, "1", "Doctor", "https://gimytw.cc/voddetail2/1.html")
 
     @Test fun cancelledRepliesCannotReplaceTheLatestRefreshEvenWithTheSameSiteAndKeyword() {
@@ -37,7 +38,7 @@ class SeriesSearchViewModelTest {
         val model = SeriesSearchViewModel { site, keyword, _ ->
             terms.add(keyword)
             when {
-                site == ai -> Result.failure(SearchFailure(SearchFailure.Reason.VERIFICATION))
+                site == dbku -> Result.failure(SearchFailure(SearchFailure.Reason.VERIFICATION))
                 terms.size == 1 -> Result.success(withContext(NonCancellable) { stale.await() })
                 else -> Result.success(SearchPage(listOf(doctor)))
             }
@@ -45,7 +46,7 @@ class SeriesSearchViewModelTest {
         model.edit("  醫生  & 医生 ")
         model.submit()
         assertTrue(model.state.value.loading)
-        model.selectSite(ai)
+        model.selectSite(dbku)
         assertEquals(SearchFailure.Reason.VERIFICATION, model.state.value.results?.error)
         model.selectSite(tv)
         stale.complete(SearchPage(emptyList()))
@@ -53,7 +54,7 @@ class SeriesSearchViewModelTest {
         assertEquals(listOf(doctor), model.state.value.results?.page?.items)
         model.edit("新")
         assertNull(model.state.value.results)
-        model.selectSite(ai)
+        model.selectSite(dbku)
         assertEquals(List(3) { "醫生  & 医生" } + "新", terms)
     }
 
@@ -64,7 +65,7 @@ class SeriesSearchViewModelTest {
         val sequel = doctor.copy(id = "2", catalogUrl = "https://gimytw.cc/voddetail2/2.html")
         val cursors = mutableListOf<SearchCursor?>()
         val model = SeriesSearchViewModel { site, _, cursor ->
-            if (site == ai) return@SeriesSearchViewModel Result.failure(SearchFailure(SearchFailure.Reason.VERIFICATION))
+            if (site == dbku) return@SeriesSearchViewModel Result.failure(SearchFailure(SearchFailure.Reason.VERIFICATION))
             cursors.add(cursor)
             when (cursors.size) {
                 1 -> Result.success(first)
@@ -79,7 +80,7 @@ class SeriesSearchViewModelTest {
         model.loadMoreOrRetry()
         assertTrue(model.state.value.loading)
         pending.complete(Result.failure(SearchFailure(SearchFailure.Reason.NETWORK)))
-        model.selectSite(ai)
+        model.selectSite(dbku)
         model.selectSite(tv)
         assertEquals(SearchFailure.Reason.NETWORK, model.state.value.results?.error)
         assertEquals(first, model.state.value.results?.page)

@@ -4,6 +4,7 @@ import com.changyow.mediadler.core.model.SearchCursor
 import com.changyow.mediadler.core.model.SearchFailure
 import com.changyow.mediadler.core.model.SearchItem
 import com.changyow.mediadler.core.model.SearchPage
+import com.github.houbb.opencc4j.util.ZhConverterUtil
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -17,7 +18,6 @@ import org.jsoup.parser.Parser
 
 enum class SearchFormat(val queryKey: String, val cards: String) {
     DETAILS("q", "#content .details-info-min"),
-    POSTERS("wd", "main article.poster"),
     MYUI("wd", "#searchList > li"),
     MYUI_SIMPLIFIED("wd", "#searchList > li"),
     RESULT_ITEMS("q", ".search-page .result-item"),
@@ -42,8 +42,11 @@ class SeriesSearchRequest(
     keyword: String,
     private val cursor: SearchCursor? = null,
 ) {
-    private val term = keyword.trim().also { require(it.isNotEmpty()) }
     private val rule = requireNotNull(site.search)
+    private val simplified = rule is SearchRule.Html && rule.format == SearchFormat.MYUI_SIMPLIFIED
+    private val term = keyword.trim().also { require(it.isNotEmpty()) }.let {
+        if (simplified) ZhConverterUtil.toSimple(it) else it
+    }
     private val endpoint = rule.endpoint.toHttpUrl()
     private val page = cursor?.page ?: 1
     private val first = endpoint.newBuilder().addQueryParameter(rule.queryKey, term).apply {
@@ -56,7 +59,7 @@ class SeriesSearchRequest(
     private fun matchesPage(candidate: String, number: Int): Boolean {
         if (SpecialSources.siteOrNull(candidate) != site) return false
         val target = candidate.toHttpUrlOrNull() ?: return false
-        if (rule is SearchRule.Suggestions || rule is SearchRule.Html && rule.format == SearchFormat.MYUI_SIMPLIFIED) {
+        if (rule is SearchRule.Suggestions || simplified) {
             return number == 1 && target == first
         }
         if (target.encodedPath == endpoint.encodedPath) {
@@ -96,7 +99,7 @@ class SeriesSearchRequest(
     }
 
     private fun htmlPage(html: String, finalUrl: String, format: SearchFormat): SearchPage {
-        val document = Jsoup.parse(html, Parser.htmlParser().setTrackPosition(format == SearchFormat.MYUI_SIMPLIFIED))
+        val document = Jsoup.parse(html, Parser.htmlParser().setTrackPosition(simplified))
         val cards = document.select(format.cards)
         val read = (cursor?.read ?: 0) + cards.size
         val next: String?
@@ -119,7 +122,6 @@ class SeriesSearchRequest(
                 }
             }
             SearchFormat.MYUI, SearchFormat.MYUI_SIMPLIFIED -> {
-                val simplified = format == SearchFormat.MYUI_SIMPLIFIED
                 if (cards.isEmpty()) {
                     return emptyPage(if (simplified) {
                         val list = document.select("#searchList").singleOrNull()
@@ -154,20 +156,6 @@ class SeriesSearchRequest(
                         year, card.selectFirst(".thumbnail span")?.text(), null)
                 }
             }
-            SearchFormat.POSTERS -> {
-                if (!Regex("搜[尋索]").containsMatchIn(document.select("title, main h1").text())) invalidPage()
-                if (cards.isEmpty()) return emptyPage(document.select("main .page-empty, main .empty-state").any {
-                    it.text().contains("沒有找到") || it.text().contains("找不到")
-                })
-                next = document.selectFirst(".pager a[rel=next]")?.attr("href")?.let { resolveHttpUrl(finalUrl, it) }
-                cards.mapNotNull { card ->
-                    val link = card.selectFirst(".poster__title a[href]") ?: return@mapNotNull null
-                    val meta = card.selectFirst(".poster__meta")?.text()?.split(" · ")
-                    val year = meta?.getOrNull(1)?.takeIf { it.matches(Regex("\\d{4}")) }
-                    item(finalUrl, link, link.text(), card.selectFirst(".poster__thumb img")?.attr("src"),
-                        year, if (year == null) null else meta.first(), card.selectFirst(".poster__status")?.text())
-                }
-            }
         }.distinctBy { it.id }
         if (items.isEmpty()) invalidPage()
         val nextCursor = next?.takeIf { matchesPage(it, page + 1) }?.let { SearchCursor(it, page + 1, read) }
@@ -198,10 +186,11 @@ class SeriesSearchRequest(
         if (title.isBlank()) return null
         val target = resolveHttpUrl(base, link.attr("href"))?.let(SpecialSources::catalogOrNull) ?: return null
         if (target.site != site) return null
+        fun display(text: String) = if (simplified) ZhConverterUtil.toTraditional(text) else text
         return SearchItem(
-            site.id, target.id, title, target.url,
+            site.id, target.id, display(title), target.url,
             thumbnail?.takeIf { it.isNotBlank() }?.let { resolveHttpUrl(base, it) },
-            year?.ifBlank { null }, genre?.ifBlank { null }, progress?.ifBlank { null },
+            year?.ifBlank { null }, genre?.ifBlank { null }?.let(::display), progress?.ifBlank { null }?.let(::display),
         )
     }
 
