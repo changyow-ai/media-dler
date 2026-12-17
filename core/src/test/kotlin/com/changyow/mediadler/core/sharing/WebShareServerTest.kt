@@ -1,5 +1,6 @@
 package com.changyow.mediadler.core.sharing
 
+import org.jsoup.Jsoup
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -43,7 +44,7 @@ class WebShareServerTest {
             assertEquals(200, page.code)
             val html = page.body.toString(Charsets.UTF_8)
             assertTrue(html.contains("文件 &lt;script&gt;&amp;&quot;&#39;.pdf"))
-            assertFalse(html.contains("<script>"))
+            assertEquals(name, Jsoup.parse(html).select("li a").single().text())
             assertTrue(html.contains("href=\"/\">↑ 上一層"))
             assertTrue(page.header("Content-Security-Policy").contains("default-src 'none'"))
             assertEquals("no-store", page.header("Cache-Control"))
