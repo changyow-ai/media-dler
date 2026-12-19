@@ -96,13 +96,19 @@ internal fun parseThreadsPost(html: String, permalink: String): ParsedThreadsPos
             item?.let(media::add)
         }
         val caption = post.obj("caption")?.text("text")?.trim().orEmpty()
-        val link = post.info()?.obj("link_preview_attachment")?.text("url")?.let(::threadsOutboundLink)
+        val info = post.info()
+        val snippet = info?.obj("snippet_attachment_info")
+        val snippetText = snippet?.obj("text_fragments")?.array("fragments")
+            ?.mapNotNull { (it as? JsonObject)?.text("plaintext") }?.joinToString("").orEmpty()
+        val link = info?.obj("link_preview_attachment")?.text("url")?.let(::threadsOutboundLink)
         if (link != null && threadsInstagramReel.matches(link)) {
             expected++
             media += PostMedia(link, PostMediaKind.VIDEO, downloadWithYtDlp = true)
         }
-        listOfNotNull(caption.takeIf(String::isNotBlank), link?.takeUnless { caption.contains(it) })
-            .joinToString("\n\n").takeIf(String::isNotBlank)
+        listOfNotNull(
+            caption, snippet?.text("title")?.trim(), snippetText,
+            link?.takeUnless { it in caption || it in snippetText },
+        ).filter(String::isNotBlank).joinToString("\n\n").takeIf(String::isNotBlank)
     }
     val text = texts.joinToString("\n\n")
     val unique = media.distinctBy { it.url.substringBefore('?') }

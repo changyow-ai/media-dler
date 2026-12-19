@@ -53,6 +53,26 @@ class ThreadsPostParserTest {
         assertEquals("First\n\nSecond\n\nThird", result.post.text)
     }
 
+    @Test fun preservesSplitSnippetTextAndLineBreaksInAnAuthorReply() {
+        val html = """
+            <script type="application/json">{"data":{"media":{
+              "code":"Target","pk":"1","user":{"id":"100"},"caption":{"text":"主文"},
+              "text_post_app_info":{"self_thread":{"posts":{"edges":[{"node":{
+                "pk":"2","user":{"id":"100"},"caption":{"text":"組裝提示指令"},
+                "text_post_app_info":{"reply_to_post_id":"1","snippet_attachment_info":{
+                  "title":"Prompt","text_fragments":{"fragments":[
+                    {"plaintext":"建立 "},{"plaintext":"3D 模型"},{"plaintext":"\n\n  保留縮排"}
+                  ]}
+                }}
+              }}]}}}
+            }}}</script>
+        """.trimIndent()
+
+        val result = requireNotNull(parseThreadsPost(html, source))
+        assertEquals("主文\n\n組裝提示指令\n\nPrompt\n\n建立 3D 模型\n\n  保留縮排", result.post.text)
+        assertEquals(0, result.expectedMedia)
+    }
+
     @Test fun walksParentLinksWhenThePageDoesNotExposeReplyConnections() {
         val html = """
             <script type="application/json">{"posts":[
