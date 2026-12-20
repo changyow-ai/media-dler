@@ -64,12 +64,20 @@
 
 廣告判斷、OCR 計分、續傳與成品驗證的完整流程及限制，見 [廣告處理實作說明](doc/ad-processing.md)。
 
+### API 管理
+
+在「設定 → API 管理」按「新增 API」，選 OpenAI 或 OpenRouter，填寫名稱和金鑰。可直接使用預填的官方位址，或指定信任的 HTTPS API 位址。「測試連線」會向該位址驗證金鑰，模型權限需在使用時確認。
+
+- **管理金鑰**　同一供應商可儲存多組金鑰，名稱須各自不同。點選清單項目即可編輯。金鑰變更從下次啟動任務生效，進行中的轉錄沿用原設定。更改位址須重填金鑰。刪除項目會解除所有引用，不會撤銷供應商端的金鑰。
+- **貼文整理**　在「API 管理 → 貼文整理」選一組 OpenAI 金鑰、模型與推理程度。預設模型為 GPT-6.1 Terra，推理程度為低。分享含文字的貼文，在預覽的「更多操作」選「用 OpenAI 整理貼文」，可查看標題、摘要和標籤。只傳送貼文與文章文字，不傳送備註或媒體檔案。選「停用」可關閉這個操作。
+- **雲端轉錄**　在「設定 → 語音轉文字 → 雲端」選一組 API。OpenAI 使用 `gpt-transcribe`，OpenRouter 可選 Whisper 或自訂轉錄模型。轉錄與貼文整理可以共用同一組 OpenAI 金鑰，也能分開選擇。
+
 ### 語音轉文字（逐字稿）
 
 - **三種來源**：分享本機**影片 / 聲音檔**、分享**影片連結**（自動取音訊轉錄）、或有字幕的 **YouTube**（直接抓字幕、秒出，跳過辨識）。
 - **兩種引擎**（設定可切）：
   - **裝置端（預設）**：SenseVoiceSmall int8（sherpa-onnx），**完全離線、免金鑰**；新增可實際執行的 FireRedASR2 AED INT8、Breeze-ASR-25 Q5、Whisper large-v3 Q5 比較候選；Fun-ASR-Nano / Qwen3-ASR 標示實驗，原有模型保留。模型首次使用時下載，詳見 [中英模型目錄與驗證](doc/asr-model-catalog.md)。
-  - **雲端**：OpenRouter（**自備 API 金鑰**）；速度、費用與準度依模型、供應商及音訊而異。裝置端失敗不會自動上傳。
+  - **雲端**　可使用 OpenAI 或 OpenRouter，需自備金鑰。速度、費用與準度依模型、供應商及音訊而異。裝置端失敗不會自動上傳。
 - **語言**：依模型支援自動辨識／主要語言提示；辨識為中文時轉**正體字**。Fun / Qwen 自動模式沒有回傳語言，要穩定轉繁體請指定中文；FireRedASR2 不接受語言鎖定。混語正確率仍需實測。
 - **短片解碼**：平台解碼為空或失敗時，使用已內建的 FFmpeg 離線重試同一時間範圍；真正無聲的 PCM 不會被當成解碼失敗。空白結果不再顯示成功，輸入保留供重試。修正範圍、測試與模型建議見 [短片 ASR 說明](doc/short-audio-asr.md)。
 - **背景進行**：通知顯示進度、可中止，中斷後重新開啟 app 可由斷點接續；完成後可**複製 / 分享**，結果頁標示這次用的引擎與模型，並有「**轉錄記錄**」清單。
@@ -140,7 +148,7 @@ coroutine 主執行緒／IO 切換、Flow 與取消收尾；僅使用獨立測�
 2. **選集**：在「搜尋」查片名並按作品旁的「下載」，或分享作品首頁。選擇線路、集數與畫質後按「**加入排程**」。
 3. **轉逐字稿**：分享影片 / 聲音檔 → 選「**轉成文字**」；分享連結後可選「**轉文字**」，也可從下載任務選單啟動。
 4. **取出聲音**：分享影片 → 選「**取出聲音**」。
-5. 設定裡可切換轉錄引擎 / 語言 / 模型，雲端金鑰也在設定貼上。
+5. 在「設定 → 語音轉文字」切換轉錄引擎、語言與模型。雲端金鑰在「API 管理」新增。
 6. **社群貼文**：分享公開貼文，按「**儲存貼文**」保留貼文、備註與勾選的附件。按「**只下載影片**」只會下載勾選的影片。畫質沿用設定，預覽時可更改，數字畫質以短邊像素為上限。預覽的「更多操作」可轉文字或選擇其他下載格式，後者會另外列出媒體供重新勾選。
 
 ---
@@ -148,7 +156,7 @@ coroutine 主執行緒／IO 切換、Flow 與取消收尾；僅使用獨立測�
 ## 注意與限制
 
 - **平台支援度取決於 yt-dlp**：下載失敗先更新引擎（設定 → 下載引擎 → 更新 yt-dlp），YouTube 尤其常需更新。Threads 的純圖與多圖貼文可從貼文預覽儲存；IG / FB 私人貼文等需登入，目前僅支援公開內容。
-- **雲端轉錄需自備金鑰**：在設定貼上你的 OpenRouter 金鑰（**只存在裝置本機，不內建於 app、不隨版散布**）。按音訊**時長**計費，建議用 `openai/whisper-large-v3-turbo`（最便宜也最穩定）。
+- **雲端服務需自備金鑰**　金鑰保存在 App 私有設定，呼叫時送往該組 API 的位址。貼文整理和雲端轉錄依供應商與模型計費。
 - **裝置端模型首次需下載**：預設 SenseVoice 壓縮下載約 163 MB；新候選約 839 MB–1.08 GB，下載量不等於 RAM，可能記憶體不足或耗時很久。未下載且使用行動數據時，轉錄會提示先到設定下載或連 Wi-Fi；實際速度與準度需要在你的手機與素材上比較。
 - 下載總量未知時顯示已下載量或片段數；封裝與儲存以處理階段顯示。
 - **未插電熄屏下載**：請先在「設定 → 背景下載」允許排除電池最佳化；部分手機另有 app 背景執行限制，需在系統電池設定調整。排除最佳化不代表程序不會被系統停止；Android 15 以上仍有背景資料同步服務的時間限制，中斷後可開啟 app 恢復排程。
@@ -158,6 +166,6 @@ coroutine 主執行緒／IO 切換、Flow 與取消收尾；僅使用獨立測�
 
 ## 致謝
 
-本專案站在這些之上：[yt-dlp](https://github.com/yt-dlp/yt-dlp)、[FFmpeg](https://ffmpeg.org/)、[youtubedl-android](https://github.com/JunkFood02/youtubedl-android)、[whisper.cpp](https://github.com/ggerganov/whisper.cpp)、[OpenCC](https://github.com/BYVoid/OpenCC)、[jUPnP](https://github.com/jupnp/jupnp)、[Apache MINA SSHD](https://github.com/apache/mina-sshd) 與 [Apache HttpComponents](https://hc.apache.org/)，雲端轉錄透過 [OpenRouter](https://openrouter.ai/)。
+本專案站在這些之上：[yt-dlp](https://github.com/yt-dlp/yt-dlp)、[FFmpeg](https://ffmpeg.org/)、[youtubedl-android](https://github.com/JunkFood02/youtubedl-android)、[whisper.cpp](https://github.com/ggerganov/whisper.cpp)、[OpenCC](https://github.com/BYVoid/OpenCC)、[jUPnP](https://github.com/jupnp/jupnp)、[Apache MINA SSHD](https://github.com/apache/mina-sshd) 與 [Apache HttpComponents](https://hc.apache.org/)，雲端服務使用 [OpenAI](https://platform.openai.com/) 或 [OpenRouter](https://openrouter.ai/)。
 
 > 設計、架構與實作筆記見 [`plan/media-dler-plan.md`](plan/media-dler-plan.md)（下載）與 [`plan/video2text-plan.md`](plan/video2text-plan.md)（語音轉文字 / 抽音）。

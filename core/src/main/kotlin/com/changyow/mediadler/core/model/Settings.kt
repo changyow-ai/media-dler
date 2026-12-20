@@ -89,24 +89,6 @@ enum class TranscribeModel(
     val catalogLabel: String get() = "${tier.label} · $label"
 }
 
-/**
- * Cloud engine config for OpenRouter's `/audio/transcriptions` endpoint (JSON + base64 audio).
- * Only OpenRouter is supported — other OpenAI-compatible providers use multipart, which this engine
- * no longer sends. The [apiKey] is entered by the user and only ever stored on-device — never bundled
- * in source or the APK. Empty [baseUrl]/[apiKey] means the cloud engine isn't usable yet.
- */
-data class CloudTranscribeConfig(
-    val baseUrl: String = "",
-    val apiKey: String = "",
-    val model: String = "",
-    // false ⇒ upload 16 kHz mono WAV (best quality, big payload ⇒ short windows). true ⇒ encode each
-    // window to m4a/AAC (~1/5 the bytes, faster/steadier upload on long audio, slight accuracy cost).
-    // Cost is unaffected either way — OpenRouter bills by audio duration, not bytes.
-    val compressAudio: Boolean = false,
-) {
-    val isConfigured: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
-}
-
 data class AppSettings(
     val shareMode: ShareMode = ShareMode.ASK,
     val defaultMediaKind: MediaKind = MediaKind.VIDEO,
@@ -123,8 +105,30 @@ data class AppSettings(
     val transcribeLanguage: TranscribeLanguage = TranscribeLanguage.AUTO,
     val transcribeEngine: TranscribeEngine = TranscribeEngine.ON_DEVICE,
     val transcribeModel: TranscribeModel = TranscribeModel.SENSE_VOICE,
+    val apiProfiles: List<ApiProfile> = emptyList(),
     val cloud: CloudTranscribeConfig = CloudTranscribeConfig(),
+    val postAi: PostAiConfig = PostAiConfig(),
 ) {
+    private val selectedCloud get() = apiProfiles.find { it.id == cloud.profileId }
+
+    val transcriptionModel: String get() = when (selectedCloud?.provider) {
+        ApiProvider.OPENAI -> "gpt-transcribe"
+        ApiProvider.OPENROUTER -> cloud.openRouterModel
+        null -> ""
+    }
+
+    val cloudProfile: ApiProfile? get() = selectedCloud?.takeIf { it.isReady && transcriptionModel.isNotBlank() }
+
+    val postProfile: ApiProfile? get() = apiProfiles.find {
+        it.id == postAi.profileId && it.provider == ApiProvider.OPENAI && it.isReady
+    }
+
+    fun removeApiProfile(id: String) = copy(
+        apiProfiles = apiProfiles.filterNot { it.id == id },
+        cloud = if (cloud.profileId == id) cloud.copy(profileId = null) else cloud,
+        postAi = if (postAi.profileId == id) postAi.copy(profileId = null) else postAi,
+    )
+
     val adRemovalPolicy: AdRemovalPolicy get() = when {
         !adRemovalEnabled -> AdRemovalPolicy.OFF
         weightedAdAnalysisEnabled -> AdRemovalPolicy.WEIGHTED

@@ -43,7 +43,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
@@ -64,8 +63,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -90,6 +87,7 @@ private enum class SettingsCategory(val label: String) {
     DOWNLOAD("下載"),
     SHARING("區網分享"),
     TRANSCRIPTION("語音轉文字"),
+    API("API 管理"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -182,8 +180,6 @@ fun SettingsScreen(onBack: (() -> Unit)? = null) {
     ) { padding ->
         HorizontalPager(
             state = pager,
-            // All three bounded pages stay composed: switching categories must not discard an
-            // unsaved SFTP draft or cancel its save coroutine. Passwords remain in memory only.
             beyondViewportPageCount = SettingsCategory.entries.lastIndex,
             key = { SettingsCategory.entries[it].name },
             modifier = Modifier.padding(padding).fillMaxSize().imePadding(),
@@ -329,6 +325,9 @@ fun SettingsScreen(onBack: (() -> Unit)? = null) {
                         SharingSettings(container.sharingController)
                     }
                 }
+                SettingsCategory.API -> SettingsPage {
+                    ApiSettings(settings, viewModel::update)
+                }
                 SettingsCategory.TRANSCRIPTION -> SettingsPage {
                     SettingSection("語音轉文字") {
                         ChoiceChips(
@@ -414,37 +413,9 @@ fun SettingsScreen(onBack: (() -> Unit)? = null) {
                                 }
                             }
                         } else {
-                            Text(
-                                "僅支援 OpenRouter（/audio/transcriptions，JSON + base64）。其他 OpenAI 相容服務" +
-                                    "（OpenAI、Groq…）用 multipart，不適用。金鑰只存在本機，不會內建於 App 或上傳。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            TextFieldSetting(
-                                label = "API 位址（base URL）",
-                                value = settings.cloud.baseUrl,
-                                placeholder = "https://openrouter.ai/api/v1",
-                                onValueChange = { v ->
-                                    viewModel.update { it.copy(cloud = it.cloud.copy(baseUrl = v.trim())) }
-                                },
-                            )
-                            TextFieldSetting(
-                                label = "模型名稱",
-                                value = settings.cloud.model,
-                                placeholder = "openai/whisper-large-v3-turbo",
-                                onValueChange = { v ->
-                                    viewModel.update { it.copy(cloud = it.cloud.copy(model = v.trim())) }
-                                },
-                            )
-                            TextFieldSetting(
-                                label = "API 金鑰",
-                                value = settings.cloud.apiKey,
-                                placeholder = "貼上你的金鑰",
-                                isPassword = true,
-                                onValueChange = { v ->
-                                    viewModel.update { it.copy(cloud = it.cloud.copy(apiKey = v.trim())) }
-                                },
-                            )
+                            CloudApiSettings(settings, viewModel::update) {
+                                scope.launch { pager.animateScrollToPage(SettingsCategory.API.ordinal) }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -474,13 +445,6 @@ fun SettingsScreen(onBack: (() -> Unit)? = null) {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (!settings.cloud.isConfigured) {
-                                Text(
-                                    "填妥位址、模型與金鑰後才能使用雲端引擎。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
                         }
 
                         Text(
@@ -501,12 +465,9 @@ fun SettingsScreen(onBack: (() -> Unit)? = null) {
             title = { Text("音訊上傳格式") },
             text = {
                 Text(
-                    "雲端轉錄會把音訊切段上傳到 OpenRouter。\n\n" +
-                        "• 關閉（預設）：上傳 WAV，品質最佳，但體積大。為避免上傳逾時，WAV 採較短的分窗" +
-                        "（每段約 5 分鐘）。\n\n" +
-                        "• 開啟：先把每段壓成 m4a／AAC，體積約只有 1/5，上傳更快、長音檔更穩定，分窗也可拉長" +
-                        "；代價是壓縮需要一點時間，且可能略微影響辨識準度。\n\n" +
-                        "費用不受影響：OpenRouter 依音訊「時長」計費，壓不壓縮同價。",
+                    "雲端轉錄會將音訊分段上傳到選定的 API。\n\n" +
+                        "WAV 保留原始音質，每段約 5 分鐘。\n\n" +
+                        "開啟壓縮後會轉成 m4a／AAC，檔案較小、上傳較快，可能略微影響辨識準度。",
                 )
             },
             confirmButton = {
@@ -580,7 +541,7 @@ private fun SettingsPage(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingSection(title: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -602,7 +563,7 @@ private fun SettingSection(title: String, content: @Composable ColumnScope.() ->
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> ChoiceChips(
+internal fun <T> ChoiceChips(
     options: List<T>,
     selected: T,
     label: (T) -> String,
@@ -655,26 +616,6 @@ internal fun <T> DropdownSetting(
             }
         }
     }
-}
-
-@Composable
-private fun TextFieldSetting(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String? = null,
-    isPassword: Boolean = false,
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) },
-        placeholder = placeholder?.let { { Text(it) } },
-        singleLine = true,
-        visualTransformation =
-            if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-    )
 }
 
 @Composable

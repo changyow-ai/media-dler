@@ -53,7 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 /** Lightweight manual dependency container — wiring is explicit, no annotation processing. */
-class AppContainer(application: Application, isAppForeground: () -> Boolean = { false }) {
+class AppContainer(private val application: Application, isAppForeground: () -> Boolean = { false }) {
 
     val engine = EngineInitializer(application)
     val settingsRepository: SettingsRepository = DataStoreSettingsRepository(application)
@@ -68,18 +68,13 @@ class AppContainer(application: Application, isAppForeground: () -> Boolean = { 
     val downloadQueue = DownloadQueue(SqliteDownloadQueueStore(application), downloadWorkRoot, downloadPublisher::discard)
     val previewStore = PreviewStore(application)
 
-    // Transcription engines, all implementing StreamingEngine: on-device whisper.cpp (ggml) and
-    // sherpa-onnx (ONNX: SenseVoice/Paraformer/Qwen3), plus a cloud OpenRouter backend (opt-in,
-    // user-supplied key). The service picks per the transcribeEngine + (for on-device) model backend.
     val whisperModelManager = WhisperModelManager(application)
     val sherpaModelManager = SherpaModelManager(application)
     val whisperCppEngine = WhisperCppEngine(application, whisperModelManager, settingsRepository)
     val sherpaOnnxEngine = SherpaOnnxEngine(application, sherpaModelManager, settingsRepository)
-    val cloudTranscriptionEngine = CloudTranscriptionEngine(application, settingsRepository)
 
-    /** On-device routes to whisper.cpp or sherpa-onnx by the chosen model's backend; cloud is cloud. */
     fun streamingEngine(settings: AppSettings): StreamingEngine = when (settings.transcribeEngine) {
-        TranscribeEngine.CLOUD -> cloudTranscriptionEngine
+        TranscribeEngine.CLOUD -> CloudTranscriptionEngine(application, settings)
         TranscribeEngine.ON_DEVICE -> when (settings.transcribeModel.backend) {
             OnDeviceBackend.WHISPER_CPP -> whisperCppEngine
             OnDeviceBackend.SHERPA -> sherpaOnnxEngine

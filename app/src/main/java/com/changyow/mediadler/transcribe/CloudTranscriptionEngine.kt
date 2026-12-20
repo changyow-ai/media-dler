@@ -2,42 +2,32 @@ package com.changyow.mediadler.transcribe
 
 import android.content.Context
 import android.net.Uri
-import com.changyow.mediadler.core.model.CloudTranscribeConfig
-import com.changyow.mediadler.core.repo.SettingsRepository
+import com.changyow.mediadler.core.model.ApiProvider
+import com.changyow.mediadler.core.model.AppSettings
 import com.changyow.mediadler.core.transcribe.BoundedAudioWindows
-import com.changyow.mediadler.core.transcribe.SegmentMerge
 import com.changyow.mediadler.core.transcribe.PcmSignal
+import com.changyow.mediadler.core.transcribe.SegmentMerge
 import com.changyow.mediadler.core.transcribe.Transcript
 import com.changyow.mediadler.core.transcribe.WindowPlanner
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Base64
 
-/**
- * Cloud [StreamingEngine] for OpenRouter's `/audio/transcriptions` endpoint (JSON body with base64
- * audio — OpenRouter does not accept OpenAI-style multipart). Config (base URL, API key, model) comes
- * from [settings] and is entered by the user — never bundled. Long audio is cut into [WindowPlanner]
- * windows sized so each chunk stays under the provider's upload limit; every window is decoded with
- * [AudioToPcm], encoded to a small 16 kHz mono WAV, POSTed, then deleted. Each window is one
- * checkpoint, so a killed job resumes mid-file and the partial text already uploaded is kept.
- */
 class CloudTranscriptionEngine(
     private val context: Context,
-    private val settings: SettingsRepository,
+    settings: AppSettings,
 ) : StreamingEngine {
 
-    override val id = "cloud"
+    private val model = settings.transcriptionModel
+    private val compressAudio = settings.cloud.compressAudio
+    private val profile = requireNotNull(settings.cloudProfile) { "請先在語音轉文字設定雲端 API 與模型" }
+    private val windowMs = if (compressAudio) COMPRESSED_WINDOW_MS else WAV_WINDOW_MS
+    override val id = when (profile.provider) {
+        ApiProvider.OPENROUTER -> "cloud"
+        ApiProvider.OPENAI -> "openai-$windowMs"
+    }
 
     override suspend fun transcribeStreaming(
         audioUri: String,
@@ -49,16 +39,8 @@ class CloudTranscriptionEngine(
         onPartial: (String) -> Unit,
         onCheckpoint: (Int, Int, String, String?) -> Unit,
     ): StreamResult = withContext(Dispatchers.IO) {
-        val config = settings.settings.first().cloud
-        require(config.isConfigured) { "雲端引擎尚未設定（缺少 API 位址、金鑰或模型）" }
         val uri = Uri.parse(audioUri)
 
-        // Window the audio so every uploaded chunk stays under the provider's size limit / timeout.
-        // Raw WAV is bulky (base64 inflates it ~33 %), so WAV mode uses a short window; compressed
-        // (m4a) windows are tiny and can run long. When the duration is unknown we stream open-ended
-        // windows and stop at the first empty slice, rather than decoding the whole file into one
-        // over-cap (and OOM-prone) upload.
-        val windowMs = if (config.compressAudio) COMPRESSED_WINDOW_MS else WAV_WINDOW_MS
         val durationMs = AudioToPcm.durationMs(context, uri)
         val windows = BoundedAudioWindows(durationMs, windowMs, OVERLAP_MS, AudioToPcm.TARGET_SAMPLE_RATE)
         // A failed all-blank run has no transcript worth preserving. Restart it even when the
@@ -98,17 +80,15 @@ class CloudTranscriptionEngine(
                     index++
                     continue
                 }
-                val format = if (config.compressAudio) "m4a" else "wav"
+                val format = if (compressAudio) "m4a" else "wav"
                 val chunk = File(scratch, "chunk-$index.$format")
                 try {
-                    if (config.compressAudio) AudioEncoder.encodeM4a(chunk, pcm) else writeWav(chunk, pcm)
-                    // runInterruptible so service teardown (scope.cancel) actually aborts the blocking
-                    // upload/read instead of leaking the connection until readTimeout.
-                    val response = runInterruptible { postTranscription(config, chunk, format, knownLanguage) }
+                    if (compressAudio) AudioEncoder.encodeM4a(chunk, pcm) else writeWav(chunk, pcm)
+                    val response = postTranscription(profile, model, chunk, knownLanguage)
                     if (isCancelled()) {
                         return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
                     }
-                    if (detected == null) detected = response.language?.ifBlank { null }
+                    if (detected == null) detected = response.detectedLanguage?.ifBlank { null }
                     parts.add(response.text.trim())
                 } finally {
                     chunk.delete()
@@ -155,73 +135,6 @@ class CloudTranscriptionEngine(
     private fun render(parts: List<String>, language: String?): String =
         OpenCcConverter.normalize(SegmentMerge.merge(parts), language)
 
-    // OpenRouter returns { "text": ..., "usage": {...} } — no "language" field, so detection relies on
-    // the user's forced language (or stays null, leaving Chinese 正體 normalisation off for AUTO).
-    @Serializable
-    private data class TranscriptionResponse(val text: String = "", val language: String? = null)
-
-    /**
-     * POSTs [wav] to OpenRouter's `{baseUrl}/audio/transcriptions` as JSON with base64-encoded audio
-     * (OpenRouter rejects multipart). The audio is base64-streamed in 3-byte-aligned blocks so a
-     * ~19 MB window is never materialised as one giant in-memory string. Returns the parsed transcript.
-     */
-    private fun postTranscription(
-        config: CloudTranscribeConfig,
-        audio: File,
-        format: String,
-        language: String?,
-    ): TranscriptionResponse {
-        val endpoint = "${config.baseUrl.trimEnd('/')}/audio/transcriptions"
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 30_000
-            readTimeout = 300_000
-            setRequestProperty("Authorization", "Bearer ${config.apiKey}")
-            setRequestProperty("Content-Type", "application/json")
-        }
-        try {
-            conn.outputStream.buffered().use { raw ->
-                val out = raw.writer(Charsets.UTF_8)
-                out.write("{\"model\":${JsonPrimitive(config.model)}")
-                if (!language.isNullOrBlank()) out.write(",\"language\":${JsonPrimitive(language)}")
-                out.write(",\"input_audio\":{\"format\":${JsonPrimitive(format)},\"data\":\"")
-                val encoder = Base64.getEncoder()
-                audio.inputStream().buffered().use { input ->
-                    val block = ByteArray(3 * 8192) // multiple of 3 ⇒ no padding mid-stream
-                    while (true) {
-                        val n = readBlock(input, block)
-                        if (n <= 0) break
-                        out.write(encoder.encodeToString(if (n == block.size) block else block.copyOf(n)))
-                        if (n < block.size) break
-                    }
-                }
-                out.write("\"}}")
-                out.flush()
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                error("雲端轉錄失敗（HTTP $code）：${err.take(300)}")
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            return json.decodeFromString(TranscriptionResponse.serializer(), body)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    /** Fills [buf] from [input], coalescing short reads; returns bytes read (0 at a clean EOF). */
-    private fun readBlock(input: InputStream, buf: ByteArray): Int {
-        var off = 0
-        while (off < buf.size) {
-            val r = input.read(buf, off, buf.size - off)
-            if (r < 0) break
-            off += r
-        }
-        return off
-    }
-
     /** Writes mono 16 kHz [samples] as a 16-bit PCM WAV (the universally accepted upload format). */
     private fun writeWav(file: File, samples: FloatArray) {
         val sampleRate = AudioToPcm.TARGET_SAMPLE_RATE
@@ -253,7 +166,6 @@ class CloudTranscriptionEngine(
     }
 
     private companion object {
-        val json = Json { ignoreUnknownKeys = true }
         // WAV: 5 min @ 16 kHz mono 16-bit ≈ 9.5 MB → ~12.5 MB once base64'd, safely under limits and
         // the upstream ~60 s timeout. Compressed (m4a) windows are ~1/5 the size, so they can run the
         // full default length without bloating the request body.

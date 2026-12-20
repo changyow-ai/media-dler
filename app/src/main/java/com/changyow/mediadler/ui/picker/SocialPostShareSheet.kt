@@ -12,11 +12,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,10 +56,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.model.ApiProfile
+import com.changyow.mediadler.core.model.AppSettings
 import com.changyow.mediadler.core.model.DownloadTask
+import com.changyow.mediadler.core.model.PostAiConfig
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.core.model.isTerminal
+import com.changyow.mediadler.data.api.ApiClient
 import com.changyow.mediadler.data.post.PostArchive
+import com.changyow.mediadler.data.post.PostArticleBlock
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.mediaSelection
@@ -67,6 +76,7 @@ import com.changyow.mediadler.ui.common.RequestNotificationPermission
 import com.changyow.mediadler.ui.home.DownloadContent
 import com.changyow.mediadler.ui.home.contentType
 import com.changyow.mediadler.ui.home.hasDownloadedFile
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -109,7 +119,10 @@ internal fun SocialPostShareSheet(
     val container = context.appContainer
     val archives by produceState<List<PostArchive>>(emptyList()) { value = container.postArchives.list() }
     val tasks by container.downloadQueue.tasks.collectAsStateWithLifecycle()
+    val settings by container.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val post = result?.getOrNull()
+    var showSummary by remember(post) { mutableStateOf(false) }
+    val profile = settings.postProfile
     val sources = remember(post, sharedUrl) { setOfNotNull(sharedUrl, post?.sourceUrl) }
     val previous = remember(archives, sources) { archives.firstOrNull { it.sourceUrl in sources } }
     val relatedVideos = remember(tasks, sources) {
@@ -136,6 +149,9 @@ internal fun SocialPostShareSheet(
 
     playing?.let { video ->
         MediaPreviewDialog(Uri.parse(video.outputUri), video.title, isVideo = true, onDismiss = { playing = null })
+    }
+    if (showSummary && post != null && profile != null) {
+        PostSummaryDialog(post, profile, settings.postAi) { showSummary = false }
     }
     PickerDialog(onClose = { if (!busy) onClose() }) {
         LazyColumn(
@@ -276,7 +292,13 @@ internal fun SocialPostShareSheet(
                     TextButton(onClick = { showNote = true }, enabled = !busy) { Text("加入備註") }
                 }
                 if (!busy) {
-                    LibraryMenu("更多操作", listOf("選擇其他下載格式" to onDownload, "轉文字" to onTranscribe))
+                    LibraryMenu("更多操作", buildList {
+                        if (profile != null && (post.text.isNotBlank() || post.article != null)) {
+                            add("用 OpenAI 整理貼文" to { showSummary = true })
+                        }
+                        add("選擇其他下載格式" to onDownload)
+                        add("轉文字" to onTranscribe)
+                    })
                 }
             }
             enqueueError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -312,4 +334,46 @@ internal fun SocialPostShareSheet(
             }
         }
     }
+}
+
+@Composable
+private fun PostSummaryDialog(post: SocialPost, profile: ApiProfile, config: PostAiConfig, close: () -> Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    val result by produceState<Result<String>?>(null, attempt) {
+        value = null
+        val text = buildString {
+            appendLine(post.text)
+            post.article?.let { article ->
+                appendLine(article.title)
+                for (block in article.blocks) if (block is PostArticleBlock.Text) appendLine(block.markdown)
+            }
+        }.trim()
+        value = try {
+            Result.success(ApiClient.summarizePost(profile, config, text))
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("貼文整理") },
+        text = {
+            val summary = result
+            if (summary == null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    Text("整理中…")
+                }
+            } else {
+                summary.fold(
+                    onSuccess = { SelectionContainer { Text(it, modifier = Modifier.verticalScroll(rememberScrollState())) } },
+                    onFailure = { Text(it.message ?: "無法整理貼文", color = MaterialTheme.colorScheme.error) },
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text(if (result == null) "取消" else "關閉") } },
+        dismissButton = {
+            if (result?.isFailure == true) TextButton(onClick = { attempt++ }) { Text("重試") }
+        },
+    )
 }

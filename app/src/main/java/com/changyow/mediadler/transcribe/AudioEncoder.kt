@@ -10,10 +10,6 @@ import java.nio.ByteOrder
 
 /**
  * Encodes 16 kHz mono PCM (float, -1..1) to an AAC-LC `.m4a` file via [MediaCodec] + [MediaMuxer].
- * Used by [CloudTranscriptionEngine] when the user opts into compressed upload: an m4a window is
- * roughly a fifth of the equivalent WAV, so it uploads faster and is less likely to hit OpenRouter's
- * upstream timeout on long audio. Lossy, so a small accuracy cost; cost is unchanged (billed by
- * duration). OpenRouter accepts `m4a` as an `input_audio.format`.
  */
 object AudioEncoder {
 

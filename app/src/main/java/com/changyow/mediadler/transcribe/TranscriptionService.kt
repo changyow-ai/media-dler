@@ -243,7 +243,7 @@ class TranscriptionService : Service() {
     private fun transcriptionMethod(s: AppSettings): String = when (s.transcribeEngine) {
         TranscribeEngine.CLOUD -> {
             val fmt = if (s.cloud.compressAudio) "m4a" else "WAV"
-            "雲端 · ${s.cloud.model.ifBlank { "未設定" }}（$fmt）"
+            "${requireNotNull(s.cloudProfile).provider.label} · ${s.transcriptionModel}（$fmt）"
         }
         // Strip the parenthetical qualifier from the label (e.g. "SenseVoice（中文快又準）" → "SenseVoice").
         TranscribeEngine.ON_DEVICE -> "裝置端 · ${s.transcribeModel.label.substringBefore("（")}"
