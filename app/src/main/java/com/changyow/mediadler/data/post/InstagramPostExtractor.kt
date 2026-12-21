@@ -103,7 +103,7 @@ private fun instagramPageMetadata(html: String, code: String): InstagramPageMeta
     return InstagramPageMetadata(caption, author)
 }
 
-private fun instagramPermalink(url: String): String? {
+internal fun instagramPermalink(url: String): String? {
     val secure = if (url.startsWith("http://", ignoreCase = true)) "https://${url.substring(7)}" else url
     val uri = postHttpsUri(secure)?.takeIf { it.host.lowercase() in instagramHosts } ?: return null
     if (instagramSharePath.matches(uri.path)) return "https://www.instagram.com${uri.path}"

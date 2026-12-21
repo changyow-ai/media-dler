@@ -1,17 +1,28 @@
 package com.changyow.mediadler.core.transcribe
 
-/**
- * Opaque handle to an audio source an engine will read. [uri] is a `content://` URI or a file
- * path — :core stays platform-neutral, so it never touches the bytes; the :app engine decodes it.
- */
+import kotlinx.serialization.Serializable
+
 data class AudioRef(
     val uri: String,
     val durationMs: Long?,
 )
 
-/** A finished transcription. */
+@Serializable
+data class TranscriptSegment(
+    val id: String,
+    val text: String,
+    val startMs: Long? = null,
+    val endMs: Long? = null,
+    val originalText: String? = null,
+) {
+    init {
+        require(startMs == null && endMs == null || startMs != null && startMs >= 0 &&
+            endMs != null && endMs > startMs)
+    }
+}
+
 data class Transcript(
     val text: String,
-    /** BCP-47-ish code the engine detected (e.g. "zh", "en"), or null if unknown. */
     val detectedLanguage: String?,
+    val segments: List<TranscriptSegment> = emptyList(),
 )

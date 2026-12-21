@@ -70,14 +70,12 @@ class AppContainer(private val application: Application, isAppForeground: () -> 
 
     val whisperModelManager = WhisperModelManager(application)
     val sherpaModelManager = SherpaModelManager(application)
-    val whisperCppEngine = WhisperCppEngine(application, whisperModelManager, settingsRepository)
-    val sherpaOnnxEngine = SherpaOnnxEngine(application, sherpaModelManager, settingsRepository)
 
     fun streamingEngine(settings: AppSettings): StreamingEngine = when (settings.transcribeEngine) {
         TranscribeEngine.CLOUD -> CloudTranscriptionEngine(application, settings)
         TranscribeEngine.ON_DEVICE -> when (settings.transcribeModel.backend) {
-            OnDeviceBackend.WHISPER_CPP -> whisperCppEngine
-            OnDeviceBackend.SHERPA -> sherpaOnnxEngine
+            OnDeviceBackend.WHISPER_CPP -> WhisperCppEngine(application, whisperModelManager, settings.transcribeModel)
+            OnDeviceBackend.SHERPA -> SherpaOnnxEngine(application, sherpaModelManager, settings.transcribeModel)
         }
     }
 

@@ -15,7 +15,7 @@ object WhisperNative {
         fun onProgress(percent: Int)
 
         /** One freshly decoded segment of text (fires as whisper recognizes each phrase). */
-        fun onSegment(text: String)
+        fun onSegment(text: String, startMs: Long, endMs: Long)
 
         /** Polled by whisper; return true to abort the current window (the "放棄" action). */
         fun isCancelled(): Boolean

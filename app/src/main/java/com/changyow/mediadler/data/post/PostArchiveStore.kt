@@ -21,7 +21,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
-data class PostArchiveMedia(val relativePath: String, val mimeType: String) {
+data class PostArchiveMedia(val relativePath: String, val mimeType: String, val fingerprint: String? = null) {
     val isVideo: Boolean get() = mimeType.startsWith("video/")
 }
 
@@ -40,6 +40,7 @@ data class PostArchive(
     val missingImages: Int = 0,
     val missingVideos: Int = 0,
     val article: PostArchiveArticle? = null,
+    val sourceVideoCount: Int? = null,
 ) {
     val mainMedia: List<PostArchiveMedia>
         get() = if (article == null) media else media.filter { it.relativePath !in article.mediaPaths }
@@ -63,6 +64,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
         note: String? = null,
         id: String = UUID.randomUUID().toString(),
         videoQuality: VideoQuality = VideoQuality.BEST,
+        sourceVideoCount: Int = post.media.count { it.kind == PostMediaKind.VIDEO },
     ): PostArchive =
         withContext(Dispatchers.IO) {
             require(ID.matches(id))
@@ -108,7 +110,8 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
                 val articleVideos = articleMedia.map { it.second }.filter(PostArchiveMedia::isVideo)
                 val archiveArticle = article?.let { PostArchiveArticle(it.title, articleVideos.map(PostArchiveMedia::relativePath)) }
                 val archive = PostArchive(id, post.sourceUrl, post.text, post.author, note?.trim()?.ifEmpty { null },
-                    System.currentTimeMillis(), mainMedia.map { it.second } + articleVideos, missingImages, missingVideos, archiveArticle)
+                    System.currentTimeMillis(), mainMedia.map { it.second } + articleVideos, missingImages, missingVideos, archiveArticle,
+                    sourceVideoCount)
                 if (article != null) {
                     File(staged, POST_ARTICLE_MARKDOWN_NAME).writeMarkdown { output ->
                         PostArchiveMarkdown.writeArticle(article, articleMedia.toMap(), staged, output)

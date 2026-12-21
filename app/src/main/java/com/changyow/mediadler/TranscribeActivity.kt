@@ -60,6 +60,11 @@ class TranscribeActivity : ComponentActivity() {
                 val job by viewModel.job.collectAsStateWithLifecycle()
                 TranscribeScreen(
                     job = job,
+                    video = intent.getStringExtra(EXTRA_VIDEO)?.let(Uri::parse),
+                    openHighlights = intent.getBooleanExtra(EXTRA_HIGHLIGHTS, false),
+                    summary = viewModel.summary,
+                    onSummarize = viewModel::summarize,
+                    onCancelSummary = viewModel::cancelSummary,
                     onCancel = {
                         viewModel.cancel()
                         finish()
@@ -72,9 +77,14 @@ class TranscribeActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_JOB_ID = "extra_job_id"
+        private const val EXTRA_VIDEO = "extra_video"
+        private const val EXTRA_HIGHLIGHTS = "extra_highlights"
 
-        fun start(context: Context, jobId: String) {
-            context.startActivity(intentFor(context, jobId))
+        fun start(context: Context, jobId: String, video: Uri? = null, openHighlights: Boolean = false) {
+            context.startActivity(intentFor(context, jobId).apply {
+                putExtra(EXTRA_VIDEO, video?.toString())
+                putExtra(EXTRA_HIGHLIGHTS, openHighlights)
+            })
         }
 
         /** PendingIntent for a notification tap → opens this job's result page. */
@@ -86,7 +96,7 @@ class TranscribeActivity : ComponentActivity() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
 
-        private fun intentFor(context: Context, jobId: String): Intent =
+        internal fun intentFor(context: Context, jobId: String): Intent =
             Intent(context, TranscribeActivity::class.java).apply {
                 putExtra(EXTRA_JOB_ID, jobId)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

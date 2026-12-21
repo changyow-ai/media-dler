@@ -65,6 +65,7 @@ import com.changyow.mediadler.core.model.isTerminal
 import com.changyow.mediadler.data.api.ApiClient
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArticleBlock
+import com.changyow.mediadler.data.post.PostLifetime
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.mediaSelection
@@ -76,11 +77,12 @@ import com.changyow.mediadler.ui.common.RequestNotificationPermission
 import com.changyow.mediadler.ui.home.DownloadContent
 import com.changyow.mediadler.ui.home.contentType
 import com.changyow.mediadler.ui.home.hasDownloadedFile
+import com.changyow.mediadler.ui.transcribe.PostVideoTranscriptButton
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private enum class PostAction { BACKUP, DOWNLOAD }
+private enum class PostAction { BACKUP, DOWNLOAD, SAVE_LATER }
 
 @Composable
 internal fun SocialPostShareSheet(
@@ -88,6 +90,7 @@ internal fun SocialPostShareSheet(
     sharedUrl: String,
     loadQuality: suspend () -> VideoQuality,
     loadPost: suspend () -> SocialPost,
+    onSaveLater: suspend (SocialPost, PostLifetime) -> String?,
     onBackup: suspend (SocialPost, String?, String?, VideoQuality) -> String?,
     onDownloadVideos: suspend (SocialPost, VideoQuality) -> String?,
     onDownload: () -> Unit,
@@ -248,7 +251,8 @@ internal fun SocialPostShareSheet(
                         } else {
                             Icon(fallbackIcon, null, Modifier.size(48.dp))
                         }
-                        Text(name, style = MaterialTheme.typography.titleSmall)
+                        Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        if (!isImage) PostVideoTranscriptButton(post, media, name, !busy, archives)
                     }
                 }
             }
@@ -293,11 +297,16 @@ internal fun SocialPostShareSheet(
                 }
                 if (!busy) {
                     LibraryMenu("更多操作", buildList {
+                        PostLifetime.entries.forEach { lifetime ->
+                            add(lifetime.label to {
+                                submit(PostAction.SAVE_LATER) { onSaveLater(post, lifetime) }
+                            })
+                        }
                         if (profile != null && (post.text.isNotBlank() || post.article != null)) {
                             add("用 OpenAI 整理貼文" to { showSummary = true })
                         }
                         add("選擇其他下載格式" to onDownload)
-                        add("轉文字" to onTranscribe)
+                        if (post.media.none { it.kind == PostMediaKind.VIDEO }) add("轉文字" to onTranscribe)
                     })
                 }
             }

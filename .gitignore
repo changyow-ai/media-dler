@@ -19,6 +19,7 @@ local.properties
 # Local notes, planning documents and device test artifacts
 test-runs/
 handoff.md
+/handoff.handled.????????T??????Z.md
 /doc/*
 !/doc/ad-processing.md
 plan/

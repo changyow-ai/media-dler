@@ -3,6 +3,7 @@ package com.changyow.mediadler.transcribe
 import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.ApiProvider
 import com.changyow.mediadler.core.transcribe.Transcript
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 import com.changyow.mediadler.data.api.ApiClient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -19,6 +20,7 @@ import okio.buffer
 import okio.source
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToLong
 
 private val transcriptionJson = Json { ignoreUnknownKeys = true }
 
@@ -27,9 +29,13 @@ private data class TranscriptionResponse(
     val text: String,
     val language: String? = null,
     val languages: List<Language> = emptyList(),
+    val segments: List<Segment>? = null,
 ) {
     @Serializable
     data class Language(val code: String)
+
+    @Serializable
+    data class Segment(val text: String, val start: Double? = null, val end: Double? = null)
 }
 
 internal suspend fun postTranscription(
@@ -56,7 +62,15 @@ internal suspend fun postTranscription(
     } catch (_: SerializationException) {
         throw IOException("${profile.provider.label} 轉錄回應格式有誤")
     }
-    return Transcript(data.text, data.languages.firstOrNull()?.code ?: data.language)
+    val segments = data.segments.orEmpty().mapIndexedNotNull { index, segment ->
+        if (segment.text.isBlank()) return@mapIndexedNotNull null
+        val start = segment.start?.times(1000)?.roundToLong()
+        val end = segment.end?.times(1000)?.roundToLong()
+        if (start != null && start >= 0 && end != null && end > start) {
+            TranscriptSegment(index.toString(), segment.text, start, end)
+        } else TranscriptSegment(index.toString(), segment.text)
+    }
+    return Transcript(data.text, data.languages.firstOrNull()?.code ?: data.language, segments)
 }
 
 private class OpenRouterAudio(model: String, private val audio: File, language: String?) : RequestBody() {

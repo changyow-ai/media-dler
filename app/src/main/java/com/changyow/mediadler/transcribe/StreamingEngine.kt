@@ -1,8 +1,8 @@
 package com.changyow.mediadler.transcribe
 
 import com.changyow.mediadler.core.transcribe.Transcript
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 
-/** Result of one streaming run; [completedWindows] < [totalWindows] means it was cancelled. */
 data class StreamResult(
     val transcript: Transcript,
     val completedWindows: Int,
@@ -10,24 +10,43 @@ data class StreamResult(
     val cancelled: Boolean,
 )
 
-/**
- * A transcription engine that streams partial text + progress out and checkpoints per window, so a
- * job can resume after process death (from [startWindow] with [priorText]) and be cancelled mid-run.
- * Both the on-device whisper engine and the cloud engine implement this, letting the foreground
- * service drive either one with identical resume/cancel/notification logic.
- */
 interface StreamingEngine {
-    /** Stable identifier used in logs/UI, e.g. "whisper-cpp" or "cloud". */
     val id: String
 
     suspend fun transcribeStreaming(
         audioUri: String,
         startWindow: Int = 0,
         priorText: String = "",
+        priorSegments: List<TranscriptSegment> = emptyList(),
         knownLanguage: String? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: (Float) -> Unit = {},
         onPartial: (String) -> Unit = {},
-        onCheckpoint: (Int, Int, String, String?) -> Unit = { _, _, _, _ -> },
+        onCheckpoint: (Int, Int, Transcript) -> Unit = { _, _, _ -> },
     ): StreamResult
+}
+
+internal fun resumeTranscript(text: String, language: String?, segments: List<TranscriptSegment>) =
+    Transcript(text, language, if (text.isNotBlank() && segments.isEmpty()) {
+        listOf(TranscriptSegment("legacy", text))
+    } else segments)
+
+internal fun Transcript.normalizedWindow(id: String, offsetMs: Long): Transcript {
+    val raw = text.trim()
+    if (raw.isEmpty()) return Transcript("", detectedLanguage)
+    val aligned = segments.isNotEmpty() && segments.joinToString("") { it.text }.filterNot(Char::isWhitespace) ==
+        raw.filterNot(Char::isWhitespace)
+    val cues = if (aligned) segments else listOf(TranscriptSegment("0", raw))
+    val normalized = cues.map { cue ->
+        val original = cue.text.trim()
+        val converted = OpenCcConverter.normalize(original, detectedLanguage)
+        cue.copy(
+            id = "$id-${cue.id}",
+            text = converted,
+            originalText = cue.originalText ?: original.takeIf { it != converted },
+            startMs = cue.startMs?.plus(offsetMs),
+            endMs = cue.endMs?.plus(offsetMs),
+        )
+    }
+    return Transcript(OpenCcConverter.normalize(raw, detectedLanguage), detectedLanguage, normalized)
 }

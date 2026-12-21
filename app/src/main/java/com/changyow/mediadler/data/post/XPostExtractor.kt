@@ -134,9 +134,9 @@ private fun xPageUri(url: String): URI? {
     return postHttpsUri(secure)?.takeIf { it.host.lowercase() in xHosts }
 }
 
-private fun xPostId(url: String): String? = xPageUri(url)?.path?.let(xPostPath::matchEntire)?.groupValues?.get(1)
+internal fun xPostId(url: String): String? = xPageUri(url)?.path?.let(xPostPath::matchEntire)?.groupValues?.get(1)
 
-private fun xArticlePostId(url: String): String? = xPageUri(url)?.path?.let(xArticlePostPath::matchEntire)?.groupValues?.get(1)
+internal fun xArticlePostId(url: String): String? = xPageUri(url)?.path?.let(xArticlePostPath::matchEntire)?.groupValues?.get(1)
 
 private fun xStandaloneArticleId(url: String): String? =
     xPageUri(url)?.path?.let(xStandaloneArticlePath::matchEntire)?.groupValues?.get(1)

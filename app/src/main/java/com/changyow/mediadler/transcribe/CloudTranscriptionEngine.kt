@@ -8,6 +8,7 @@ import com.changyow.mediadler.core.transcribe.BoundedAudioWindows
 import com.changyow.mediadler.core.transcribe.PcmSignal
 import com.changyow.mediadler.core.transcribe.SegmentMerge
 import com.changyow.mediadler.core.transcribe.Transcript
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 import com.changyow.mediadler.core.transcribe.WindowPlanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,7 +26,7 @@ class CloudTranscriptionEngine(
     private val profile = requireNotNull(settings.cloudProfile) { "請先在語音轉文字設定雲端 API 與模型" }
     private val windowMs = if (compressAudio) COMPRESSED_WINDOW_MS else WAV_WINDOW_MS
     override val id = when (profile.provider) {
-        ApiProvider.OPENROUTER -> "cloud"
+        ApiProvider.OPENROUTER -> "cloud-$windowMs"
         ApiProvider.OPENAI -> "openai-$windowMs"
     }
 
@@ -33,11 +34,12 @@ class CloudTranscriptionEngine(
         audioUri: String,
         startWindow: Int,
         priorText: String,
+        priorSegments: List<TranscriptSegment>,
         knownLanguage: String?,
         isCancelled: () -> Boolean,
         onProgress: (Float) -> Unit,
         onPartial: (String) -> Unit,
-        onCheckpoint: (Int, Int, String, String?) -> Unit,
+        onCheckpoint: (Int, Int, Transcript) -> Unit,
     ): StreamResult = withContext(Dispatchers.IO) {
         val uri = Uri.parse(audioUri)
 
@@ -48,8 +50,7 @@ class CloudTranscriptionEngine(
         val effectiveStart = if (priorText.isBlank()) 0 else startWindow.coerceAtLeast(0)
         var total = windows.totalAt(effectiveStart)
 
-        val parts = ArrayList<String>()
-        if (priorText.isNotBlank()) parts.add(priorText)
+        var committed = resumeTranscript(priorText, knownLanguage, priorSegments)
         var detected: String? = knownLanguage
         var lastCompleted = effectiveStart
 
@@ -58,7 +59,7 @@ class CloudTranscriptionEngine(
             var index = effectiveStart
             while (true) {
                 if (isCancelled()) {
-                    return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
+                    return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                 }
                 onProgress(fractionAt(index, total))
                 val window = windows.windowAt(index)
@@ -75,7 +76,7 @@ class CloudTranscriptionEngine(
                     // SenseVoice/Whisper may hallucinate text on all-zero PCM. Do not use an
                     // energy threshold here: arbitrarily quiet real speech must still be decoded.
                     lastCompleted = index + 1
-                    onCheckpoint(lastCompleted, total, render(parts, detected), detected)
+                    onCheckpoint(lastCompleted, total, committed)
                     if (!decision.hasNext) break
                     index++
                     continue
@@ -84,28 +85,32 @@ class CloudTranscriptionEngine(
                 val chunk = File(scratch, "chunk-$index.$format")
                 try {
                     if (compressAudio) AudioEncoder.encodeM4a(chunk, pcm) else writeWav(chunk, pcm)
+                    if (isCancelled()) {
+                        return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
+                    }
                     val response = postTranscription(profile, model, chunk, knownLanguage)
                     if (isCancelled()) {
-                        return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
+                        return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                     }
                     if (detected == null) detected = response.detectedLanguage?.ifBlank { null }
-                    parts.add(response.text.trim())
+                    val part = response.copy(detectedLanguage = detected)
+                        .normalizedWindow(index.toString(), window.startMs)
+                    committed = SegmentMerge.append(committed, part)
                 } finally {
                     chunk.delete()
                 }
                 lastCompleted = index + 1
-                val merged = render(parts, detected)
                 onProgress(fractionAt(index + 1, total))
-                onPartial(merged)
-                onCheckpoint(lastCompleted, total, merged, detected)
+                onPartial(committed.text)
+                onCheckpoint(lastCompleted, total, committed)
                 if (!decision.hasNext) break
                 index++
             }
-            check(render(parts, detected).isNotBlank()) {
+            check(committed.text.isNotBlank()) {
                 "音訊已解碼，但未辨識到語音。請確認人聲或選擇正確語言／其他模型後重試。"
             }
             onProgress(1f)
-            result(parts, detected, lastCompleted, maxOf(total, lastCompleted), cancelled = false)
+            StreamResult(committed, lastCompleted, maxOf(total, lastCompleted), cancelled = false)
         } finally {
             scratch.deleteRecursively()
         }
@@ -117,23 +122,6 @@ class CloudTranscriptionEngine(
      */
     private fun fractionAt(index: Int, total: Int): Float =
         if (total > 0) (index.toFloat() / total).coerceIn(0f, 1f) else 1f - 1f / (index + 1f)
-
-    private fun result(
-        parts: List<String>,
-        language: String?,
-        completed: Int,
-        total: Int,
-        cancelled: Boolean,
-    ): StreamResult = StreamResult(
-        transcript = Transcript(text = render(parts, language).trim(), detectedLanguage = language),
-        completedWindows = completed,
-        totalWindows = total,
-        cancelled = cancelled,
-    )
-
-    /** Merges window parts, then normalises Chinese to 正體 (same post-processing as on-device). */
-    private fun render(parts: List<String>, language: String?): String =
-        OpenCcConverter.normalize(SegmentMerge.merge(parts), language)
 
     /** Writes mono 16 kHz [samples] as a 16-bit PCM WAV (the universally accepted upload format). */
     private fun writeWav(file: File, samples: FloatArray) {

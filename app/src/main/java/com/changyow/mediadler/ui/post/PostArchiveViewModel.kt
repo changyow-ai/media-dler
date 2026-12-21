@@ -1,6 +1,7 @@
 package com.changyow.mediadler.ui.post
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,14 +12,19 @@ import com.changyow.mediadler.data.post.IndexedPostArchive
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArchiveLibrary
 import com.changyow.mediadler.data.post.PostArchiveLibraryIndex
+import com.changyow.mediadler.data.post.PostMediaIndex
+import com.changyow.mediadler.data.post.PostTrackingStore
 import com.changyow.mediadler.download.PostBackupWorker
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -43,6 +49,7 @@ internal data class PostArchiveState(
     val libraryIndex: PostArchiveLibraryIndex? = null,
     val jobs: List<WorkInfo> = emptyList(),
     val scanning: Boolean = false,
+    val indexing: Boolean = false,
     val deleting: Boolean = false,
 )
 
@@ -53,10 +60,18 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
     val state = mutableState.asStateFlow()
     private val mutableMessages = MutableSharedFlow<String>()
     val messages = mutableMessages.asSharedFlow()
+    val tracking = PostTrackingStore(context.applicationContext)
+    val semantic = SemanticSearch(context.applicationContext, viewModelScope, mutableMessages::emit)
+    val mediaIndex = PostMediaIndex(context.applicationContext, viewModelScope)
     private var managedLoad: Job? = null
     private var libraryLoad: Job? = null
+    private val indexRequests = MutableSharedFlow<PostArchiveState>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     init {
+        viewModelScope.launch { indexRequests.collectLatest(::updateIndex) }
         viewModelScope.launch {
             var knownTerminal: Set<Pair<UUID, WorkInfo.State>>? = null
             WorkManager.getInstance(context.applicationContext).getWorkInfosByTagFlow(PostBackupWorker.TAG).collect { jobs ->
@@ -138,6 +153,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         managedLoad = viewModelScope.launch {
             val archives = container.postArchives.list(refresh)
             mutableState.update { it.copy(archives = archives) }
+            indexRequests.emit(mutableState.value)
         }
     }
 
@@ -148,6 +164,23 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         libraryLoad = viewModelScope.launch {
             val index = library.scan(folder)
             mutableState.update { it.copy(libraryIndex = index, scanning = false) }
+            indexRequests.emit(mutableState.value)
+        }
+    }
+
+    private suspend fun updateIndex(current: PostArchiveState) {
+        semantic.clear(invalidate = true)
+        val archives = current.archives ?: return
+        if (current.scanning || current.folder != current.libraryIndex?.treeUri) return
+        mutableState.update { it.copy(indexing = true) }
+        try {
+            mediaIndex.refresh(archives, current.libraryIndex)
+        } catch (_: SQLiteException) {
+            mutableMessages.emit("無法更新媒體搜尋索引，仍可搜尋貼文")
+        } catch (_: IOException) {
+            mutableMessages.emit("無法讀取部分媒體，請確認儲存空間後重新掃描")
+        } finally {
+            mutableState.update { it.copy(indexing = false) }
         }
     }
 }

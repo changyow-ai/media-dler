@@ -13,7 +13,7 @@ struct CallbackBridge {
     JNIEnv* env;
     jobject callback;       // Kotlin WhisperCallback
     jmethodID onProgress;   // (I)V
-    jmethodID onSegment;    // (Ljava/lang/String;)V
+    jmethodID onSegment;
     jmethodID isCancelled;  // ()Z
 };
 
@@ -42,7 +42,9 @@ static void segment_bridge(struct whisper_context* ctx, struct whisper_state*, i
         const char* text = whisper_full_get_segment_text(ctx, i);
         if (text == nullptr) continue;
         jstring js = b->env->NewStringUTF(text);
-        b->env->CallVoidMethod(b->callback, b->onSegment, js);
+        const jlong start_ms = whisper_full_get_segment_t0(ctx, i) * 10;
+        const jlong end_ms = whisper_full_get_segment_t1(ctx, i) * 10;
+        b->env->CallVoidMethod(b->callback, b->onSegment, js, start_ms, end_ms);
         b->env->DeleteLocalRef(js);
     }
 }
@@ -95,7 +97,7 @@ Java_com_changyow_mediadler_transcribe_WhisperNative_nativeFullTranscribe(
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads       = threads > 0 ? threads : 4;
     params.translate       = false;
-    params.no_timestamps   = true;
+    params.no_timestamps   = false;
     params.print_special   = false;
     params.print_progress  = false;
     params.print_realtime  = false;
@@ -129,7 +131,7 @@ Java_com_changyow_mediadler_transcribe_WhisperNative_nativeFullTranscribe(
         bridge.env = env;
         bridge.callback = callback;
         bridge.onProgress = env->GetMethodID(cls, "onProgress", "(I)V");
-        bridge.onSegment = env->GetMethodID(cls, "onSegment", "(Ljava/lang/String;)V");
+        bridge.onSegment = env->GetMethodID(cls, "onSegment", "(Ljava/lang/String;JJ)V");
         bridge.isCancelled = env->GetMethodID(cls, "isCancelled", "()Z");
         if (bridge.onProgress != nullptr) {
             params.progress_callback = progress_bridge;

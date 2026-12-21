@@ -7,6 +7,9 @@ import android.graphics.Paint
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.data.semantic.E5Encoder
+import com.changyow.mediadler.data.semantic.SemanticIndex
+import com.changyow.mediadler.data.semantic.SemanticPassage
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.nio.ByteBuffer
@@ -21,6 +24,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -28,6 +32,26 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class R8RuntimeSmokeTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun offlineSemanticSearchUsesBundledRuntime() = runBlocking<Unit> {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("evaluateE5") == "true")
+        if (args.getString("downloadE5") == "true") E5Encoder.install(context) {}
+        assertTrue(E5Encoder.installed(context))
+        val file = File.createTempFile("r8-semantic-", ".db", context.cacheDir)
+        try {
+            val passages = ArrayList<SemanticPassage>()
+            passages.add(SemanticPassage("spring", "京都で桜を楽しめる公園"))
+            passages.add(SemanticPassage("autumn", "京都の紅葉おすすめスポット"))
+            val index = SemanticIndex(file, E5Encoder.MODEL, E5Encoder.DIMENSION)
+            E5Encoder(context).use { encoder ->
+                val hits = index.search("京都賞楓", passages, { text, query -> encoder.encode(text, query) })
+                assertEquals("autumn", hits[0].key)
+            }
+        } finally {
+            file.delete()
+        }
+    }
 
     @Test(timeout = 60_000) fun bundledChineseOcrRecognizesTextThroughAppBridge() {
         val directory = File(context.cacheDir, "r8-ocr-" + UUID.randomUUID()).apply { mkdirs() }

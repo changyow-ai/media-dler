@@ -67,7 +67,7 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
                 }
             }
             engine.capVideoResolution(destination, videoQuality)
-            return PostArchiveMedia("media/${destination.name}", "video/mp4")
+            return PostArchiveMedia("media/${destination.name}", "video/mp4", videoFingerprint(media.url))
         } catch (error: Exception) {
             destination.delete()
             throw error

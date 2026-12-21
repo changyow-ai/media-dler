@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.changyow.mediadler.data.post.POST_ARTICLE_MARKDOWN_NAME
 import com.changyow.mediadler.data.post.PostMarkdownDocument
+import com.changyow.mediadler.data.post.PostMediaHit
+import com.changyow.mediadler.data.post.readArticle
 import com.changyow.mediadler.data.post.readOwnedPostVideoNames
 import com.changyow.mediadler.data.post.readPostMarkdown
 import com.changyow.mediadler.data.post.toDocument
@@ -70,6 +72,7 @@ import kotlinx.coroutines.withContext
 
 open class PostMarkdownActivity : ComponentActivity() {
     private val previewDirectory by lazy { File(cacheDir, "post-previews/${UUID.randomUUID()}") }
+    private val matchInArticle get() = this !is OpenPostMarkdownActivity && intent.getBooleanExtra(MATCH_ARTICLE, false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,20 +102,17 @@ open class PostMarkdownActivity : ComponentActivity() {
     @Composable
     private fun ManagedArchive(id: String) {
         val store = appContainer.postArchives
-        var showingArticle by rememberSaveable(id) { mutableStateOf(false) }
-        var articleRequested by rememberSaveable(id) { mutableStateOf(false) }
+        var showingArticle by rememberSaveable(id) { mutableStateOf(matchInArticle) }
+        var articleRequested by rememberSaveable(id) { mutableStateOf(matchInArticle) }
         val document by produceState<Result<PostMarkdownDocument>?>(null, id) {
             value = readDocument {
-                checkNotNull(store.load(id)) { "找不到貼文備份" }.toDocument(store)
+                checkNotNull(store.load(id)) { "找不到貼文備份" }.toDocument(store, appContainer.postArchivePublisher)
             }
         }
         val article by produceState<Result<PostMarkdownDocument>?>(null, id, articleRequested) {
             if (articleRequested) value = readDocument {
-                val file = checkNotNull(store.articleMarkdownFile(id)) { "找不到文章 Markdown" }
-                val images = createPreviewDirectory()
-                readPostMarkdown(file.inputStream(), file.name, images) { name ->
-                    store.mediaFile(id, "media/$name")?.let(Uri::fromFile)
-                }
+                checkNotNull(store.load(id)) { "找不到貼文備份" }
+                    .readArticle(store, appContainer.postArchivePublisher, createPreviewDirectory())
             }
         }
         BackHandler(enabled = showingArticle) { showingArticle = false }
@@ -178,7 +178,7 @@ open class PostMarkdownActivity : ComponentActivity() {
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 readerState.SaveableStateProvider(showingArticle) {
-                    DocumentContent(if (showingArticle) article else document) {
+                    DocumentContent(if (showingArticle) article else document, showingArticle) {
                         articleRequested = true
                         showingArticle = true
                     }
@@ -191,8 +191,8 @@ open class PostMarkdownActivity : ComponentActivity() {
     @Composable
     private fun ExternalDocument(markdown: Uri, parent: Uri?) {
         var selectedFolder by rememberSaveable(markdown) { mutableStateOf<Uri?>(null) }
-        var showingArticle by rememberSaveable(markdown) { mutableStateOf(false) }
-        var articleRequested by rememberSaveable(markdown) { mutableStateOf(false) }
+        var showingArticle by rememberSaveable(markdown) { mutableStateOf(matchInArticle) }
+        var articleRequested by rememberSaveable(markdown) { mutableStateOf(matchInArticle) }
         var openArticleAfterPicking by rememberSaveable(markdown) { mutableStateOf(false) }
         val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
@@ -269,7 +269,7 @@ open class PostMarkdownActivity : ComponentActivity() {
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 readerState.SaveableStateProvider(showingArticle) {
-                    DocumentContent(document) {
+                    DocumentContent(document, showingArticle) {
                         if (opened?.articleUri != null) {
                             articleRequested = true
                             showingArticle = true
@@ -415,9 +415,14 @@ open class PostMarkdownActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun DocumentContent(result: Result<PostMarkdownDocument>?, onOpenArticle: () -> Unit) {
+    private fun DocumentContent(result: Result<PostMarkdownDocument>?, article: Boolean, onOpenArticle: () -> Unit) {
         val document = result?.getOrNull()
-        if (document != null) PostMarkdownView(document, onOpenArticle)
+        val target = this !is OpenPostMarkdownActivity && article == matchInArticle
+        if (document != null) PostMarkdownView(
+            document, onOpenArticle,
+            initialSection = if (target) intent.getIntExtra(MATCH_SECTION, -1) else -1,
+            startMs = if (target) intent.getIntExtra(MATCH_START, 0) else 0,
+        )
         else StatusContent(result?.exceptionOrNull()?.message)
     }
 
@@ -441,6 +446,9 @@ open class PostMarkdownActivity : ComponentActivity() {
     companion object {
         private const val ARCHIVE_ID = "archiveId"
         private const val PARENT_URI = "postParentUri"
+        private const val MATCH_SECTION = "matchSection"
+        private const val MATCH_ARTICLE = "matchArticle"
+        private const val MATCH_START = "matchStart"
         private const val SHARE_CACHE_AGE_MS = 24 * 60 * 60 * 1000L
         private val UNSAFE_SHARE_FILENAME = Regex("""[\\/:*?\"<>|\p{Cc}]""")
         private val SHARE_VIDEO_NAME = Regex("""video-[0-9]{2,}\.mp4""")
@@ -448,6 +456,11 @@ open class PostMarkdownActivity : ComponentActivity() {
 
         fun intent(context: Context, id: String): Intent =
             Intent(context, PostMarkdownActivity::class.java).putExtra(ARCHIVE_ID, id)
+
+        internal fun atMatch(intent: Intent, hit: PostMediaHit): Intent = intent
+            .putExtra(MATCH_SECTION, hit.section)
+            .putExtra(MATCH_ARTICLE, hit.article)
+            .putExtra(MATCH_START, hit.startMs?.toInt() ?: 0)
 
         fun documentIntent(context: Context, treeUri: Uri, parentUri: Uri, markdownUri: Uri): Intent {
             require(DocumentsContract.getTreeDocumentId(treeUri) == DocumentsContract.getTreeDocumentId(parentUri))

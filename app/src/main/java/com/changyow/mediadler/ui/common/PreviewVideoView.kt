@@ -13,6 +13,7 @@ import java.io.IOException
 internal class PreviewVideoView(
     context: Context,
     private val uri: Uri,
+    startMs: Int,
     private val canPlay: () -> Boolean,
     private val onSize: (IntSize) -> Unit,
     private val onDuration: (Int) -> Unit,
@@ -25,7 +26,7 @@ internal class PreviewVideoView(
     private var prepared = false
     private var completed = false
     private var playWhenReady = true
-    private var resumePosition = 0
+    private var resumePosition = startMs
     private var pendingSeek: Int? = null
 
     val position: Int
@@ -75,11 +76,12 @@ internal class PreviewVideoView(
                 if (it.videoWidth > 0 && it.videoHeight > 0) onSize(IntSize(it.videoWidth, it.videoHeight))
                 onDuration(it.duration.coerceAtLeast(0))
                 if (resumePosition > 0) seek(resumePosition)
-                if (playWhenReady) play()
+                else if (playWhenReady) play()
             }
             media.setOnSeekCompleteListener {
                 pendingSeek = null
                 onPosition(position)
+                if (playWhenReady && !it.isPlaying) play()
             }
             media.setOnCompletionListener {
                 completed = true

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -38,11 +39,17 @@ import com.changyow.mediadler.data.post.PostMarkdownDocument
 import com.changyow.mediadler.data.post.PostMarkdownSection
 import com.changyow.mediadler.data.post.isWebLink
 import com.changyow.mediadler.ui.common.MediaPreviewDialog
+import com.changyow.mediadler.ui.transcribe.VideoTranscriptButton
 
 @Composable
-internal fun PostMarkdownView(document: PostMarkdownDocument, onOpenArticle: () -> Unit) {
+internal fun PostMarkdownView(
+    document: PostMarkdownDocument,
+    onOpenArticle: () -> Unit,
+    initialSection: Int,
+    startMs: Int,
+) {
     val uriHandler = LocalUriHandler.current
-    var previewIndex by rememberSaveable(document) { mutableStateOf<Int?>(null) }
+    var previewIndex by rememberSaveable(document) { mutableStateOf(initialSection.takeIf { it >= 0 }) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
@@ -87,9 +94,13 @@ internal fun PostMarkdownView(document: PostMarkdownDocument, onOpenArticle: () 
                         val uri = section.uri
                         when {
                             uri == null -> Text("${section.label}無法開啟", color = MaterialTheme.colorScheme.error)
-                            section.isVideo -> OutlinedButton(onClick = { previewIndex = index }, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null)
-                                Text("播放${section.label}", modifier = Modifier.padding(start = 8.dp))
+                            section.isVideo -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(onClick = { previewIndex = index }, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null)
+                                    Text("播放${section.label}", modifier = Modifier.padding(start = 8.dp))
+                                }
+                                VideoTranscriptButton(uri, section.label, document.sourceUrl, document.uniqueVideo,
+                                    section.fingerprint, section.publishedUri)
                             }
                             else -> AsyncImage(
                                 model = uri,
@@ -106,7 +117,9 @@ internal fun PostMarkdownView(document: PostMarkdownDocument, onOpenArticle: () 
     }
     (previewIndex?.let(document.sections::getOrNull) as? PostMarkdownAttachment)?.let { attachment ->
         attachment.uri?.let { uri ->
-            MediaPreviewDialog(uri, attachment.label, attachment.isVideo, onDismiss = { previewIndex = null })
+            MediaPreviewDialog(uri, attachment.label, attachment.isVideo,
+                startMs = if (previewIndex == initialSection) startMs else 0,
+                onDismiss = { previewIndex = null })
         }
     }
 }

@@ -17,6 +17,7 @@ internal data class PostMarkdownDocument(
     val sections: List<PostMarkdownSection> = emptyList(),
     val mediaWarning: String? = null,
     val articleTitle: String? = null,
+    val uniqueVideo: Boolean,
 ) {
     val attachments: List<PostMarkdownAttachment> get() = sections.filterIsInstance<PostMarkdownAttachment>()
 }
@@ -25,11 +26,18 @@ internal sealed interface PostMarkdownSection {
     data class Paragraph(val text: String) : PostMarkdownSection
 }
 
-internal data class PostMarkdownAttachment(val label: String, val uri: Uri?, val videoName: String? = null) : PostMarkdownSection {
+internal data class PostMarkdownAttachment(
+    val label: String,
+    val uri: Uri?,
+    val videoName: String? = null,
+    val fingerprint: String? = null,
+    val publishedUri: Uri? = null,
+) : PostMarkdownSection {
     val isVideo: Boolean get() = videoName != null
 }
 
-internal fun PostArchive.toDocument(store: PostArchiveStore): PostMarkdownDocument {
+internal fun PostArchive.toDocument(store: PostArchiveStore, publisher: PostArchivePublisher): PostMarkdownDocument {
+    val published = publisher.publishedVideos(this)
     val (videos, images) = mainMedia.partition(PostArchiveMedia::isVideo)
     return PostMarkdownDocument(
         title = "貼文備份",
@@ -39,13 +47,38 @@ internal fun PostArchive.toDocument(store: PostArchiveStore): PostMarkdownDocume
         note = note,
         mediaWarning = mediaWarning,
         articleTitle = article?.title,
+        uniqueVideo = sourceVideoCount == 1 && media.count(PostArchiveMedia::isVideo) == 1,
         sections = images.mapIndexed { index, item ->
             PostMarkdownAttachment("圖片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile))
         } + videos.mapIndexed { index, item ->
             PostMarkdownAttachment(
                 "影片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile),
                 item.relativePath.substringAfterLast('/'),
+                item.fingerprint,
+                published[item.relativePath],
             )
+        },
+    )
+}
+
+internal suspend fun PostArchive.readArticle(
+    store: PostArchiveStore,
+    publisher: PostArchivePublisher,
+    images: File,
+): PostMarkdownDocument {
+    val file = checkNotNull(store.articleMarkdownFile(id)) { "找不到文章 Markdown" }
+    val published = publisher.publishedVideos(this)
+    val document = readPostMarkdown(file.inputStream(), file.name, images) { name ->
+        store.mediaFile(id, "media/$name")?.let(Uri::fromFile)
+    }
+    return document.copy(
+        uniqueVideo = sourceVideoCount == 1 && media.count(PostArchiveMedia::isVideo) == 1,
+        sections = document.sections.map { item ->
+            if (item !is PostMarkdownAttachment || !item.isVideo) item else {
+                val path = "media/${item.videoName}"
+                val video = media.firstOrNull { it.relativePath == path }
+                item.copy(fingerprint = video?.fingerprint, publishedUri = published[path])
+            }
         },
     )
 }
@@ -53,7 +86,7 @@ internal fun PostArchive.toDocument(store: PostArchiveStore): PostMarkdownDocume
 internal suspend fun readPostMarkdown(
     input: InputStream,
     name: String,
-    images: File,
+    images: File?,
     findVideo: (String) -> Uri?,
 ): PostMarkdownDocument {
     val isArticle = name == POST_ARTICLE_MARKDOWN_NAME
@@ -63,6 +96,7 @@ internal suspend fun readPostMarkdown(
     var inNote = false
     var warning: String? = null
     var articleTitle: String? = null
+    var sourceVideoCount: Int? = null
 
     input.bufferedReader().use { reader ->
         reader.lineSequence().forEach { line ->
@@ -77,12 +111,15 @@ internal suspend fun readPostMarkdown(
                     if (isArticle) body.add(mutableListOf())
                 }
                 image != null && line.endsWith(')') -> {
-                    val output = File(images, "image-${attachments.size}")
-                    val decoded = decodeInlineImage(line, image.range.last + 1, output)
+                    val decoded = images?.let {
+                        decodeInlineImage(line, image.range.last + 1, File(it, "image-${attachments.size}"))
+                    }
                     attachments += PostMarkdownAttachment(image.groupValues[1], decoded?.let(Uri::fromFile))
                     if (isArticle) body.add(mutableListOf())
                 }
                 article != null -> articleTitle = article.groupValues[1].unescapePostMarkdown()
+                !isArticle && line.startsWith("[media-dler-video-count]: ") ->
+                    sourceVideoCount = line.substringAfter(": ").toIntOrNull()
                 line == "> **我的備註**" -> inNote = true
                 inNote && line.startsWith('>') -> note += line.removePrefix(">").removePrefix(" ")
                 inNote && line.isBlank() -> inNote = false
@@ -115,6 +152,7 @@ internal suspend fun readPostMarkdown(
         } else attachments,
         mediaWarning = warning,
         articleTitle = articleTitle,
+        uniqueVideo = sourceVideoCount == 1 && attachments.count(PostMarkdownAttachment::isVideo) == 1,
     )
 }
 

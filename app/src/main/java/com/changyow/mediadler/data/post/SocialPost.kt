@@ -52,6 +52,17 @@ internal fun SocialPost.withMediaSelection(selection: String?): SocialPost {
 private fun SocialPost.mediaSelectionFingerprint(): String {
     // Ignore signed query strings. A changed asset path or order needs a fresh preview.
     val assets = media.joinToString("\n") { it.url.substringBefore('?').substringBefore('#') }
+    return assetFingerprint(assets)
+}
+
+internal fun videoFingerprint(url: String): String {
+    val host = postHttpsUri(url)?.host?.lowercase()
+    val signed = host == "video.twimg.com" || host == "v.redd.it" ||
+        host?.endsWith(".cdninstagram.com") == true || host?.endsWith(".fbcdn.net") == true
+    return assetFingerprint((if (signed) url.substringBefore('?') else url).substringBefore('#'))
+}
+
+private fun assetFingerprint(assets: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(assets.toByteArray(Charsets.UTF_8))
     return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
 }

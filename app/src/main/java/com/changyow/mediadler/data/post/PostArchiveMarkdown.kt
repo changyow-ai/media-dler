@@ -36,6 +36,9 @@ internal object PostArchiveMarkdown {
         videos.forEachIndexed { index, video ->
             output.writeMedia(video, directory, index + 1)
         }
+        if (videos.isNotEmpty() && archive.sourceVideoCount != null) {
+            output.text("[media-dler-video-count]: ${archive.sourceVideoCount}\n")
+        }
     }
 
     suspend fun writeArticle(article: PostArticle, media: Map<String, PostArchiveMedia>, directory: File, output: OutputStream) {

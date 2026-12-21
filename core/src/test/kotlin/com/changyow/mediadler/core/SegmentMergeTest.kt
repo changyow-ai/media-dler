@@ -1,6 +1,8 @@
 package com.changyow.mediadler.core
 
 import com.changyow.mediadler.core.transcribe.SegmentMerge
+import com.changyow.mediadler.core.transcribe.Transcript
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -57,5 +59,32 @@ class SegmentMergeTest {
             "epsilon zeta eta",
         )
         assertEquals("alpha beta gamma delta epsilon zeta eta", SegmentMerge.merge(parts))
+    }
+
+    private fun timed(text: String, start: Long, end: Long) =
+        Transcript(text, "zh", listOf(TranscriptSegment(start.toString(), text, start, end)))
+
+    @Test fun disjointSpeechMayRepeat() {
+        val merged = SegmentMerge.append(timed("謝謝", 49000, 51000), timed("謝謝大家", 61000, 62000))
+        assertEquals("謝謝謝謝大家", merged.text)
+        assertEquals(listOf(49000L, 61000L), merged.segments.map { it.startMs })
+    }
+
+    @Test fun overlappingSpeechKeepsTheCompleteCueWhenPunctuationDiffers() {
+        val prior = timed("記得定期備份你的照片。", 57540, 59880)
+        val later = timed("記得定期備份你的照片，避免資料遺失。", 57480, 61320)
+        val merged = SegmentMerge.append(prior, later)
+        assertEquals(later.text, merged.text)
+        assertEquals(later.text, merged.segments.single().text)
+        assertEquals(57480L, merged.segments.single().startMs)
+        assertEquals(61320L, merged.segments.single().endMs)
+    }
+
+    @Test fun earlierStartOfNextWindowDoesNotReverseCueOrder() {
+        val prior = SegmentMerge.append(timed("開始", 51000, 53000), timed("謝謝", 59000, 60000))
+        val merged = SegmentMerge.append(prior, timed("謝謝大家", 57000, 62000))
+        assertEquals("開始謝謝大家", merged.text)
+        assertEquals(listOf(51000L, 57000L), merged.segments.map { it.startMs })
+        assertEquals(listOf(53000L, 62000L), merged.segments.map { it.endMs })
     }
 }

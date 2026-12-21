@@ -1,5 +1,6 @@
 package com.changyow.mediadler.data.post
 
+import android.net.Uri
 import android.os.Build
 import com.changyow.mediadler.core.model.StorageMode
 import com.changyow.mediadler.core.repo.DownloadOutput
@@ -105,6 +106,16 @@ internal class PostArchivePublisher(
                 throw cancelled
             } catch (_: Exception) {
                 false
+            }
+        }
+    }
+
+    fun publishedVideos(archive: PostArchive): Map<String, Uri> = buildMap {
+        archive.media.filter(PostArchiveMedia::isVideo).forEachIndexed { index, video ->
+            val record = journal(index).read(archive.id) ?: return@forEachIndexed
+            val expected = archives.mediaFile(archive.id, video.relativePath)
+            if (record.published && record.uri != null && record.sourcePath == expected?.canonicalPath) {
+                put(video.relativePath, Uri.parse(record.uri))
             }
         }
     }

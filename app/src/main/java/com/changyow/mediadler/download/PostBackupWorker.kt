@@ -23,6 +23,7 @@ import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.R
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.model.VideoQuality
+import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.withMediaSelection
@@ -75,6 +76,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 val post = preview?.post ?: container.postExtractors.getValue(platform).extract(backup.url)
                 container.postArchives.save(
                     post.withMediaSelection(backup.selection), backup.note, archiveId, backup.videoQuality,
+                    sourceVideoCount = post.media.count { it.kind == PostMediaKind.VIDEO },
                 )
             }
             saved = true

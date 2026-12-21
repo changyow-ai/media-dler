@@ -1,41 +1,72 @@
 package com.changyow.mediadler.core.transcribe
 
-/**
- * Converts WebVTT subtitle text into a plain transcript: strips the header/NOTE/cue-index and
- * timestamp lines, removes inline tags (`<c>`, `<00:00:00.000>`, …), and collapses consecutive
- * duplicate lines (YouTube auto-captions repeat the previous rolling line). Used by the YouTube CC
- * shortcut so a video that already has captions skips the transcription engine entirely.
- *
- * Header keywords (WEBVTT/Kind:/Language:/STYLE/REGION) are only stripped in the header region
- * before the first cue, and an all-digit line is treated as a cue index only when the very next
- * line is its timestamp — so a caption whose text is itself a number (a year like "2024", a count)
- * or that happens to begin with a header keyword is kept rather than silently dropped.
- */
-object SubtitleVtt {
-    private val TAG = Regex("<[^>]*>")
+import org.jsoup.parser.Parser
+import java.util.Locale
 
-    fun toPlainText(vtt: String): String {
-        val lines = vtt.lineSequence().map { it.trim() }.toList()
-        val out = ArrayList<String>()
-        var seenCue = false // flipped on the first timestamp line; before it we are in the header
-        for (i in lines.indices) {
-            val line = lines[i]
-            if (line.isEmpty()) continue
-            if (line.contains("-->")) { seenCue = true; continue } // timestamp / cue-settings line
-            if (isNote(line)) continue                              // NOTE block (can appear anywhere)
-            if (!seenCue && isHeaderKeyword(line)) continue         // metadata, only in the header
-            // A standalone all-digit line is a cue index only if its very next line is the timestamp.
-            if (line.all { it.isDigit() } && lines.getOrNull(i + 1)?.contains("-->") == true) continue
-            val text = TAG.replace(line, "").trim()
-            if (text.isEmpty()) continue
-            if (out.isEmpty() || out.last() != text) out.add(text)
+object SubtitleVtt {
+    private val tag = Regex("<[^>]*>")
+    private val blocks = Regex("\\n[ \\t]*\\n+")
+    private val time = Regex("(?:(\\d{2,}):)?([0-5]\\d):([0-5]\\d)\\.(\\d{3})")
+
+    fun parse(vtt: String): List<TranscriptSegment> = vtt.removePrefix("\uFEFF")
+        .replace("\r\n", "\n").replace('\r', '\n').split(blocks)
+        .mapIndexedNotNull { index, block ->
+            val lines = block.trim().lines()
+            val first = lines.first()
+            if (first == "NOTE" || first.startsWith("NOTE ") || first.startsWith("NOTE\t") ||
+                first == "STYLE" || first == "REGION") return@mapIndexedNotNull null
+            val timing = lines.indexOfFirst { "-->" in it }
+            if (timing < 0) return@mapIndexedNotNull null
+            val stamp = lines[timing]
+            val start = milliseconds(stamp.substringBefore("-->").trim()) ?: return@mapIndexedNotNull null
+            val end = milliseconds(stamp.substringAfter("-->").trim().takeWhile { !it.isWhitespace() })
+                ?: return@mapIndexedNotNull null
+            if (end <= start) return@mapIndexedNotNull null
+            val text = lines.drop(timing + 1).map { Parser.unescapeEntities(tag.replace(it, ""), false).trim() }
+                .filter(String::isNotEmpty).joinToString("\n")
+            if (text.isEmpty()) null else TranscriptSegment("cc-$index", text, start, end)
         }
-        return out.joinToString("\n")
+
+    fun transcript(vtt: String, language: String?): Transcript {
+        var lastLine: String? = null
+        var lastEnd = 0L
+        val segments = parse(vtt).map { cue ->
+            if (requireNotNull(cue.startMs) > lastEnd) lastLine = null
+            val text = cue.text.lines().filter { line ->
+                val repeated = lastLine == line
+                lastLine = line
+                !repeated
+            }.joinToString("\n")
+            lastEnd = requireNotNull(cue.endMs)
+            if (text == cue.text) cue else cue.copy(text = text, originalText = cue.text)
+        }
+        return Transcript(segments.map { it.text }.filter(String::isNotBlank).joinToString("\n"), language, segments)
     }
 
-    private fun isNote(line: String): Boolean = line == "NOTE" || line.startsWith("NOTE ")
+    fun toPlainText(vtt: String): String = transcript(vtt, null).text
 
-    private fun isHeaderKeyword(line: String): Boolean =
-        line.startsWith("WEBVTT") || line.startsWith("Kind:") || line.startsWith("Language:") ||
-            line == "STYLE" || line == "REGION"
+    fun encode(segments: List<TranscriptSegment>): String = buildString {
+        require(segments.isNotEmpty())
+        append("WEBVTT\n\n")
+        for (segment in segments) {
+            append(timestamp(requireNotNull(segment.startMs)))
+            append(" --> ")
+            append(timestamp(requireNotNull(segment.endMs)))
+            append('\n')
+            append((segment.originalText ?: segment.text).replace("&", "&amp;")
+                .replace("<", "&lt;").replace(">", "&gt;"))
+            append("\n\n")
+        }
+    }
+
+    private fun milliseconds(stamp: String): Long? {
+        val groups = time.matchEntire(stamp)?.groupValues ?: return null
+        val hours = groups[1].ifEmpty { "0" }.toIntOrNull() ?: return null
+        return hours * 3_600_000L + groups[2].toInt() * 60_000L +
+            groups[3].toInt() * 1_000L + groups[4].toInt()
+    }
+
+    private fun timestamp(ms: Long): String = String.format(
+        Locale.ROOT, "%02d:%02d:%02d.%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1_000 % 60, ms % 1_000,
+    )
 }

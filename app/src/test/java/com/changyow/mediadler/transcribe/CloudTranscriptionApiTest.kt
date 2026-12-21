@@ -1,10 +1,14 @@
 package com.changyow.mediadler.transcribe
 
+import com.changyow.mediadler.core.model.AppSettings
+import com.changyow.mediadler.core.model.CloudTranscribeConfig
+import com.changyow.mediadler.core.model.TranscribeEngine
 import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.ApiProvider
 import com.changyow.mediadler.core.transcribe.Transcript
 import com.changyow.mediadler.data.api.ApiTestServer
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -15,6 +19,7 @@ import org.junit.rules.TemporaryFolder
 import java.util.Base64
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -67,5 +72,44 @@ class CloudTranscriptionApiTest {
         val input = payload.getValue("input_audio").jsonObject
         assertEquals(JsonPrimitive("wav"), input["format"])
         assertEquals(JsonPrimitive(Base64.getEncoder().encodeToString(audio.readBytes())), input["data"])
+    }
+
+    @Test fun verboseSegmentsRetainObservedTimeOnlyWhenAligned() = runBlocking {
+        server.start {
+            ApiTestServer.Reply(200,
+                """{"text":"First. Second.","segments":[{"text":"First.","start":0.125,"end":1.5},{"text":" Second.","start":2,"end":2.54}]}""")
+        }
+        val result = postTranscription(profile, "gpt-transcribe", folder.newFile("clip.wav"), null)
+        val actual = result.normalizedWindow("1", 300000)
+        assertEquals(listOf(300125L, 302000L), actual.segments.map { it.startMs })
+        assertEquals(listOf(301500L, 302540L), actual.segments.map { it.endMs })
+        val misaligned = result.copy(text = "Another recording.").normalizedWindow("2", 600000)
+        assertEquals("Another recording.", misaligned.segments.single().text)
+        assertEquals(null, misaligned.segments.single().startMs)
+    }
+
+    @Test fun queuedVideoCannotSwitchToAnotherDestinationAfterConfirmation() {
+        val local = AppSettings()
+        val selected = profile.copy(baseUrl = "https://example.com/v1")
+        val cloud = local.copy(transcribeEngine = TranscribeEngine.CLOUD, apiProfiles = listOf(selected),
+            cloud = CloudTranscribeConfig(selected.id))
+        assertFailsWith<IllegalStateException> { TranscriptionRoute.onDevice().verify(cloud) }
+        assertFailsWith<IllegalStateException> { TranscriptionRoute.from(local).verify(cloud) }
+        val unconfigured = local.copy(transcribeEngine = TranscribeEngine.CLOUD)
+        assertFailsWith<IllegalStateException> { TranscriptionRoute.from(unconfigured).verify(cloud) }
+        val encoded = Json.encodeToString(TranscriptionRoute.from(cloud))
+        assertFalse(selected.apiKey in encoded || selected.name in encoded || selected.baseUrl in encoded)
+        val approved = Json.decodeFromString<TranscriptionRoute>(encoded)
+        approved.verify(cloud)
+        assertFailsWith<IllegalStateException> {
+            approved.verify(cloud.copy(apiProfiles = listOf(selected.copy(baseUrl = "https://other.example/v1"))))
+        }
+        assertFailsWith<IllegalStateException> {
+            approved.verify(cloud.copy(apiProfiles = listOf(selected.copy(id = "alternate")),
+                cloud = CloudTranscribeConfig("alternate")))
+        }
+        assertFailsWith<IllegalStateException> {
+            approved.verify(cloud.copy(cloud = cloud.cloud.copy(compressAudio = true)))
+        }
     }
 }
