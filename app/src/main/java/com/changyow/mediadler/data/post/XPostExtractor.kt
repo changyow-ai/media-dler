@@ -50,10 +50,14 @@ internal class XPostExtractor(
         val bestText = fullText ?: posts.maxByOrNull { it.root.text.length }?.root?.text.orEmpty()
         val bestMedia = posts.maxByOrNull { it.root.media.size }?.root?.media.orEmpty()
         val expected = maxOf(webpage?.expectedMedia ?: 0, embed?.expectedMedia ?: 0)
-        val needsFallback = (!articleExpected && bestText.isBlank() && bestMedia.isEmpty()) || bestMedia.size < expected ||
+        val needsText = (!articleExpected && bestText.isBlank() && bestMedia.isEmpty()) ||
             (fullText == null && posts.any(ParsedXPost::textTruncated))
-        val fallback = if (needsFallback) readYtDlpPost(fetchInfo, source) else null
-        val text = fallback?.text?.takeIf { fullText == null && it.length > bestText.length } ?: bestText
+        val fx = if (needsText && !articleExpected) {
+            readFxTwitterPost(id)?.takeIf { it.text.length >= bestText.length }
+        } else null
+        val needsMedia = bestMedia.size < expected || fx?.hasMedia == true
+        val fallback = if (needsMedia || (needsText && fx == null)) readYtDlpPost(fetchInfo, source) else null
+        val text = fx?.text ?: fallback?.text?.takeIf { fullText == null && it.length > bestText.length } ?: bestText
         val link = posts.firstNotNullOfOrNull(ParsedXPost::articleLink)
         val article = posts.firstNotNullOfOrNull(ParsedXPost::article) ?: if (articleExpected) {
             val handle = posts.firstNotNullOfOrNull(ParsedXPost::handle)?.takeIf(xHandle::matches)
@@ -70,7 +74,7 @@ internal class XPostExtractor(
         val result = SocialPost(
             sourceUrl = source,
             text = text,
-            author = webpage?.root?.author ?: embed?.root?.author ?: fallback?.author,
+            author = webpage?.root?.author ?: embed?.root?.author ?: fx?.author ?: fallback?.author,
             media = (media + article?.media.orEmpty()).distinctBy(PostMedia::url),
             article = article?.document,
         )
@@ -78,6 +82,12 @@ internal class XPostExtractor(
             "無法取得 X 貼文的完整內容或附件。請確認貼文可公開瀏覽後再試。"
         }
         return result.withXReplies(webpage?.replies.orEmpty())
+    }
+
+    private suspend fun readFxTwitterPost(id: String): FxTwitterPost? = recoverPostExtraction {
+        val endpoint = "https://api.fxtwitter.com/2/status/$id"
+        val page = pages.read(endpoint, "FxTwitter", X_PAGE_AGENT, allowed = { it == endpoint }, accept = "application/json")
+        postJsonObject(page.html)?.let { parseFxTwitterPost(it, id) }
     }
 
     private suspend fun readArticle(url: String, articleId: String?): ParsedXArticle? = recoverPostExtraction {
@@ -93,6 +103,26 @@ internal class XPostExtractor(
         fun isSupported(url: String): Boolean =
             xPostId(url) != null || xArticlePostId(url) != null || xStandaloneArticleId(url) != null
     }
+}
+
+internal data class FxTwitterPost(val text: String, val author: String?, val hasMedia: Boolean)
+
+internal fun parseFxTwitterPost(response: JsonObject, id: String): FxTwitterPost? {
+    if (response["code"] != JsonPrimitive(200)) return null
+    val status = response.postObject("status") ?: return null
+    if (status.postString("type") != "status" || status.postString("provider") != "twitter" ||
+        status.postString("id") != id || status.postObject("article") != null
+    ) return null
+    val text = (status["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.takeIf(String::isNotBlank) ?: return null
+    val author = status.postObject("author")
+    val media = status.postObject("media") ?: return null
+    return FxTwitterPost(
+        text = text,
+        author = postAuthor(author?.postString("name"), author?.postString("screen_name")),
+        hasMedia = media.isNotEmpty() || status.postString("embed_card") == "player" ||
+            status.postObject("quote")?.postObject("media")?.isNotEmpty() == true,
+    )
 }
 
 internal data class ParsedXPost(

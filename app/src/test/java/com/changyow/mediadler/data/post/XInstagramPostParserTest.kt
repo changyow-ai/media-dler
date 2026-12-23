@@ -47,6 +47,36 @@ class XInstagramPostParserTest {
         assertNull(parseXPost(html, source, "21"))
     }
 
+    @Test fun fxTwitterKeepsTheRequestedTextAndDetectsVideoInTheQuote() {
+        val response = requireNotNull(postJsonObject("""
+            {"code":200,"status":{
+                "type":"status","provider":"twitter","id":"20",
+                "text":"First\n\nLast https://example.org","raw_text":{"text":"First\n\nLast https://t.co/abc"},
+                "author":{"name":"Sam Lee","screen_name":"sam"},
+                "media":{},
+                "quote":{"id":"21","text":"Quoted post","author":{"screen_name":"other"},
+                         "media":{"videos":[{"type":"video"}]}}
+            }}
+        """))
+
+        val post = requireNotNull(parseFxTwitterPost(response, "20"))
+        assertEquals("First\n\nLast https://example.org", post.text)
+        assertEquals("Sam Lee (@sam)", post.author)
+        assertTrue(post.hasMedia)
+        assertNull(parseFxTwitterPost(response, "21"))
+    }
+
+    @Test fun fxTwitterRejectsUnavailablePostsAndArticlePreviews() {
+        val fields = """"id":"20","provider":"twitter","text":"Preview","media":{}"""
+        for (json in listOf(
+            """{"code":503,"status":{"type":"status",$fields}}""",
+            """{"code":200,"status":{"type":"tombstone",$fields}}""",
+            """{"code":200,"status":{"type":"status",$fields,"article":{"title":"Article"}}}""",
+        )) {
+            assertNull(parseFxTwitterPost(requireNotNull(postJsonObject(json)), "20"))
+        }
+    }
+
     @Test fun xFollowsOnlyConsecutiveSelfThreadPostsFromTheSharedPost() {
         val source = "https://x.com/i/status/20"
         val author = """"core":{"user_results":{"result":{"rest_id":"7","core":{"screen_name":"sam"}}}}"""
