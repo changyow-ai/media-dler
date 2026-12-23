@@ -20,27 +20,34 @@ import java.io.FileOutputStream
 class MediaStoreStorage(private val context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    internal fun removeArchiveArtifact(artifact: CompletedArtifact): Boolean {
+    internal fun removeArchiveArtifact(artifact: CompletedArtifact, pendingOnly: Boolean = false): Boolean {
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         val recorded = artifact.uri?.let(Uri::parse)
         val staging = stagingName(artifact)
         if (recorded == null) {
             val matching = resolver.query(
-                includePending(collection), arrayOf(MediaStore.Downloads._ID),
+                includePending(collection), arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.IS_PENDING,
+                    MediaStore.Downloads.OWNER_PACKAGE_NAME),
                 "${MediaStore.Downloads.RELATIVE_PATH}=? AND ${MediaStore.Downloads.DISPLAY_NAME}=?",
                 arrayOf(relativePath(artifact), staging), null,
             )?.use { rows ->
                 buildList<Uri> {
-                    while (rows.moveToNext()) add(ContentUris.withAppendedId(collection, rows.getLong(0)))
+                    while (rows.moveToNext()) {
+                        if (pendingOnly && (rows.getInt(1) == 0 || rows.getString(2) != context.packageName)) continue
+                        add(ContentUris.withAppendedId(collection, rows.getLong(0)))
+                    }
                 }
             } ?: return false
             return matching.all { resolver.delete(it, null, null) == 1 }
         }
 
-        val columns = arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.RELATIVE_PATH)
+        val columns = arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.RELATIVE_PATH,
+            MediaStore.Downloads.IS_PENDING, MediaStore.Downloads.OWNER_PACKAGE_NAME)
         val owned = resolver.query(includePending(recorded), columns, null, null, null)?.use { row ->
             if (!row.moveToFirst()) return true
+            if (pendingOnly && row.getInt(2) == 0) return true
+            if (pendingOnly && row.getString(3) != context.packageName) return false
             val name = row.getString(0)
             (name == staging || name == artifact.displayName) &&
                 row.getString(1)?.trimEnd('/') == relativePath(artifact).trimEnd('/')
@@ -51,6 +58,7 @@ class MediaStoreStorage(private val context: Context) {
     @RequiresApi(Build.VERSION_CODES.Q)
     internal fun publicationTarget(exactDisplayName: Boolean = false): PublicationTarget = object : PublicationTarget {
         override fun discard(artifact: CompletedArtifact): Boolean {
+            if (exactDisplayName) return removeArchiveArtifact(artifact, pendingOnly = true)
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
             val staging = stagingName(artifact)
@@ -146,7 +154,7 @@ class MediaStoreStorage(private val context: Context) {
                     }
                 }
                 val name = if (exactDisplayName) {
-                    check(artifact.displayName !in used) { "貼文備份名稱已被其他檔案使用" }
+                    check(artifact.displayName !in used) { "輸出名稱已被其他檔案使用" }
                     artifact.displayName
                 } else availableName(artifact.displayName, used)
                 if (exactDisplayName && currentName != name) {
@@ -155,16 +163,16 @@ class MediaStoreStorage(private val context: Context) {
                     val staging = requireNotNull(currentName)
                     check(resolver.update(parsed, ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, name)
-                    }, null, null) == 1) { "無法重新命名貼文備份" }
+                    }, null, null) == 1) { "無法重新命名輸出檔案" }
                     resolver.query(parsed, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
-                        check(it.moveToFirst()) { "無法讀取貼文備份名稱" }
+                        check(it.moveToFirst()) { "無法讀取輸出檔名" }
                         currentName = it.getString(0)
-                    } ?: error("無法讀取貼文備份名稱")
+                    } ?: error("無法讀取輸出檔名")
                     if (currentName != name) {
                         resolver.update(parsed, ContentValues().apply {
                             put(MediaStore.Downloads.DISPLAY_NAME, staging)
                         }, null, null)
-                        error("Downloads 無法使用貼文備份的原始檔名")
+                        error("Downloads 無法保留原始檔名")
                     }
                 }
                 check(resolver.update(parsed, ContentValues().apply {
@@ -176,7 +184,7 @@ class MediaStoreStorage(private val context: Context) {
                     currentName = it.getString(0)
                 }
             }
-            if (exactDisplayName) check(currentName == artifact.displayName) { "貼文備份名稱已變更" }
+            if (exactDisplayName) check(currentName == artifact.displayName) { "輸出檔名已變更" }
             return DownloadOutput(uri, requireNotNull(currentName), artifact.mimeType)
         }
     }

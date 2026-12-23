@@ -311,7 +311,7 @@ class DownloadRunner(
                     changed(claim.id)
                     val output = download(attempt)
                     currentCoroutineContext().ensureActive()
-                    if (persisted { queue.complete(claim, output.uri, output.mimeType) }) {
+                    if (persisted { queue.complete(claim, output.uri, output.mimeType, output.videoParts) }) {
                         queue.get(claim.id)?.let { task -> notifySuspending { listener.onCompleted(task, output) } }
                     }
                 } finally {

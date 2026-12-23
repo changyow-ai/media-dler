@@ -148,7 +148,8 @@ internal fun SocialPostShareSheet(
     RequestNotificationPermission()
 
     playing?.let { video ->
-        MediaPreviewDialog(Uri.parse(video.outputUri), video.title, isVideo = true, onDismiss = { playing = null })
+        MediaPreviewDialog(Uri.parse(video.outputUri), video.title, isVideo = true,
+            videoParts = video.videoParts, onDismiss = { playing = null })
     }
     if (showSummary && post != null && profile != null) {
         PostSummaryDialog(post, profile, settings.postAi) { showSummary = false }

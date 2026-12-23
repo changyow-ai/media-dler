@@ -23,14 +23,17 @@ class DownloadObserver(
     override fun onChanged(task: DownloadTask) { Notifications.downloadProgress(context, task) }
 
     override suspend fun onCompleted(task: DownloadTask, output: DownloadOutput) {
-        if (output.mimeType.startsWith("video/")) {
+        if (output.videoParts.isNotEmpty()) {
+            previews.generate(Uri.parse(output.videoParts.first().uri), task.id)?.let { queue.setPreview(task.id, it) }
+        } else if (output.mimeType.startsWith("video/")) {
             previews.generate(Uri.parse(output.uri), output.displayName)?.let { queue.setPreview(task.id, it) }
         }
         queue.get(task.id)?.let { completed ->
             history.add(completed) { queue.get(task.id)?.outputUri == output.uri }
         }
         if (queue.get(task.id)?.outputUri == output.uri) {
-            Notifications.completed(context, notificationId(task.id), task.title, output.uri, output.mimeType)
+            Notifications.completed(context, notificationId(task.id), task.title, output.uri, output.mimeType,
+                openDownloads = output.videoParts.isNotEmpty())
         }
     }
 

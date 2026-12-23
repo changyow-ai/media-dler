@@ -130,6 +130,25 @@ class DownloadQueueTest {
         assertNull(retry.resolvedRequest)
     }
 
+    @Test fun splitChoiceAndPartsSurviveVerificationAndRestart() {
+        val fixture = fixture()
+        val url = "https://missav.ai/en/demo-123"
+        val item = genericRequest().item.copy(sourceUrl = "https://cdn.example/live.m3u8",
+            downloadTarget = DownloadTarget.DIRECT, source = SourceContext(url, url), durationSeconds = null)
+        val request = DownloadRequest(item, FormatSelection.BestVideo, splitVideo = true)
+        val id = fixture.queue.submit(request)
+        val first = assertNotNull(fixture.queue.claimNext())
+        assertTrue(assertIs<QueuedSpec.Playback>(first.spec).splitVideo)
+        fixture.queue.fail(first, "verify", verificationRequired = true)
+        val restarted = fixture.reopen()
+        assertTrue(restarted.retry(id, item))
+        val retry = assertNotNull(restarted.claimNext())
+        assertEquals(request, retry.resolvedRequest)
+        val parts = listOf(VideoPart("content://files/1", 600012), VideoPart("content://files/2", 15002))
+        assertTrue(restarted.complete(retry, "content://files/3", "audio/x-mpegurl", parts))
+        assertEquals(parts, fixture.reopen().get(id)?.videoParts)
+    }
+
     @Test fun incompleteOrInconsistentEmbeddedIdentifiersCannotEnterAnOtherwiseValidBatch() {
         val fixture = fixture()
         val url = "https://www.mvffm.net/drama/430401/"

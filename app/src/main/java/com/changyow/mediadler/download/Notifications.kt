@@ -194,13 +194,14 @@ object Notifications {
         notify(context, id, builder.build())
     }
 
-    fun completed(context: Context, id: Int, title: String, uri: String, mime: String) {
+    fun completed(context: Context, id: Int, title: String, uri: String, mime: String, openDownloads: Boolean = false) {
         val builder = NotificationCompat.Builder(context, CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(title)
             .setContentText("下載完成")
             .setAutoCancel(true)
-        openIntent(context, uri, mime)?.let { builder.setContentIntent(it) }
+        val intent = if (openDownloads) downloadsIntent(context) else openIntent(context, uri, mime)
+        intent?.let { builder.setContentIntent(it) }
         notify(context, id, builder.build())
     }
 

@@ -85,7 +85,8 @@ class SeriesPickerViewModelTest {
         val queue = queue(store)
         val handle = SavedStateHandle()
         val model = model(queue, handle)
-        ready(model)
+        assertFalse(ready(model).splitVideo)
+        model.chooseSplitVideo(true)
         val before = store.calls
         a.episodes.forEach { model.toggleEpisode(a.id, it.page.playbackUrl) }
         settings.update { it.copy(weightedAdAnalysisEnabled = true) }
@@ -97,6 +98,7 @@ class SeriesPickerViewModelTest {
         assertEquals(listOf(1, 2, 10), specs.map { it.page.episodeNumber })
         assertTrue(specs.all { it.page.lineId == a.id && it.page.lineName == a.name && it.page.catalogUrl == catalog.pageUrl })
         assertTrue(specs.all { it.selection == FormatSelection.CappedVideo(720) })
+        assertTrue(specs.all { it.splitVideo })
         assertTrue(store.records.all { it.resolvedRequest == null })
         assertTrue(store.records.all { it.adRemovalPolicy == AdRemovalPolicy.WEIGHTED })
         assertTrue(handle.get<ArrayList<String>>("series.selectedUrls").isNullOrEmpty())

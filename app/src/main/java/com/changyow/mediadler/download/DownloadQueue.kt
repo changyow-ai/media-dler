@@ -62,8 +62,8 @@ class DownloadQueue(
         submitBatch(requests.map(::specFor), allowPageDuplicates, adRemovalPolicy)
 
     fun submitPages(pages: List<EpisodePage>, selection: FormatSelection,
-                    adRemovalPolicy: AdRemovalPolicy = AdRemovalPolicy.CONFIRMED_ONLY): List<String> =
-        submitBatch(pages.map { QueuedSpec.Page(it, selection) }, adRemovalPolicy = adRemovalPolicy)
+                    adRemovalPolicy: AdRemovalPolicy = AdRemovalPolicy.CONFIRMED_ONLY, splitVideo: Boolean = false): List<String> =
+        submitBatch(pages.map { QueuedSpec.Page(it, selection, splitVideo) }, adRemovalPolicy = adRemovalPolicy)
 
     /** All pages land in one transaction before any extraction or service wake-up. */
     fun submitBatch(specs: List<QueuedSpec>, allowPageDuplicates: Boolean = false,
@@ -96,7 +96,7 @@ class DownloadQueue(
                     it.item.downloadTarget == DownloadTarget.DIRECT && PlaybackPage.from(task.sourceUrl)?.matches(task.pageUrl) == true
                 }
                 records += if (preview != null) {
-                    QueuedDownload(task, QueuedSpec.Playback(task.sourceUrl, preview.selection),
+                    QueuedDownload(task, QueuedSpec.Playback(task.sourceUrl, preview.selection, preview.splitVideo),
                         resolvedRequest = preview, reuseResolvedRequest = true, adRemovalPolicy = adRemovalPolicy)
                 } else QueuedDownload(task, spec, adRemovalPolicy = adRemovalPolicy)
                 ids += id
@@ -331,12 +331,13 @@ class DownloadQueue(
         it.copy(task = it.task.copy(status = DownloadStatus.PROCESSING, progress = -1f, progressDetail = detail,
             progressPhase = DownloadPhase.PROCESSING))
     }
-    fun complete(claim: DownloadClaim, outputUri: String, mimeType: String): Boolean {
+    fun complete(claim: DownloadClaim, outputUri: String, mimeType: String, videoParts: List<VideoPart> = emptyList()): Boolean {
         var committed = false
         update(claim) {
             committed = true
             it.copy(task = it.task.copy(status = DownloadStatus.COMPLETED, progress = 1f,
-                outputUri = outputUri, mimeType = mimeType, errorMessage = null, progressDetail = null, progressPhase = null))
+                outputUri = outputUri, mimeType = mimeType, videoParts = videoParts,
+                errorMessage = null, progressDetail = null, progressPhase = null))
         }
         if (committed) deleteScratch(claim.id)
         return committed
@@ -400,7 +401,7 @@ class DownloadQueue(
                 val replacement = verified?.let { item ->
                     val spec = it.spec as? QueuedSpec.Playback ?: return@map it
                     if (!it.task.verificationRequired || PlaybackPage.from(spec.url)?.matches(item.source.pageUrl) != true) return@map it
-                    DownloadRequest(item.copy(source = item.source.copy(originalUrl = spec.url)), spec.selection)
+                    DownloadRequest(item.copy(source = item.source.copy(originalUrl = spec.url)), spec.selection, splitVideo = spec.splitVideo)
                 }
                 retried++
                 // Invalidate before any worker can claim the manual retry with preferResolved.
@@ -503,7 +504,7 @@ class DownloadQueue(
         }
         return QueuedSpec.Page(EpisodePage(item.source.pageUrl, item.source.kind, item.source.originalUrl,
             title = item.title, seriesTitle = item.seriesTitle, seasonNumber = item.seasonNumber,
-            episodeNumber = item.episodeNumber, thumbnailUrl = item.thumbnailUrl), selection)
+            episodeNumber = item.episodeNumber, thumbnailUrl = item.thumbnailUrl), selection, request.splitVideo)
     }
 
     private fun migrateAdPolicy(record: QueuedDownload): QueuedDownload {

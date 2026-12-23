@@ -1,7 +1,8 @@
 package com.changyow.mediadler.ui.picker
 
-import android.widget.Toast
+import android.text.format.DateUtils
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -50,7 +51,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -80,6 +80,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.compose.AsyncImage
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.download.VideoSplitPlan
 import com.changyow.mediadler.core.model.AudioFormat
 import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.FormatSelection
@@ -234,18 +235,20 @@ private fun ErrorContent(message: String, onTranscribe: () -> Unit, onClose: () 
 }
 
 @Composable
-private fun PickerContent(
+internal fun PickerContent(
     picker: PickerViewModel.UiState.Picker,
     onConfirm: (List<DownloadRequest>) -> Unit,
     onTranscribe: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val items = picker.items
-    val checked = rememberSaveable(items, saver = listSaver<SnapshotStateList<Boolean>, Boolean>(
+    val checkboxSaver = listSaver<SnapshotStateList<Boolean>, Boolean>(
         save = { it.toList() }, restore = { it.toMutableStateList() },
-    )) { mutableStateListOf<Boolean>().apply { addAll(List(items.size) { true }) } }
+    )
+    val checked = rememberSaveable(items, saver = checkboxSaver) { List(items.size) { true }.toMutableStateList() }
+    val split = rememberSaveable(items, saver = checkboxSaver) { List(items.size) { false }.toMutableStateList() }
     val optionLists = remember(items) { items.map { optionsFor(it) } }
-    val choice = rememberSaveable(picker, saver = listSaver<SnapshotStateList<Int>, Int>(
+    val choice = rememberSaveable(items, picker.defaultSelections, saver = listSaver<SnapshotStateList<Int>, Int>(
         save = { it.toList() }, restore = { it.toMutableStateList() },
     )) {
         optionLists.mapIndexed { index, options ->
@@ -253,6 +256,10 @@ private fun PickerContent(
             val position = options.indexOfFirst { it.second == preferred }
             if (position == -1 && preferred is FormatSelection.CappedVideo) 0 else position
         }.toMutableStateList()
+    }
+    fun splitChoice(index: Int): Boolean? = when (optionLists[index][choice[index]].second) {
+        FormatSelection.BestVideo, is FormatSelection.CappedVideo -> split[index].takeUnless { items[index].isAudioOnly }
+        else -> null
     }
     val selectedCount = checked.count { it }
     val allSelected = selectedCount == items.size
@@ -292,6 +299,8 @@ private fun PickerContent(
                     options = optionLists[index],
                     chosen = choice[index],
                     onChoose = { choice[index] = it },
+                    splitVideo = splitChoice(index),
+                    onSplit = { split[index] = it },
                 )
             }
         }
@@ -301,7 +310,7 @@ private fun PickerContent(
                 onClick = {
                     val requests = items.indices
                         .filter { checked[it] }
-                        .map { i -> DownloadRequest(items[i], optionLists[i][choice[i]].second) }
+                        .map { i -> DownloadRequest(items[i], optionLists[i][choice[i]].second, splitVideo = splitChoice(i) == true) }
                     onConfirm(requests)
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -315,6 +324,9 @@ private fun PickerContent(
     }
 }
 
+private val MediaItem.isAudioOnly: Boolean
+    get() = !isImage && formats.none { it.hasVideo } && formats.any { it.hasAudio }
+
 @Composable
 private fun ItemRow(
     item: MediaItem,
@@ -323,8 +335,10 @@ private fun ItemRow(
     options: List<Pair<String, FormatSelection>>,
     chosen: Int,
     onChoose: (Int) -> Unit,
+    splitVideo: Boolean?,
+    onSplit: (Boolean) -> Unit,
 ) {
-    val isAudio = !item.isImage && item.formats.none { it.hasVideo } && item.formats.any { it.hasAudio }
+    val isAudio = item.isAudioOnly
     val type = when { item.isImage -> "圖片"; isAudio -> "音訊"; else -> "影片" }
     val fallback = when { item.isImage -> Icons.Filled.Image; isAudio -> Icons.Filled.Audiotrack; else -> Icons.Filled.Videocam }
     var thumbnailLoaded by remember(item.thumbnailUrl) { mutableStateOf(false) }
@@ -366,8 +380,41 @@ private fun ItemRow(
                 )
             } else {
                 OptionDropdown(options = options.map { it.first }, chosen = chosen, onChoose = onChoose)
+                if (checked && splitVideo != null) {
+                    SplitVideoOption(splitVideo, onSplit, item.durationSeconds)
+                }
             }
         }
+    }
+}
+
+@Composable
+internal fun SplitVideoOption(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    durationSeconds: Long? = null,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange,
+        ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            val label = if (durationSeconds != null && durationSeconds > 0) {
+                "分檔儲存（每段約 ${VideoSplitPlan.partMinutes(durationSeconds)} 分鐘）"
+            } else "分檔儲存"
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            if (!checked && durationSeconds != null && durationSeconds > VideoSplitPlan.RECOMMEND_AFTER_SECONDS) {
+                Text(
+                    "片長 ${DateUtils.formatElapsedTime(durationSeconds)}，建議分檔",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.size(48.dp))
     }
 }
 

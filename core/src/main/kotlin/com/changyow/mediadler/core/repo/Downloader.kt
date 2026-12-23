@@ -2,6 +2,7 @@ package com.changyow.mediadler.core.repo
 
 import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.DownloadProgress
+import com.changyow.mediadler.core.model.VideoPart
 
 /** Executes the item's page/direct target with its required headers, preserving source identity. */
 interface Downloader {
@@ -29,4 +30,5 @@ data class DownloadOutput(
     val uri: String,
     val displayName: String,
     val mimeType: String,
+    val videoParts: List<VideoPart> = emptyList(),
 )

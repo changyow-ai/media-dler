@@ -44,8 +44,15 @@ val DownloadStatus.isTerminal: Boolean
     /** This task alone downloads complete original content, retaining its frozen ad-policy choice. */
     val skipAdAnalysis: Boolean = false,
     val verificationRequired: Boolean = false,
+    val videoParts: List<VideoPart> = emptyList(),
 ) {
     val retryableFailure: Boolean get() = status == DownloadStatus.FAILED && !verificationRequired
+}
+
+@Serializable data class VideoPart(val uri: String, val durationMs: Long) {
+    init {
+        require(durationMs > 0)
+    }
 }
 
 /** How the user wants a [MediaItem] downloaded. */
@@ -64,4 +71,9 @@ val DownloadStatus.isTerminal: Boolean
     val selection: FormatSelection,
     val adRemovalPolicy: AdRemovalPolicy = AdRemovalPolicy.CONFIRMED_ONLY,
     val skipAdAnalysis: Boolean = false,
-)
+    val splitVideo: Boolean = false,
+) {
+    init {
+        require(!splitVideo || (!item.isImage && selection !is FormatSelection.Audio && selection != FormatSelection.ImageOriginal))
+    }
+}

@@ -71,6 +71,7 @@ import com.changyow.mediadler.core.model.PlaybackLine
 import com.changyow.mediadler.core.model.SeriesCatalog
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.ui.common.RequestNotificationPermission
+import com.changyow.mediadler.ui.picker.SplitVideoOption
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -123,7 +124,7 @@ fun SeriesPickerScreen(url: String, onSubmitted: (Int) -> Unit, onClose: () -> U
                     }
                     is SeriesPickerViewModel.UiState.Ready -> SeriesPickerContent(current, compact,
                         model::showLine, model::toggleEpisode, model::selectAll, model::clearLine,
-                        model::chooseQuality, model::submit)
+                        model::chooseQuality, model::chooseSplitVideo, model::submit)
                 }
             }
         }
@@ -139,6 +140,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SeriesPickerContent(
     onSelectAll: (String) -> Unit,
     onClear: (String) -> Unit,
     onQuality: (VideoQuality) -> Unit,
+    onSplit: (Boolean) -> Unit,
     onSubmit: () -> Unit,
 ) {
     val lines = state.catalog.lines
@@ -165,7 +167,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SeriesPickerContent(
         EpisodeGrid(state, lines[index], compact, onToggle, onSelectAll, onClear)
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    SelectionFooter(state, compact, onQuality, onSubmit)
+    SelectionFooter(state, compact, onQuality, onSplit, onSubmit)
 }
 
 @Composable
@@ -251,7 +253,7 @@ private fun EpisodeGrid(
 
 @Composable
 private fun SelectionFooter(state: SeriesPickerViewModel.UiState.Ready, compact: Boolean,
-    onQuality: (VideoQuality) -> Unit, onSubmit: () -> Unit) {
+    onQuality: (VideoQuality) -> Unit, onSplit: (Boolean) -> Unit, onSubmit: () -> Unit) {
     val count = state.selection.keys.size
     val selectedLine = state.catalog.lines.firstOrNull { it.id == state.selection.lineId }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
@@ -267,6 +269,7 @@ private fun SelectionFooter(state: SeriesPickerViewModel.UiState.Ready, compact:
                 QualityMenu(state.quality, !state.submitting, onQuality)
                 if (wide) SubmitButton(count, state.submitting, onSubmit, Modifier.weight(1f))
             }
+            SplitVideoOption(state.splitVideo, onSplit, enabled = !state.submitting)
             if (!compact) Text("勾選其他線路的集數會清除原選擇", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             state.submitError?.let { Text(it, color = MaterialTheme.colorScheme.error,

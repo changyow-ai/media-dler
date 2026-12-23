@@ -8,11 +8,13 @@ import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.ui.unit.IntSize
+import com.changyow.mediadler.core.model.VideoPart
 import java.io.IOException
 
 internal class PreviewVideoView(
     context: Context,
     private val uri: Uri,
+    private val videoParts: List<VideoPart>,
     private val canPlay: () -> Boolean,
     private val onSize: (IntSize) -> Unit,
     private val onDuration: (Int) -> Unit,
@@ -20,6 +22,9 @@ internal class PreviewVideoView(
     private val onPlaying: (Boolean) -> Unit,
     private val onFailure: () -> Unit,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
+    private val offsets = videoParts.runningFold(0) { start, part -> Math.toIntExact(start + part.durationMs) }
+    private var partIndex = 0
+    private var duration = offsets.last()
     private var player: MediaPlayer? = null
     private var surface: Surface? = null
     private var prepared = false
@@ -29,7 +34,11 @@ internal class PreviewVideoView(
     private var pendingSeek: Int? = null
 
     val position: Int
-        get() = pendingSeek ?: if (prepared) player?.currentPosition ?: 0 else resumePosition
+        get() = when {
+            completed -> duration
+            !prepared -> resumePosition
+            else -> pendingSeek ?: (offsets[partIndex] + checkNotNull(player).currentPosition).coerceIn(0, duration)
+        }
 
     init {
         isOpaque = false
@@ -38,8 +47,8 @@ internal class PreviewVideoView(
 
     fun play() {
         playWhenReady = true
-        val media = player?.takeIf { prepared && canPlay() } ?: return
         if (completed) seek(0)
+        val media = player?.takeIf { prepared && pendingSeek == null && canPlay() } ?: return
         media.start()
         updatePlaying(true)
     }
@@ -52,14 +61,26 @@ internal class PreviewVideoView(
     }
 
     fun seek(milliseconds: Int) {
-        val media = player?.takeIf { prepared } ?: return
         completed = false
-        pendingSeek = milliseconds
-        media.seekTo(milliseconds.toLong(), MediaPlayer.SEEK_CLOSEST)
+        resumePosition = milliseconds.coerceIn(0, duration)
+        onPosition(resumePosition)
+        val target = if (videoParts.isEmpty()) 0 else
+            offsets.indexOfLast { it <= resumePosition }.coerceAtMost(videoParts.lastIndex)
+        if (target != partIndex) {
+            partIndex = target
+            surface?.let(::preparePart)
+        } else if (prepared) {
+            pendingSeek = resumePosition
+            checkNotNull(player).seekTo((resumePosition - offsets[partIndex]).toLong(), MediaPlayer.SEEK_CLOSEST)
+        }
     }
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-        val videoSurface = Surface(texture).also { surface = it }
+        preparePart(Surface(texture).also { surface = it })
+    }
+
+    private fun preparePart(videoSurface: Surface) {
+        releasePlayer()
         val media = MediaPlayer().also { player = it }
         try {
             media.setAudioAttributes(AudioAttributes.Builder()
@@ -73,24 +94,32 @@ internal class PreviewVideoView(
             media.setOnPreparedListener {
                 prepared = true
                 if (it.videoWidth > 0 && it.videoHeight > 0) onSize(IntSize(it.videoWidth, it.videoHeight))
-                onDuration(it.duration.coerceAtLeast(0))
-                if (resumePosition > 0) seek(resumePosition)
-                if (playWhenReady) play()
+                if (videoParts.isEmpty()) duration = it.duration.coerceAtLeast(0)
+                onDuration(duration)
+                if (!completed && (!playWhenReady || resumePosition > offsets[partIndex])) seek(resumePosition)
+                else if (playWhenReady) play()
             }
             media.setOnSeekCompleteListener {
                 pendingSeek = null
                 onPosition(position)
+                if (playWhenReady && !it.isPlaying) play()
             }
             media.setOnCompletionListener {
-                completed = true
-                onPosition(it.duration.coerceAtLeast(0))
-                updatePlaying(false)
+                if (partIndex < videoParts.lastIndex) {
+                    seek(offsets[partIndex + 1])
+                } else {
+                    completed = true
+                    playWhenReady = false
+                    onPosition(duration)
+                    updatePlaying(false)
+                }
             }
             media.setOnErrorListener { _, _, _ ->
                 fail()
                 true
             }
-            media.setDataSource(context, uri)
+            val source = if (videoParts.isEmpty()) uri else Uri.parse(videoParts[partIndex].uri)
+            media.setDataSource(context, source)
             media.prepareAsync()
         } catch (_: IOException) {
             fail()
@@ -109,12 +138,15 @@ internal class PreviewVideoView(
         return true
     }
 
-    fun release() {
+    private fun releasePlayer() {
         prepared = false
-        completed = false
         pendingSeek = null
         player?.release()
         player = null
+    }
+
+    fun release() {
+        releasePlayer()
         surface?.release()
         surface = null
         updatePlaying(false)

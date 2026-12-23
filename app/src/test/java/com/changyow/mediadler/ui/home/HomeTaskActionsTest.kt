@@ -4,6 +4,7 @@ import com.changyow.mediadler.core.model.DownloadStatus
 import com.changyow.mediadler.core.model.DownloadPhase
 import com.changyow.mediadler.core.model.DownloadTask
 import com.changyow.mediadler.core.model.ItemInterruption
+import com.changyow.mediadler.core.model.VideoPart
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -29,6 +30,15 @@ class HomeTaskActionsTest {
         assertTrue(downloaded.hasDownloadedFile)
         assertFalse(downloaded.copy(outputUri = null).hasDownloadedFile)
         assertFalse(downloaded.copy(status = DownloadStatus.FAILED).hasDownloadedFile)
+    }
+
+    @Test fun playlistIsListedAsOneVideoAndIsNotAnAudioSource() {
+        val video = task().copy(status = DownloadStatus.COMPLETED, outputUri = "content://media/playlist",
+            pageUrl = "https://example.org/film", mimeType = "audio/x-mpegurl",
+            videoParts = listOf(VideoPart("content://media/part1", 600000), VideoPart("content://media/part2", 180000)))
+        assertEquals(DownloadContent.VIDEO, video.contentType)
+        assertEquals(TranscriptSource(video.pageUrl, true), transcriptSourceFor(video))
+        assertTrue(video.hasDownloadedFile)
     }
 
     @Test fun unfinishedTasksAppearInFifoOrderBeforeNewestFirstHistoryAndLiveRecordsWin() {

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.changyow.mediadler.core.model.DownloadStatus
 import com.changyow.mediadler.core.model.DownloadTask
 import com.changyow.mediadler.core.model.SourceKind
+import com.changyow.mediadler.core.model.VideoPart
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
@@ -80,6 +81,7 @@ class HistoryStore(private val context: Context) {
         val originalTitle: String? = null,
         val lineId: String? = null,
         val lineName: String? = null,
+        val videoParts: List<VideoPart> = emptyList(),
     ) {
         fun toTask() = DownloadTask(
             id = id,
@@ -102,6 +104,7 @@ class HistoryStore(private val context: Context) {
             originalTitle = originalTitle,
             lineId = lineId,
             lineName = lineName,
+            videoParts = videoParts,
         )
 
         companion object {
@@ -125,6 +128,7 @@ class HistoryStore(private val context: Context) {
                 originalTitle = t.originalTitle,
                 lineId = t.lineId,
                 lineName = t.lineName,
+                videoParts = t.videoParts,
             )
         }
     }

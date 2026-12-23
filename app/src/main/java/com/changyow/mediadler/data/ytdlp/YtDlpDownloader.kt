@@ -224,8 +224,15 @@ class YtDlpDownloader(
                     cleaned.removedAds > 0 -> "已移除 ${cleaned.removedAds} 段廣告，正在儲存影片"
                     else -> "正在儲存完成的媒體"
                 }
-                reportProgress(DownloadProgress(DownloadPhase.SAVING, detail = saving))
-                Result.success(publisher.publish(processId, file, request))
+                if (request.splitVideo) {
+                    reportProgress(DownloadProgress(DownloadPhase.PROCESSING, detail = "正在分檔儲存影片"))
+                    val parts = engine.splitVideo(file)
+                    reportProgress(DownloadProgress(DownloadPhase.SAVING, detail = "正在儲存 ${parts.size} 個分檔與播放清單"))
+                    Result.success(publisher.publishParts(processId, file, parts, request))
+                } else {
+                    reportProgress(DownloadProgress(DownloadPhase.SAVING, detail = saving))
+                    Result.success(publisher.publish(processId, file, request))
+                }
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t

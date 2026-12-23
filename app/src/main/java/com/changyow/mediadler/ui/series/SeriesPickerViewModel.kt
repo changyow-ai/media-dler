@@ -38,6 +38,7 @@ class SeriesPickerViewModel(
             val quality: VideoQuality,
             val submitting: Boolean = false,
             val submitError: String? = null,
+            val splitVideo: Boolean = false,
         ) : UiState
         data class Submitted(val count: Int) : UiState
     }
@@ -77,7 +78,8 @@ class SeriesPickerViewModel(
                 val quality = savedStateHandle.get<String>(QUALITY)?.let { name ->
                     VideoQuality.entries.firstOrNull { it.name == name }
                 } ?: current.defaultVideoQuality
-                update(UiState.Ready(catalog, visible, selection, quality, submitError = changed))
+                update(UiState.Ready(catalog, visible, selection, quality, submitError = changed,
+                    splitVideo = savedStateHandle[SPLIT_VIDEO] ?: false))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -106,6 +108,8 @@ class SeriesPickerViewModel(
 
     fun chooseQuality(quality: VideoQuality) = change { it.copy(quality = quality) }
 
+    fun chooseSplitVideo(splitVideo: Boolean) = change { it.copy(splitVideo = splitVideo) }
+
     fun submit() {
         val ready = _state.value as? UiState.Ready ?: return
         if (ready.submitting) return
@@ -117,7 +121,7 @@ class SeriesPickerViewModel(
             try {
                 val selection = ready.quality.maxHeight?.let { FormatSelection.CappedVideo(it) } ?: FormatSelection.BestVideo
                 val policy = settings.settings.first().adRemovalPolicy
-                val ids = withContext(Dispatchers.IO) { queue.submitPages(pages, selection, policy) }
+                val ids = withContext(Dispatchers.IO) { queue.submitPages(pages, selection, policy, ready.splitVideo) }
                 savedStateHandle[SELECTED_LINE] = null
                 savedStateHandle[SELECTED_KEYS] = arrayListOf<String>()
                 _state.value = UiState.Submitted(ids.size)
@@ -139,6 +143,7 @@ class SeriesPickerViewModel(
         savedStateHandle[SELECTED_LINE] = ready.selection.lineId
         savedStateHandle[SELECTED_KEYS] = ArrayList(ready.selection.keys)
         savedStateHandle[QUALITY] = ready.quality.name
+        savedStateHandle[SPLIT_VIDEO] = ready.splitVideo
         _state.value = ready
     }
 
@@ -147,5 +152,6 @@ class SeriesPickerViewModel(
         const val SELECTED_LINE = "series.selectedLine"
         const val SELECTED_KEYS = "series.selectedUrls"
         const val QUALITY = "series.quality"
+        const val SPLIT_VIDEO = "series.splitVideo"
     }
 }

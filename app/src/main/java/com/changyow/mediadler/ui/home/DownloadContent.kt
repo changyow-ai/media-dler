@@ -11,11 +11,14 @@ internal enum class DownloadContent(val label: String) {
 }
 
 internal val DownloadTask.contentType: DownloadContent
-    get() = mimeType.category() ?: outputUri?.substringBefore('?')?.substringAfterLast('/')
-        ?.substringAfterLast('.', "")?.let(MimeTypes::fromExtension).category() ?: when {
-        formatLabel.equals("Image", ignoreCase = true) -> DownloadContent.IMAGE
-        formatLabel.equals("MP3", ignoreCase = true) || formatLabel.equals("M4A", ignoreCase = true) -> DownloadContent.AUDIO
-        else -> DownloadContent.VIDEO
+    get() {
+        if (videoParts.isNotEmpty()) return DownloadContent.VIDEO
+        return mimeType.category() ?: outputUri?.substringBefore('?')?.substringAfterLast('/')
+            ?.substringAfterLast('.', "")?.let(MimeTypes::fromExtension).category() ?: when {
+            formatLabel.equals("Image", ignoreCase = true) -> DownloadContent.IMAGE
+            formatLabel.equals("MP3", ignoreCase = true) || formatLabel.equals("M4A", ignoreCase = true) -> DownloadContent.AUDIO
+            else -> DownloadContent.VIDEO
+        }
     }
 
 private fun String?.category(): DownloadContent? = when (this?.substringBefore('/')?.lowercase()) {

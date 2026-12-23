@@ -1,12 +1,15 @@
 package com.changyow.mediadler.data.storage
 
+import com.changyow.mediadler.core.download.VideoSplitPlan
 import com.changyow.mediadler.core.model.StorageMode
+import com.changyow.mediadler.core.model.VideoPart
 import com.changyow.mediadler.core.repo.DownloadOutput
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
@@ -26,6 +29,7 @@ internal data class CompletedArtifact(
     val uri: String? = null,
     val copied: Boolean = false,
     val published: Boolean = false,
+    val partDurationsMs: List<Long> = emptyList(),
 )
 
 /** Android adapters implement creation, copying and idempotent finalization separately. */
@@ -58,7 +62,44 @@ internal class CompletedArtifactPublication(
     fun discard(taskId: String, target: (StorageMode) -> PublicationTarget): Boolean {
         val artifact = read(taskId) ?: return true
         if (artifact.published) return true
+        for (index in artifact.partDurationsMs.indices) {
+            if (!part(index).discard(taskId, target)) return false
+        }
         return target(artifact.mode).discard(artifact)
+    }
+
+    private fun part(index: Int) = CompletedArtifactPublication(workRoot, "part-${index + 1}.json")
+
+    fun writeParts(
+        taskId: String,
+        parts: List<Pair<File, Long>>,
+        mode: StorageMode,
+        treeUri: String?,
+        folders: List<String>,
+        token: String,
+    ) {
+        require(parts.size in 1..VideoSplitPlan.MAX_PARTS)
+        val taskDirectory = recordFile(taskId).parentFile!!.canonicalFile.toPath()
+        val playlist = buildString {
+            appendLine("#EXTM3U")
+            parts.forEachIndexed { index, (file, durationMs) ->
+                require(file.canonicalFile.toPath().startsWith(taskDirectory))
+                check(file.isFile && file.length() > 0 && durationMs > 0) { "影片分檔不完整" }
+                RandomAccessFile(file, "rw").use { it.fd.sync() }
+                val name = "part_${(index + 1).toString().padStart(3, '0')}.mp4"
+                part(index).write(taskId, CompletedArtifact(file.canonicalPath, file.length(), mode,
+                    treeUri, folders, name, "video/mp4", "$token-${index + 1}"))
+                appendLine("#EXTINF:${durationMs / 1000}.${(durationMs % 1000).toString().padStart(3, '0')},")
+                appendLine(name)
+            }
+        }
+        val source = File.createTempFile("playlist-", ".m3u", parts.first().first.canonicalFile.parentFile)
+        FileOutputStream(source).use {
+            it.write(playlist.toByteArray(Charsets.UTF_8))
+            it.fd.sync()
+        }
+        write(taskId, CompletedArtifact(source.canonicalPath, source.length(), mode, treeUri, folders,
+            "playlist.m3u", "audio/x-mpegurl", token, partDurationsMs = parts.map { it.second }))
     }
 
     fun write(taskId: String, artifact: CompletedArtifact) {
@@ -76,6 +117,10 @@ internal class CompletedArtifactPublication(
 
     suspend fun recover(taskId: String, target: (StorageMode) -> PublicationTarget): DownloadOutput? {
         var artifact = read(taskId) ?: return null
+        val parts = artifact.partDurationsMs.mapIndexed { index, durationMs ->
+            val output = checkNotNull(part(index).recover(taskId, target)) { "找不到影片分檔儲存紀錄" }
+            VideoPart(output.uri, durationMs)
+        }
         val destination = target(artifact.mode)
         // Creation intent is already durable. The token locates an orphan if creation was
         // successful immediately before the URI record was written.
@@ -97,7 +142,7 @@ internal class CompletedArtifactPublication(
         if (!artifact.published || artifact.uri != output.uri || artifact.displayName != output.displayName) {
             write(taskId, artifact.copy(uri = output.uri, displayName = output.displayName, published = true))
         }
-        return output
+        return if (parts.isEmpty()) output else output.copy(videoParts = parts)
     }
 
     private fun recordFile(taskId: String): File {

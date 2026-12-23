@@ -399,7 +399,7 @@ internal fun HomeScreen() {
     }
     tasks.firstOrNull { it.id == previewId && it.hasDownloadedFile }?.let { task ->
         MediaPreviewDialog(Uri.parse(task.outputUri), task.title, isVideo = task.contentType == DownloadContent.VIDEO,
-            onDismiss = { previewId = null })
+            videoParts = task.videoParts, onDismiss = { previewId = null })
     }
     tasks.firstOrNull { it.id == editingId }?.let { task ->
         MetadataDialog(task, onDismiss = { editingId = null }, onSave = { metadata, done ->
@@ -565,7 +565,7 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
                             DateUtils.formatDateTime(context, task.createdAt,
                                 DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NUMERIC_DATE or DateUtils.FORMAT_SHOW_TIME)
                         }
-                        "$format · $date"
+                        if (task.videoParts.isEmpty()) "$format · $date" else "$format · ${task.videoParts.size} 段 · $date"
                     } else format
                     Text(summary,
                         style = MaterialTheme.typography.bodySmall,
@@ -750,16 +750,28 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
 
 private fun shareDownload(context: Context, task: DownloadTask, uri: Uri) {
     try {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = task.mimeType ?: context.contentResolver.getType(uri) ?: "*/*"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri(task.title, uri)
+        val multiple = task.videoParts.isNotEmpty()
+        val send = Intent(if (multiple) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
+            if (multiple) {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(uri).apply {
+                    task.videoParts.mapTo(this) { Uri.parse(it.uri) }
+                })
+            } else {
+                type = task.mimeType ?: context.contentResolver.getType(uri) ?: "*/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+            }
+            clipData = task.mediaClip(uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(send, "分享檔案"))
     } catch (_: SecurityException) {
         Toast.makeText(context, "無法分享，請確認檔案存取權限", Toast.LENGTH_SHORT).show()
     }
+}
+
+private fun DownloadTask.mediaClip(uri: Uri) = ClipData.newRawUri(title, uri).apply {
+    videoParts.forEach { addItem(ClipData.Item(Uri.parse(it.uri))) }
 }
 
 private fun sourceMetadata(task: DownloadTask): String? {
@@ -836,6 +848,7 @@ private fun openFile(context: Context, task: DownloadTask) {
     val uri = task.outputUri ?: return
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(Uri.parse(uri), task.mimeType ?: "*/*")
+        if (task.videoParts.isNotEmpty()) clipData = task.mediaClip(Uri.parse(uri))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }

@@ -1,6 +1,7 @@
 package com.changyow.mediadler.data.storage
 
 import com.changyow.mediadler.core.model.StorageMode
+import com.changyow.mediadler.core.model.VideoPart
 import com.changyow.mediadler.core.repo.DownloadOutput
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
@@ -142,6 +143,52 @@ class CompletedArtifactPublicationTest {
         assertEquals(1, markdownTarget.creates)
         assertEquals(2, markdownTarget.copies)
         assertNull(CompletedArtifactPublication(temporary.root).read(taskId))
+    }
+
+    @Test fun interruptedVideoPublishesOnlyCompletePartsUntilPlaylistCanReferenceAllOfThem() = runTest {
+        val first = source(temporary.root)
+        val second = File(first.parentFile, "tail.mp4").apply { writeText("tail") }
+        val folders = listOf("長影片 [token]")
+        val journal = CompletedArtifactPublication(temporary.root)
+        journal.writeParts(taskId, listOf(first to 600_008L, second to 5_300L), StorageMode.SAF,
+            "original-tree", folders, "token")
+        val staged = mutableMapOf<String, ByteArray>()
+        val visible = linkedMapOf<String, ByteArray>()
+        var interrupt = true
+        val target = object : PublicationTarget {
+            override suspend fun findOrCreate(artifact: CompletedArtifact): String {
+                assertEquals(folders, artifact.folders)
+                assertEquals("original-tree", artifact.treeUri)
+                return "staging/${artifact.token}"
+            }
+
+            override suspend fun copy(artifact: CompletedArtifact, uri: String, source: File) {
+                if (interrupt && artifact.displayName == "part_002.mp4") error("copy interrupted")
+                staged[uri] = source.readBytes()
+            }
+
+            override suspend fun finish(artifact: CompletedArtifact, uri: String): DownloadOutput {
+                val name = artifact.displayName
+                if (name !in visible) visible[name] = staged.remove(uri)!!
+                return DownloadOutput("public/$name", name, artifact.mimeType)
+            }
+
+            override fun discard(artifact: CompletedArtifact): Boolean = error("unexpected cleanup")
+        }
+        assertFailsWith<IllegalStateException> { journal.recover(taskId) { target } }
+        assertEquals(listOf("part_001.mp4"), visible.keys.toList())
+        assertTrue(first.delete())
+        interrupt = false
+        val restarted = CompletedArtifactPublication(temporary.root)
+        val result = requireNotNull(restarted.recover(taskId) { target })
+        assertEquals("public/playlist.m3u", result.uri)
+        assertEquals(listOf(VideoPart("public/part_001.mp4", 600_008L), VideoPart("public/part_002.mp4", 5_300L)),
+            result.videoParts)
+        assertEquals(listOf("part_001.mp4", "part_002.mp4", "playlist.m3u"), visible.keys.toList())
+        assertEquals("#EXTM3U\n#EXTINF:600.008,\npart_001.mp4\n#EXTINF:5.300,\npart_002.mp4\n",
+            visible.getValue("playlist.m3u").toString(Charsets.UTF_8))
+        assertEquals(result, restarted.recover(taskId) { target })
+        assertTrue(staged.isEmpty())
     }
 
     @Test fun corruptedOrUnownedPrivateArtifactIsNotCopiedAndCannotFallBackToDownload() = runTest {

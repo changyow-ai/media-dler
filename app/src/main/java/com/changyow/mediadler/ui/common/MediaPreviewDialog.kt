@@ -77,10 +77,17 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
+import com.changyow.mediadler.core.model.VideoPart
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun MediaPreviewDialog(uri: Uri, label: String, isVideo: Boolean, onDismiss: () -> Unit) {
+internal fun MediaPreviewDialog(
+    uri: Uri,
+    label: String,
+    isVideo: Boolean,
+    videoParts: List<VideoPart> = emptyList(),
+    onDismiss: () -> Unit,
+) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val density = LocalDensity.current
     val host = LocalView.current.rootView
@@ -154,7 +161,7 @@ internal fun MediaPreviewDialog(uri: Uri, label: String, isVideo: Boolean, onDis
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isVideo) {
-                        key(uri) {
+                        key(uri, videoParts) {
                             val videoLayout = if (zoom.ready) with(density) {
                                 Modifier.size((zoom.contentSize.width * zoom.fitScale).toDp(), (zoom.contentSize.height * zoom.fitScale).toDp())
                             } else Modifier.fillMaxSize()
@@ -164,6 +171,7 @@ internal fun MediaPreviewDialog(uri: Uri, label: String, isVideo: Boolean, onDis
                                     PreviewVideoView(
                                         context,
                                         uri,
+                                        videoParts,
                                         canPlay = { lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
                                         onSize = { zoom.contentSize = it },
                                         onDuration = { duration = it },
@@ -196,10 +204,7 @@ internal fun MediaPreviewDialog(uri: Uri, label: String, isVideo: Boolean, onDis
                         position = position,
                         duration = duration,
                         onToggle = { if (playing) video?.pause() else video?.play() },
-                        onSeek = {
-                            position = it
-                            video?.seek(it)
-                        },
+                        onSeek = { video?.seek(it) },
                     )
                 }
             }

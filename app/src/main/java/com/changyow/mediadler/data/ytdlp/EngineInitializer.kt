@@ -3,6 +3,8 @@ package com.changyow.mediadler.data.ytdlp
 import android.app.Application
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import com.changyow.mediadler.core.download.VideoSplitPlan
 import com.changyow.mediadler.core.extract.SeriesSite
 import com.changyow.mediadler.core.model.AdRemovalPolicy
 import com.changyow.mediadler.core.model.VideoQuality
@@ -246,6 +248,41 @@ class EngineInitializer(private val application: Application) {
             Files.move(output.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             output.delete()
+        }
+    }
+
+    internal suspend fun splitVideo(file: File): List<Pair<File, Long>> {
+        val directory = File(file.parentFile, "video-parts")
+        if (directory.exists()) check(directory.deleteRecursively()) { "無法清除上次分檔暫存" }
+        check(directory.mkdir()) { "無法建立分檔暫存" }
+        val metadata = MediaMetadataRetriever()
+        fun durationMs(input: File): Long? {
+            metadata.setDataSource(input.absolutePath)
+            return metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                ?.takeIf { it > 0 }
+        }
+        try {
+            val duration = try { durationMs(file) } catch (_: RuntimeException) { null }
+            val cuts = VideoSplitPlan.cutSeconds(duration?.let { (it + 999) / 1000 })
+            if (duration != null && cuts.isEmpty() && file.extension.equals("mp4", true)) return listOf(file to duration)
+            val arguments = listOf("-nostdin", "-v", "error", "-xerror", "-i", file.absolutePath,
+                "-map", "0:V:0", "-map", "0:a?", "-c", "copy")
+            val output = if (cuts.isEmpty()) listOf(File(directory, "part_001.mp4").absolutePath)
+            else listOf("-f", "segment", "-segment_times", cuts.joinToString(","), "-segment_time_delta", "0.001",
+                "-segment_start_number", "1",
+                "-reset_timestamps", "1", File(directory, "part_%03d.mp4").absolutePath)
+            executeFfmpeg(arguments + output)
+            val parts = checkNotNull(directory.listFiles()).sortedBy { it.name }
+            check(parts.size in 1..VideoSplitPlan.MAX_PARTS) { "分檔影片數量異常" }
+            return parts.map {
+                currentCoroutineContext().ensureActive()
+                it to checkNotNull(durationMs(it)) { "無法讀取分檔影片的片長" }
+            }
+        } catch (error: Throwable) {
+            directory.deleteRecursively()
+            throw error
+        } finally {
+            metadata.release()
         }
     }
 

@@ -81,7 +81,7 @@ class HomeViewModel internal constructor(
             val removed = mutableSetOf<String>()
             for (task in tasks.value.filter { it.id in ids && it.hasDownloadedFile }) {
                 val success = try {
-                    files.delete(requireNotNull(task.outputUri))
+                    task.videoParts.all { files.delete(it.uri) } && files.delete(requireNotNull(task.outputUri))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -113,7 +113,7 @@ internal fun mergeHomeTasks(live: List<DownloadTask>, persisted: List<DownloadTa
 internal fun transcriptSourceFor(task: DownloadTask): TranscriptSource? {
     if (task.formatLabel == "Image" || task.mimeType?.startsWith("image/") == true) return null
     val output = task.outputUri
-    if (task.status == DownloadStatus.COMPLETED && output != null &&
+    if (task.status == DownloadStatus.COMPLETED && output != null && task.videoParts.isEmpty() &&
         (task.mimeType?.startsWith("video/") == true || task.mimeType?.startsWith("audio/") == true)) {
         return TranscriptSource(output, false)
     }

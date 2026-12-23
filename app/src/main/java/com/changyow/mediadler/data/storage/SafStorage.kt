@@ -64,6 +64,7 @@ class SafStorage(private val context: Context) {
             }
             val staging = dir.findFile(stagingName(artifact)) ?: return true
             check(staging.isFile) { "SAF 暫存名稱不是檔案" }
+            if (artifact.uri != null && staging.uri.toString() != artifact.uri) return false
             return staging.delete()
         }
 
