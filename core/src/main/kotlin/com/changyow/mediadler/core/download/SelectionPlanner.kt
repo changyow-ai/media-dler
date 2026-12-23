@@ -7,8 +7,10 @@ import com.changyow.mediadler.core.model.MediaKind
 
 object SelectionPlanner {
     /** The default [FormatSelection] for [item] given user [settings] (one-tap mode). */
-    fun defaultSelection(item: MediaItem, settings: AppSettings): FormatSelection {
-        if (item.isImage) return FormatSelection.ImageOriginal
+    fun defaultSelection(item: MediaItem, settings: AppSettings): FormatSelection =
+        if (item.isImage) FormatSelection.ImageOriginal else defaultVideoSelection(settings)
+
+    fun defaultVideoSelection(settings: AppSettings): FormatSelection {
         if (settings.defaultMediaKind == MediaKind.AUDIO) {
             return FormatSelection.Audio(settings.audioFormat)
         }

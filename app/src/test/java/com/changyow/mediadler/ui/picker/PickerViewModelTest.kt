@@ -10,6 +10,7 @@ import com.changyow.mediadler.core.model.ShareMode
 import com.changyow.mediadler.core.repo.DownloadQueueStore
 import com.changyow.mediadler.core.repo.MediaExtractor
 import com.changyow.mediadler.core.repo.SettingsRepository
+import com.changyow.mediadler.data.web.SitePageClient
 import com.changyow.mediadler.download.DownloadQueue
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,30 @@ class PickerViewModelTest {
         assertEquals(PickerViewModel.UiState.Submitted(1), withTimeout(5_000) { vm.state.first { it is PickerViewModel.UiState.Submitted } })
         assertEquals(page, assertIs<QueuedSpec.Page>(store.records.single().spec).page.playbackUrl)
         assertEquals(null, store.records.single().resolvedRequest)
+    }
+
+    @Test fun oneTapDefersPlaybackAndManualVerificationPreservesTheSharedLink() = runBlocking {
+        val url = "https://jable.tv/videos/demo-123/?shared=1"
+        val queue = DownloadQueue(Store(), temporary.newFolder())
+        val blocked = object : MediaExtractor {
+            override suspend fun extract(url: String) = Result.failure<List<MediaItem>>(SitePageClient.VerificationRequired())
+        }
+        val settings = settings(ShareMode.ONE_TAP)
+        val quick = PickerViewModel(url, blocked, settings, queue)
+        withTimeout(5_000) { quick.state.first { it is PickerViewModel.UiState.Submitted } }
+        val first = checkNotNull(queue.claimNext())
+        assertEquals(url, assertIs<QueuedSpec.Playback>(first.spec).url)
+        assertEquals(null, first.resolvedRequest)
+        queue.fail(first, "expired")
+
+        val manual = PickerViewModel(url, blocked, settings, queue, forcePicker = true)
+        val challenge = assertIs<PickerViewModel.UiState.Verification>(manual.state.value)
+        val item = challenge.page.parse("<script>var hlsUrl='https://cdn.example/new.m3u8'</script>")
+        manual.verified(item)
+        val picked = assertIs<PickerViewModel.UiState.Picker>(manual.state.value).items.single()
+        assertEquals(url, picked.source.originalUrl)
+        assertEquals(challenge.page.url, picked.source.pageUrl)
+        assertEquals(item.sourceUrl, picked.sourceUrl)
     }
 
     private fun model(queue: DownloadQueue, mode: ShareMode) = PickerViewModel("https://example.com/post", object : MediaExtractor {

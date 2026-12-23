@@ -43,7 +43,10 @@ val DownloadStatus.isTerminal: Boolean
     val progressPhase: DownloadPhase? = null,
     /** This task alone downloads complete original content, retaining its frozen ad-policy choice. */
     val skipAdAnalysis: Boolean = false,
-)
+    val verificationRequired: Boolean = false,
+) {
+    val retryableFailure: Boolean get() = status == DownloadStatus.FAILED && !verificationRequired
+}
 
 /** How the user wants a [MediaItem] downloaded. */
 @Serializable sealed interface FormatSelection {

@@ -89,6 +89,7 @@ import coil.compose.AsyncImage
 import com.changyow.mediadler.ShareReceiverActivity
 import com.changyow.mediadler.TaskTranscribeActivity
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.extract.PlaybackPage
 import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.DownloadStatus
 import com.changyow.mediadler.core.model.DownloadTask
@@ -108,6 +109,7 @@ import com.changyow.mediadler.ui.common.LibrarySelectionHeader
 import com.changyow.mediadler.ui.common.MediaPreviewDialog
 import com.changyow.mediadler.ui.common.matchesSearch
 import com.changyow.mediadler.ui.common.searchTerms
+import com.changyow.mediadler.ui.picker.PlaybackVerification
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
@@ -143,6 +145,7 @@ internal fun HomeScreen() {
     var content by rememberSaveable { mutableStateOf(DownloadContent.ALL) }
     var filter by rememberSaveable(content) { mutableStateOf(DownloadFilter.ALL) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var verifyingId by rememberSaveable { mutableStateOf<String?>(null) }
     var previewId by rememberSaveable { mutableStateOf<String?>(null) }
     var selecting by rememberSaveable(content, filter) { mutableStateOf(false) }
     var selected by rememberSaveable(content, filter) { mutableStateOf(arrayListOf<String>()) }
@@ -318,7 +321,8 @@ internal fun HomeScreen() {
                         onOpen = { openTask(task) },
                         onOpenExternally = { openFile(context, task) },
                         onRetry = {
-                            if (viewModel.retry(task.id)) DownloadService.start(context)
+                            if (task.verificationRequired && container.downloadQueue.get(task.id) != null) verifyingId = task.id
+                            else if (viewModel.retry(task.id)) DownloadService.start(context)
                             else if (container.downloadQueue.get(task.id) == null) {
                                 context.startActivity(ShareReceiverActivity.forLink(context, task.pageUrl)
                                     .putExtra(ShareReceiverActivity.EXTRA_MANUAL_PICKER, true))
@@ -341,6 +345,13 @@ internal fun HomeScreen() {
                 }
             }
         }
+    }
+    val verifying = tasks.firstOrNull { it.id == verifyingId && it.verificationRequired }
+    if (verifying != null) {
+        PlaybackVerification(requireNotNull(PlaybackPage.from(verifying.pageUrl)), onVerified = { item ->
+            verifyingId = null
+            if (viewModel.retry(verifying.id, item)) DownloadService.start(context)
+        }, onClose = { verifyingId = null })
     }
     if (confirmClear) {
         AlertDialog(
@@ -705,7 +716,7 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
                     } else if (failed || task.status == DownloadStatus.CANCELED) {
                         TextButton(onClick = onRetry) {
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("重試", modifier = Modifier.padding(start = 4.dp))
+                            Text(if (task.verificationRequired) "前往驗證" else "重試", modifier = Modifier.padding(start = 4.dp))
                         }
                     }
                 }

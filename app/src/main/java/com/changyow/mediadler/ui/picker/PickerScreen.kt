@@ -113,9 +113,19 @@ fun ShareSheet(
 
     RequestNotificationPermission()
 
+    val verification = state as? PickerViewModel.UiState.Verification
+    var verifying by rememberSaveable(url) { mutableStateOf(false) }
+    if (verification != null && verifying) {
+        PlaybackVerification(verification.page, onVerified = viewModel::verified, onClose = onClose)
+        return
+    }
     PickerDialog(onClose = onClose) {
         when (val s = state) {
             PickerViewModel.UiState.Loading -> LoadingContent(onClose)
+            is PickerViewModel.UiState.Verification -> Column(Modifier.padding(24.dp)) {
+                PickerHeader("網站要求驗證", onClose = onClose)
+                Button(onClick = { verifying = true }, modifier = Modifier.fillMaxWidth()) { Text("前往驗證") }
+            }
             is PickerViewModel.UiState.Error -> ErrorContent(s.message, onTranscribe, onClose)
             is PickerViewModel.UiState.Picker ->
                 PickerContent(s, viewModel::submit, onTranscribe, onClose)

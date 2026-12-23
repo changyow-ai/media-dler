@@ -1,5 +1,6 @@
 package com.changyow.mediadler.data.web
 
+import com.changyow.mediadler.core.extract.PlaybackPage
 import com.changyow.mediadler.core.extract.SitePage
 import com.changyow.mediadler.core.extract.SitePageException
 import com.changyow.mediadler.core.extract.SpecialSources
@@ -30,6 +31,9 @@ class SitePageClient(
 
     suspend fun readPage(target: SitePage, referer: String? = null): Page<SitePage> =
         readChecked(target.url, target.site.displayName, SpecialSources.USER_AGENT, target::matchingPage, referer)
+
+    suspend fun readPage(target: PlaybackPage): Page<PlaybackPage> =
+        readChecked(target.url, "影片", SpecialSources.USER_AGENT, target::matchingPage, null)
 
     suspend fun read(
         url: String,

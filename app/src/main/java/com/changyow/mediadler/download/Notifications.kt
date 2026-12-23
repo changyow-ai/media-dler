@@ -159,7 +159,9 @@ object Notifications {
             .setSmallIcon(R.drawable.ic_stat_download).setContentTitle(task.title)
             .setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(downloadsIntent(context)).setAutoCancel(true)
-            .addAction(0, "重試", downloadsIntent(context, task.id)).build())
+            .apply {
+                if (!task.verificationRequired) addAction(0, "重試", downloadsIntent(context, task.id))
+            }.build())
     }
 
     fun downloadPaused(context: Context, message: String) {

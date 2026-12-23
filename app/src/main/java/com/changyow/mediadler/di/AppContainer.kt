@@ -89,6 +89,7 @@ class AppContainer(private val application: Application, isAppForeground: () -> 
         fallback = ytDlp,
         shopee = ShopeeExtractor(application),
         series = SeriesMediaExtractor(sitePages),
+        pages = sitePages,
     )
     private val postArchiveRoot = File(application.filesDir, "post-archives").canonicalFile
     val postArchives = PostArchiveStore(postArchiveRoot, engine)

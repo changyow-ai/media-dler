@@ -108,6 +108,28 @@ class DownloadQueueTest {
         assertNotEquals(first.id, forced.single())
     }
 
+    @Test fun playbackContinuationKeepsTheCurrentStreamButManualRetryReopensThePage() {
+        val fixture = fixture()
+        val url = "https://missav.ai/en/demo-123"
+        val spec = QueuedSpec.Playback(url, FormatSelection.CappedVideo(720))
+        val id = fixture.queue.submitBatch(listOf(spec)).single()
+        val first = assertNotNull(fixture.queue.claimNext())
+        val item = genericRequest().item.copy(sourceUrl = "https://cdn.example/live.m3u8",
+            downloadTarget = DownloadTarget.DIRECT, source = SourceContext(url, url))
+        val request = DownloadRequest(item, spec.selection)
+        fixture.queue.resolved(first, request)
+
+        val reopened = fixture.reopen()
+        val resumed = assertNotNull(reopened.claimNext())
+        assertEquals(id, resumed.id)
+        assertEquals(request, resumed.resolvedRequest)
+        reopened.fail(resumed, "expired")
+        assertTrue(reopened.retry(id))
+        val retry = assertNotNull(reopened.claimNext(preferResolved = true))
+        assertEquals(spec, retry.spec)
+        assertNull(retry.resolvedRequest)
+    }
+
     @Test fun incompleteOrInconsistentEmbeddedIdentifiersCannotEnterAnOtherwiseValidBatch() {
         val fixture = fixture()
         val url = "https://www.mvffm.net/drama/430401/"

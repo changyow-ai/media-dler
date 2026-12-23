@@ -1,8 +1,10 @@
 package com.changyow.mediadler.download
 
 import com.changyow.mediadler.core.download.LowStorageException
+import com.changyow.mediadler.core.extract.PlaybackPage
 import com.changyow.mediadler.core.model.*
 import com.changyow.mediadler.core.repo.*
+import com.changyow.mediadler.data.web.SitePageClient
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.*
@@ -474,6 +476,38 @@ class DownloadRunnerTest {
         assertEquals(listOf(pages[0].playbackUrl, pages[0].playbackUrl, pages[1].playbackUrl), fixture.extractor.urls)
         assertEquals(ids.last(), fixture.downloader.calls.last().id)
         assertTrue(fixture.downloader.calls.take(2).all { it.request.item.source.pageUrl == pages.first().playbackUrl })
+    }
+
+    @Test fun expiredStreamRequiringVerificationKeepsItsSelectionAndDoesNotBlockOtherDownloads() = runTest {
+        val fixture = fixture(backgroundScope)
+        val page = checkNotNull(PlaybackPage.from("https://jable.tv/videos/demo-123/"))
+        val initial = page.parse("<script>var hlsUrl='https://cdn.example/old.m3u8'</script>")
+        val selection = FormatSelection.CappedVideo(480)
+        val id = fixture.queue.submit(DownloadRequest(initial, selection))
+        val next = fixture.queue.submit(request("next"))
+        fixture.extractor.failure = SitePageClient.VerificationRequired()
+        fixture.runner.wake("service", 1)
+        runCurrent()
+        fixture.downloader.calls.single().fail(IOException("HTTP Error 403"))
+        runCurrent()
+        assertEquals(listOf(page.url), fixture.extractor.urls)
+        assertTrue(fixture.queue.get(id)!!.verificationRequired)
+        assertEquals(next, fixture.downloader.calls.last().id)
+        assertEquals(0, fixture.queue.retryAllFailed())
+        val verified = page.parse("<script>var hlsUrl='https://cdn.example/new.m3u8'</script>")
+        assertFalse(fixture.queue.retry(id, verified.copy(source = SourceContext(page.url, page.url + "other"))))
+        assertTrue(fixture.queue.retry(id, verified))
+        assertFalse(fixture.queue.retry(id, verified))
+        fixture.downloader.calls.last().succeed()
+        runCurrent()
+        val resumed = fixture.downloader.calls.last()
+        assertEquals(id, resumed.id)
+        assertEquals(selection, resumed.request.selection)
+        assertEquals(verified.sourceUrl, resumed.request.item.sourceUrl)
+        resumed.succeed()
+        runCurrent()
+        assertEquals(DownloadStatus.COMPLETED, fixture.queue.get(id)?.status)
+        assertFalse(fixture.queue.get(id)!!.verificationRequired)
     }
 
     @Test fun generalRequestDoesNotUsePageRefreshOn403() = runTest {

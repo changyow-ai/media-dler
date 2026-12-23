@@ -9,6 +9,7 @@ import com.changyow.mediadler.core.repo.MediaExtractor
 class QueuedRequestResolver(private val extractor: MediaExtractor) {
     suspend fun resolve(spec: QueuedSpec): DownloadRequest = when (spec) {
         is QueuedSpec.Resolved -> spec.request
+        is QueuedSpec.Playback -> DownloadRequest(extractor.extract(spec.url).getOrThrow().single(), spec.selection)
         is QueuedSpec.Page -> {
             val target = SpecialSources.episodeTarget(spec.page) ?: error("無法辨識影片來源，請重新選擇單集")
             val item = extractor.extract(target).getOrThrow().singleOrNull()?.takeIf(target::matchesVideo)

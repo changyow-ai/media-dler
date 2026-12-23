@@ -39,6 +39,7 @@ import kotlinx.serialization.json.Json
 
 @Serializable sealed interface QueuedSpec {
     @Serializable data class Page(val page: EpisodePage, val selection: FormatSelection) : QueuedSpec
+    @Serializable data class Playback(val url: String, val selection: FormatSelection) : QueuedSpec
     @Serializable data class Resolved(val request: DownloadRequest) : QueuedSpec
 }
 

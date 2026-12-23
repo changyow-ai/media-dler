@@ -8,6 +8,7 @@ import com.changyow.mediadler.core.model.DownloadPhase
 import com.changyow.mediadler.core.model.DownloadStatus
 import com.changyow.mediadler.core.model.EpisodeMetadata
 import com.changyow.mediadler.core.model.ItemInterruption
+import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.SourceKind
 import com.changyow.mediadler.core.model.isActive
 import com.changyow.mediadler.core.model.isTerminal
@@ -43,12 +44,12 @@ class HomeViewModel internal constructor(
             mergeHomeTasks(live, persisted)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    fun retry(id: String): Boolean = queue.retry(id)
+    fun retry(id: String, verified: MediaItem? = null): Boolean = queue.retry(id, verified)
     fun retryAllFailed(): Int = queue.retryAllFailed()
 
     // History-only records lack a recoverable request and cannot be retried by the queue.
     val retryableFailedCount: StateFlow<Int> = queue.tasks.map { live ->
-        live.count { it.status == DownloadStatus.FAILED }
+        live.count(DownloadTask::retryableFailure)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     fun cancel(id: String) = queue.cancel(id)

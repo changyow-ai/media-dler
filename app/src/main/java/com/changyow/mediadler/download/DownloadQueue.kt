@@ -2,6 +2,7 @@ package com.changyow.mediadler.download
 
 import com.changyow.mediadler.core.download.DownloadFailurePolicy
 import com.changyow.mediadler.core.extract.EpisodeTarget
+import com.changyow.mediadler.core.extract.PlaybackPage
 import com.changyow.mediadler.core.extract.SitePage
 import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.*
@@ -90,7 +91,14 @@ class DownloadQueue(
                 if (duplicate != null) { ids += duplicate; continue }
                 val id = UUID.randomUUID().toString()
                 if (key != null) active[key] = id
-                records += QueuedDownload(taskFor(id, position++, spec, target?.page), spec, adRemovalPolicy = adRemovalPolicy)
+                val task = taskFor(id, position++, spec, target?.page)
+                val preview = (spec as? QueuedSpec.Resolved)?.request?.takeIf {
+                    it.item.downloadTarget == DownloadTarget.DIRECT && PlaybackPage.from(task.sourceUrl)?.matches(task.pageUrl) == true
+                }
+                records += if (preview != null) {
+                    QueuedDownload(task, QueuedSpec.Playback(task.sourceUrl, preview.selection),
+                        resolvedRequest = preview, reuseResolvedRequest = true, adRemovalPolicy = adRemovalPolicy)
+                } else QueuedDownload(task, spec, adRemovalPolicy = adRemovalPolicy)
                 ids += id
             }
             records
@@ -110,7 +118,7 @@ class DownloadQueue(
                 resolvedRequest = next.resolvedRequest.takeIf { preferResolved || next.reuseResolvedRequest },
                 adRemovalPolicy = requireNotNull(next.adRemovalPolicy), skipAdAnalysis = next.task.skipAdAnalysis)
             records.map { if (it.task.id != next.task.id) it else it.copy(attempt = attempt, reuseResolvedRequest = false,
-                task = it.task.copy(status = if (it.spec is QueuedSpec.Page) DownloadStatus.EXTRACTING else DownloadStatus.DOWNLOADING,
+                task = it.task.copy(status = if (it.spec is QueuedSpec.Resolved) DownloadStatus.DOWNLOADING else DownloadStatus.EXTRACTING,
                     progress = if (next.reuseResolvedRequest) it.task.progress else -1f,
                     progressDetail = null, progressPhase = null, errorMessage = null)) }
         }
@@ -231,6 +239,7 @@ class DownloadQueue(
                             metadataOverride = metadata,
                         ))
                         is QueuedSpec.Resolved -> spec.copy(request = spec.request.copy(item = metadata.applyTo(spec.request.item)))
+                        is QueuedSpec.Playback -> error("一般影片不支援編輯劇集資料")
                     },
                     resolvedRequest = record.resolvedRequest?.let { it.copy(item = metadata.applyTo(it.item)) },
                 )
@@ -335,8 +344,9 @@ class DownloadQueue(
     fun setPreview(id: String, path: String) = mutate { records -> records.map {
         if (it.task.id == id) it.copy(task = it.task.copy(previewPath = path)) else it
     } }
-    fun fail(claim: DownloadClaim, message: String) = update(claim) {
-        it.copy(task = it.task.copy(status = DownloadStatus.FAILED, errorMessage = message, progressDetail = null, progressPhase = null))
+    fun fail(claim: DownloadClaim, message: String, verificationRequired: Boolean = false) = update(claim) {
+        it.copy(task = it.task.copy(status = DownloadStatus.FAILED, errorMessage = message,
+            verificationRequired = verificationRequired, progressDetail = null, progressPhase = null))
     }
 
     /** Cancellation retains resumable bytes; explicit deletion removes them after native exit. */
@@ -376,22 +386,27 @@ class DownloadQueue(
         } }
         if (delete) finishDeletion(claim.id)
     }
-    fun retry(id: String): Boolean = retryMatching {
+    fun retry(id: String, verified: MediaItem? = null): Boolean = retryMatching(verified) {
         it.id == id && it.status in setOf(DownloadStatus.FAILED, DownloadStatus.CANCELED)
     } > 0
 
     /** Reset the current failed set atomically; repeated taps cannot enqueue duplicates. */
-    fun retryAllFailed(): Int = retryMatching { it.status == DownloadStatus.FAILED }
+    fun retryAllFailed(): Int = retryMatching(matches = DownloadTask::retryableFailure)
 
-    private fun retryMatching(matches: (DownloadTask) -> Boolean): Int {
+    private fun retryMatching(verified: MediaItem? = null, matches: (DownloadTask) -> Boolean): Int {
         var retried = 0
         mutate { records -> records.map {
             if (it.deleteRequested || it.adRemovalPolicy == null || !matches(it.task)) it else {
+                val replacement = verified?.let { item ->
+                    val spec = it.spec as? QueuedSpec.Playback ?: return@map it
+                    if (!it.task.verificationRequired || PlaybackPage.from(spec.url)?.matches(item.source.pageUrl) != true) return@map it
+                    DownloadRequest(item.copy(source = item.source.copy(originalUrl = spec.url)), spec.selection)
+                }
                 retried++
                 // Invalidate before any worker can claim the manual retry with preferResolved.
-                it.copy(resolvedRequest = if (it.spec is QueuedSpec.Page) null else it.resolvedRequest,
-                    reuseResolvedRequest = false,
-                    task = it.task.copy(status = DownloadStatus.QUEUED, progress = -1f, errorMessage = null,
+                it.copy(resolvedRequest = if (it.spec is QueuedSpec.Resolved) it.resolvedRequest else replacement,
+                    reuseResolvedRequest = replacement != null,
+                    task = it.task.copy(status = DownloadStatus.QUEUED, progress = -1f, errorMessage = null, verificationRequired = false,
                     progressDetail = null, progressPhase = null, cancelRequested = false, queuePause = null, interruption = null))
             }
         } }
@@ -504,6 +519,13 @@ class DownloadQueue(
             adPolicyMigrationRequired = true))
     }
     private fun taskFor(id: String, position: Long, spec: QueuedSpec, target: SitePage?): DownloadTask {
+        if (spec is QueuedSpec.Playback) {
+            val page = requireNotNull(PlaybackPage.from(spec.url))
+            return DownloadTask(id = id, title = page.slug, sourceUrl = spec.url, pageUrl = page.url,
+                thumbnailUrl = null, formatLabel = labelFor(spec.selection), status = DownloadStatus.QUEUED,
+                progress = -1f, outputUri = null, mimeType = null, errorMessage = null,
+                createdAt = System.currentTimeMillis(), queuePosition = position)
+        }
         val page = (spec as? QueuedSpec.Page)?.page
         val request = (spec as? QueuedSpec.Resolved)?.request
         val item = request?.item

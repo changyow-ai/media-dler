@@ -4,6 +4,7 @@ import com.changyow.mediadler.core.download.DownloadFailurePolicy
 import com.changyow.mediadler.core.model.*
 import com.changyow.mediadler.core.repo.DownloadOutput
 import com.changyow.mediadler.core.repo.Downloader
+import com.changyow.mediadler.data.web.SitePageClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -343,7 +344,10 @@ class DownloadRunner(
                         attempt.pause = it
                         persisted { queue.pause(it, claim.id) }
                     }
-                    persisted { queue.fail(claim, DownloadFailurePolicy.sourceFailureMessage(error)) }
+                    persisted {
+                        queue.fail(claim, DownloadFailurePolicy.sourceFailureMessage(error),
+                            verificationRequired = claim.spec is QueuedSpec.Playback && error is SitePageClient.VerificationRequired)
+                    }
                     queue.get(claim.id)?.takeIf { it.status == DownloadStatus.FAILED }
                         ?.let { task -> notifySuspending { listener.onFailed(task, error) } }
                 }
@@ -379,8 +383,8 @@ class DownloadRunner(
             // A refreshed URL must establish its own checkpoint support.
             attempt.canResume = null
             ensureAttemptActive(claim)
-            if (claim.spec is QueuedSpec.Page) {
-                persisted { queue.extracting(claim, if (refresh == 0) null else "串流連結已失效，正在重新解析同一集") }
+            if (claim.spec !is QueuedSpec.Resolved) {
+                persisted { queue.extracting(claim, if (refresh == 0) null else "串流連結已失效，正在重新解析影片") }
                 changed(claim.id)
             }
             val request = (claim.resolvedRequest?.takeIf { refresh == 0 } ?: resolver.resolve(claim.spec))
@@ -399,7 +403,7 @@ class DownloadRunner(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (error is PersistenceFailure || refresh != 0 || claim.spec !is QueuedSpec.Page || !DownloadFailurePolicy.shouldRefresh(error)) throw error
+                if (error is PersistenceFailure || refresh != 0 || claim.spec is QueuedSpec.Resolved || !DownloadFailurePolicy.shouldRefresh(error)) throw error
             }
         }
         error("影片連結重新解析失敗")
