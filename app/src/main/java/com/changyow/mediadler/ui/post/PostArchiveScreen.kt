@@ -117,6 +117,9 @@ internal fun PostArchiveScreen() {
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) model.selectFolder(uri)
     }
+    val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.importZip(uri)
+    }
     val library = state.libraryIndex?.takeIf { it.treeUri == state.folder }
     val archiveRows = remember(state.archives, library) {
         val managed = state.archives.orEmpty()
@@ -146,13 +149,17 @@ internal fun PostArchiveScreen() {
         if (searchTerms.isEmpty()) archiveRows
         else {
             val local = archiveRows.filter { hits?.containsKey(it.location.key) == true || it.matches(searchTerms) }
-            val candidates = if (semantic.hits.isEmpty()) local else {
+            if (semantic.hits.isEmpty()) local else {
                 val byKey = archiveRows.associateBy { it.location.key }
                 val localKeys = local.mapTo(mutableSetOf()) { it.location.key }
                 val related = semantic.hits.filterNot { it.key in localKeys }.relatedPassages()
-                local + related.mapNotNull { hit -> byKey[hit.key]?.copy(passage = hit.text) }
+                val sources = local.mapNotNullTo(mutableSetOf()) { it.sourceUrl?.let(::postSourceKey) }
+                local + related.mapNotNull { hit ->
+                    val row = byKey[hit.key] ?: return@mapNotNull null
+                    if (row.sourceUrl != null && !sources.add(postSourceKey(row.sourceUrl))) null
+                    else row.copy(passage = hit.text)
+                }
             }
-            candidates.distinctBy { it.sourceUrl?.takeIf(::isWebLink)?.let(::postSourceKey) ?: it.location.key }
         }
     }
     val selectableKeys = remember(visibleArchives) {
@@ -202,6 +209,9 @@ internal fun PostArchiveScreen() {
                             if (postList == PostList.SAVED && selectableKeys.isNotEmpty() && !state.deleting) "選取貼文" to {
                                 focus.clearFocus()
                                 selectionMode = true
+                            } else null,
+                            if (postList == PostList.SAVED && !state.importing) "匯入貼文 ZIP" to {
+                                pickZip.launch(arrayOf("application/zip", "application/x-zip-compressed"))
                             } else null,
                             "重新掃描" to model::refresh,
                             "選擇備份資料夾" to { pickFolder.launch(state.folder) },
@@ -344,7 +354,7 @@ internal fun PostArchiveScreen() {
                     }
                 }
             }
-            if (loading || state.deleting || semantic.loading) {
+            if (loading || state.deleting || state.importing || semantic.loading) {
                 LinearProgressIndicator(Modifier.widthIn(max = 720.dp).fillMaxWidth())
             }
         }

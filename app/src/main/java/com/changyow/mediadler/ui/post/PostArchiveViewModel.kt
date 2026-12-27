@@ -18,6 +18,7 @@ import com.changyow.mediadler.download.PostBackupWorker
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 
 internal sealed interface ArchiveLocation {
     val key: String
@@ -51,10 +54,12 @@ internal data class PostArchiveState(
     val scanning: Boolean = false,
     val indexing: Boolean = false,
     val deleting: Boolean = false,
+    val importing: Boolean = false,
 )
 
 internal class PostArchiveViewModel(context: Context) : ViewModel() {
     private val container = context.applicationContext.appContainer
+    private val app = context.applicationContext
     private val library = PostArchiveLibrary(context.applicationContext)
     private val mutableState = MutableStateFlow(PostArchiveState(folder = library.selectedFolder()))
     val state = mutableState.asStateFlow()
@@ -108,6 +113,36 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
             throw cancelled
         } catch (_: Exception) {
             mutableMessages.emit("無法保留備份資料夾的讀取權限，請重新選擇")
+        }
+    }
+
+    fun importZip(uri: Uri) {
+        if (mutableState.value.importing) return
+        mutableState.update { it.copy(importing = true) }
+        viewModelScope.launch {
+            val message = try {
+                val added = withContext(Dispatchers.IO) {
+                    checkNotNull(app.contentResolver.openInputStream(uri)) { "無法開啟 ZIP" }
+                        .use { container.postArchives.importZip(it, app.cacheDir) }
+                }
+                loadManaged()
+                if (added) "已匯入貼文" else "這份備份已在收藏中"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: SerializationException) {
+                "無法辨識貼文備份清單"
+            } catch (error: IllegalArgumentException) {
+                error.message ?: "貼文備份格式錯誤"
+            } catch (error: IllegalStateException) {
+                error.message ?: "無法儲存貼文備份"
+            } catch (_: SecurityException) {
+                "無法讀取 ZIP，請重新選擇檔案"
+            } catch (_: IOException) {
+                "無法讀取完整備份，請檢查 ZIP 和儲存空間"
+            } finally {
+                mutableState.update { it.copy(importing = false) }
+            }
+            mutableMessages.emit(message)
         }
     }
 

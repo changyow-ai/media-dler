@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -39,21 +38,12 @@ import java.io.IOException
 @Composable
 internal fun PostTranslationDialog(
     post: SocialPost,
-    profile: ApiProfile?,
+    profile: ApiProfile,
     config: PostAiConfig,
     generate: suspend (ApiProfile, PostAiConfig, String, String) -> String,
     close: () -> Unit,
 ) {
-    if (profile == null) {
-        AlertDialog(
-            onDismissRequest = close,
-            title = { Text("翻譯整篇") },
-            text = { Text("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。") },
-            confirmButton = { TextButton(onClick = close) { Text("關閉") } },
-        )
-        return
-    }
-    val paragraphs = remember(post) { post.translationParagraphs() }
+    val paragraphs = remember(post) { post.readingParagraphs() }
     var excluded by remember { mutableStateOf(emptySet<Int>()) }
     val selected = remember(paragraphs, excluded) { paragraphs.filterNot { it.id in excluded } }
     val translated = remember { mutableStateMapOf<Int, String>() }

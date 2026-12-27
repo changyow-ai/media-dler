@@ -85,7 +85,7 @@ class PostTranslationPreviewTest {
                                     null
                                 },
                                 onDownload = {}, onTranscribe = {}, onClose = {},
-                                generateTranslation = { selected, ai, input, _ ->
+                                generateText = { selected, ai, input, _ ->
                                     check(selected == profile && ai == config && "private" !in input.lowercase())
                                     val batch = Json.parseToJsonElement(input).jsonObject
                                     when (requests.incrementAndGet()) {
@@ -124,10 +124,7 @@ class PostTranslationPreviewTest {
                 node("媒體 · 已選 1 / 2")
                 settings.update { it.copy(apiProfiles = it.apiProfiles + profile, postAi = config) }
                 click("加入備註")
-                val note = instrumentation.awaitPostNode("note") { it.isEditable }
-                check(note.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "private note")
-                }))
+                enterText("private note")
                 openTranslation()
                 node("送出")
                 check(requests.get() == 0)
@@ -175,6 +172,101 @@ class PostTranslationPreviewTest {
         } finally {
             settings.update { it.copy(apiProfiles = original.apiProfiles, postAi = original.postAi) }
         }
+    }
+
+    @Test fun askFromPreviewWithEvidenceAndHandleMissingAnswers() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
+        val settings = context.appContainer.settingsRepository
+        val original = settings.settings.first()
+        check(original.postProfile == null)
+        val requests = AtomicInteger()
+        val waiting = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        MediaDlerTheme {
+                            SocialPostShareSheet(
+                                platform = "X", sharedUrl = post.sourceUrl,
+                                loadQuality = { VideoQuality.BEST }, loadPost = { post },
+                                onSaveLater = { _, _ -> error("Unexpected save") },
+                                onBackup = { _, _, _, _ -> error("Unexpected backup") },
+                                onDownloadVideos = { _, _ -> error("Unexpected download") },
+                                onDownload = {}, onTranscribe = {}, onClose = {},
+                                generateText = { selected, ai, input, _ ->
+                                    check(selected == profile && ai == config && "private" !in input.lowercase())
+                                    check("https://" !in input)
+                                    val request = Json.parseToJsonElement(input).jsonObject
+                                    val paragraphs = request.getValue("paragraphs").jsonObject
+                                    check(paragraphs.size == 26)
+                                    check(paragraphs.getValue("1").jsonPrimitive.content == "The tide is low.")
+                                    check(paragraphs.getValue("3").jsonPrimitive.content == "A walk by the sea")
+                                    check(paragraphs.getValue("26").jsonPrimitive.content == "Mile 20.")
+                                    val n = requests.incrementAndGet()
+                                    check(request.getValue("question").jsonPrimitive.content == if (n < 4) "什麼鳥？" else "氣溫呢？")
+                                    when (n) {
+                                        1 -> try {
+                                            waiting.complete(Unit)
+                                            awaitCancellation()
+                                        } finally {
+                                            cancelled.complete(Unit)
+                                        }
+                                        2 -> """{"answer":"無效引用","paragraphs":[1,99]}"""
+                                        3 -> """{"answer":"蒼鷺。","paragraphs":[5]}"""
+                                        else -> """{"answer":null,"paragraphs":[]}"""
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                click("更多操作")
+                click("直接提問")
+                node("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。")
+                click("關閉")
+                settings.update { it.copy(apiProfiles = it.apiProfiles + profile, postAi = config) }
+                click("加入備註")
+                enterText("private note")
+                repeat(2) { attempt ->
+                    click("更多操作")
+                    click("直接提問")
+                    node("送出")
+                    enterText("什麼鳥？")
+                    check(requests.get() == attempt)
+                    click("送出")
+                    if (attempt == 0) {
+                        withTimeout(5_000) { waiting.await() }
+                        click("取消")
+                        withTimeout(5_000) { cancelled.await() }
+                    }
+                }
+                node("無法將回答對應到原文段落")
+                click("重試")
+                node("蒼鷺。")
+                node("原文第 5 段")
+                node("A heron steps out.")
+                screenshot("answer")
+                click("再問一題")
+                node("送出")
+                enterText("氣溫呢？")
+                click("送出")
+                node("原文資訊不足，無法回答這個問題。")
+                click("關閉")
+                node("儲存貼文")
+                check(requests.get() == 4)
+            }
+        } finally {
+            settings.update { it.copy(apiProfiles = original.apiProfiles, postAi = original.postAi) }
+        }
+    }
+
+    private suspend fun enterText(text: String) {
+        val field = instrumentation.awaitPostNode("text field") { it.isEditable }
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }))
+        instrumentation.awaitPostNode("entered text") { it.isEditable && it.text?.contains(text) == true }
     }
 
     private suspend fun openTranslation() {

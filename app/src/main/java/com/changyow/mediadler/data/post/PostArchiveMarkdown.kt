@@ -67,13 +67,15 @@ internal object PostArchiveMarkdown {
         text("來源：<${source.toASCIIString()}>\n\n")
     }
 
+    fun imagePrefix(media: PostArchiveMedia, index: Int) = "![圖片 $index](data:${media.mimeType};base64,"
+
     private suspend fun OutputStream.writeMedia(media: PostArchiveMedia, directory: File, index: Int) {
         if (media.isVideo) {
             text("[影片 $index](${media.relativePath})\n\n")
             return
         }
         val context = currentCoroutineContext()
-        text("![圖片 $index](data:${media.mimeType};base64,")
+        text(imagePrefix(media, index))
         val leaveOpen = object : FilterOutputStream(this) {
             override fun close() = flush()
             override fun write(bytes: ByteArray, offset: Int, count: Int) = out.write(bytes, offset, count)

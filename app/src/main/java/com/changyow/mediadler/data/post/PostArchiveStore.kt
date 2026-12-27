@@ -3,15 +3,12 @@ package com.changyow.mediadler.data.post
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.ytdlp.EngineInitializer
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.util.UUID
-import java.util.zip.Deflater
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -166,24 +163,34 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
             File(File(root, id), relativePath).takeIf(File::isFile)
         } else null
 
-    /** Export the Markdown and its relative video paths together. Images are in the Markdown. */
     suspend fun exportZip(id: String, output: OutputStream) = withContext(Dispatchers.IO) {
         mutations.withLock {
             val archive = if (ID.matches(id)) readArchive(File(root, id)) else null
             checkNotNull(archive) { "找不到貼文備份" }
-            val source = checkNotNull(markdownFile(id)) { "找不到貼文備份的 Markdown" }
-            ZipOutputStream(output.buffered()).use { zip ->
-                zip.copyFile(MARKDOWN_NAME, source)
-                if (archive.article != null) {
-                    val article = checkNotNull(articleMarkdownFile(id)) { "找不到文章的 Markdown" }
-                    zip.copyFile(POST_ARTICLE_MARKDOWN_NAME, article)
+            PostArchiveZip.write(archive, File(root, id), output)
+        }
+    }
+
+    suspend fun importZip(input: InputStream, cache: File): Boolean = withContext(Dispatchers.IO) {
+        check(root.mkdirs() || root.isDirectory) { "無法建立貼文備份資料夾" }
+        val staged = Files.createTempDirectory(cache.toPath(), "post-import-").toFile()
+        try {
+            val archive = PostArchiveZip.restore(input, staged)
+            File(staged, METADATA_NAME).writeText(json.encodeToString(archive))
+            mutations.withLock {
+                ensureActive()
+                val destination = File(root, archive.id)
+                val existing = readArchive(destination)
+                if (existing != null) {
+                    require(existing == archive) { "相同識別碼已有不同的貼文，已保留原本的收藏" }
+                    return@withLock false
                 }
-                zip.setLevel(Deflater.NO_COMPRESSION)
-                archive.media.filter(PostArchiveMedia::isVideo).forEach { media ->
-                    val file = checkNotNull(mediaFile(id, media.relativePath)) { "找不到貼文備份的影片" }
-                    zip.copyFile(media.relativePath, file)
-                }
+                check(!destination.exists() && staged.renameTo(destination)) { "無法儲存貼文備份" }
+                index = null
+                true
             }
+        } finally {
+            staged.deleteRecursively()
         }
     }
 
@@ -212,21 +219,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
         output.fd.sync()
     }
 
-    private suspend fun ZipOutputStream.copyFile(path: String, file: File) {
-        putNextEntry(ZipEntry(path))
-        file.inputStream().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val bytes = input.read(buffer)
-                if (bytes < 0) break
-                write(buffer, 0, bytes)
-            }
-        }
-        closeEntry()
-    }
-
-    private companion object {
+    internal companion object {
         const val MARKDOWN_NAME = "post.md"
         const val METADATA_NAME = "archive.json"
         val ID = Regex("[A-Za-z0-9_-]{1,128}")

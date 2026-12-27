@@ -83,7 +83,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private enum class PostAction { BACKUP, DOWNLOAD, SAVE_LATER }
-private enum class ReadingAction { SUMMARY, TRANSLATE }
+private enum class ReadingAction(val label: String) {
+    TRANSLATE("翻譯整篇"), ASK("直接提問"), SUMMARY("用 OpenAI 整理貼文")
+}
 
 @Composable
 internal fun SocialPostShareSheet(
@@ -96,7 +98,7 @@ internal fun SocialPostShareSheet(
     onDownloadVideos: suspend (SocialPost, VideoQuality) -> String?,
     onDownload: () -> Unit,
     onTranscribe: () -> Unit,
-    generateTranslation: suspend (ApiProfile, PostAiConfig, String, String) -> String = ApiClient::generateText,
+    generateText: suspend (ApiProfile, PostAiConfig, String, String) -> String = ApiClient::generateText,
     onClose: () -> Unit,
 ) {
     var note by rememberSaveable { mutableStateOf("") }
@@ -155,14 +157,20 @@ internal fun SocialPostShareSheet(
     playing?.let { video ->
         MediaPreviewDialog(Uri.parse(video.outputUri), video.title, isVideo = true, onDismiss = { playing = null })
     }
-    if (post != null) when (reading) {
-        ReadingAction.SUMMARY -> if (profile != null) {
-            PostSummaryDialog(post, profile, settings.postAi) { reading = null }
+    if (post != null) reading?.let { action ->
+        val close = { reading = null }
+        if (profile == null) {
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text(action.label) },
+                text = { Text("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。") },
+                confirmButton = { TextButton(onClick = close) { Text("關閉") } },
+            )
+        } else when (action) {
+            ReadingAction.SUMMARY -> PostSummaryDialog(post, profile, settings.postAi, close)
+            ReadingAction.TRANSLATE -> PostTranslationDialog(post, profile, settings.postAi, generateText, close)
+            ReadingAction.ASK -> PostQuestionDialog(post, profile, settings.postAi, generateText, close)
         }
-        ReadingAction.TRANSLATE -> PostTranslationDialog(post, profile, settings.postAi, generateTranslation) {
-            reading = null
-        }
-        null -> Unit
     }
     PickerDialog(onClose = { if (!busy) onClose() }) {
         LazyColumn(
@@ -312,8 +320,9 @@ internal fun SocialPostShareSheet(
                             })
                         }
                         if (post.text.isNotBlank() || post.article != null) {
-                            add("翻譯整篇" to { reading = ReadingAction.TRANSLATE })
-                            if (profile != null) add("用 OpenAI 整理貼文" to { reading = ReadingAction.SUMMARY })
+                            for (action in ReadingAction.entries) {
+                                if (action != ReadingAction.SUMMARY || profile != null) add(action.label to { reading = action })
+                            }
                         }
                         add("選擇其他下載格式" to onDownload)
                         if (post.media.none { it.kind == PostMediaKind.VIDEO }) add("轉文字" to onTranscribe)

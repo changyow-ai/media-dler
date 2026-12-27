@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -152,7 +154,8 @@ open class PostMarkdownActivity : ComponentActivity() {
         }
         val opened = document?.getOrNull()
         val asZip = opened?.let { it.articleTitle != null || it.attachments.any { item -> item.isVideo } } == true
-        val name = "social-post-${id.take(8)}"
+        val name = "social-post-$id"
+        var choosingFormat by remember { mutableStateOf(false) }
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -165,12 +168,24 @@ open class PostMarkdownActivity : ComponentActivity() {
                         if (opened != null && (opened.text.isNotBlank() || opened.articleTitle != null)) {
                             RelatedPostsButton { it is ArchiveLocation.Managed && it.id == id }
                         }
-                        TextButton(
-                            onClick = {
-                                if (asZip) exportZip.launch("$name.zip") else exportMarkdown.launch("$name.md")
-                            },
-                            enabled = document?.isSuccess == true && !exporting,
-                        ) { Text(if (exporting) "匯出中…" else if (asZip) "匯出 ZIP" else "匯出 Markdown") }
+                        Box {
+                            TextButton(
+                                onClick = {
+                                    if (asZip) exportZip.launch("$name.zip") else choosingFormat = true
+                                },
+                                enabled = opened != null && !exporting,
+                            ) { Text(if (exporting) "匯出中…" else if (asZip) "匯出 ZIP" else "匯出") }
+                            DropdownMenu(expanded = choosingFormat, onDismissRequest = { choosingFormat = false }) {
+                                DropdownMenuItem(text = { Text("匯出 ZIP") }, onClick = {
+                                    choosingFormat = false
+                                    exportZip.launch("$name.zip")
+                                })
+                                DropdownMenuItem(text = { Text("匯出 Markdown") }, onClick = {
+                                    choosingFormat = false
+                                    exportMarkdown.launch("$name.md")
+                                })
+                            }
+                        }
                         ShareBackupButton(name, asZip, messages, enabled = document?.isSuccess == true && !exporting) { output ->
                             if (asZip) store.exportZip(id, output)
                             else checkNotNull(store.markdownFile(id)) { "找不到貼文備份的 Markdown" }

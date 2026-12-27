@@ -12,9 +12,9 @@ import kotlinx.serialization.json.Json
 private const val BATCH_CHARS = 1800
 private const val BATCH_PARAGRAPHS = 40
 
-internal data class TranslationParagraph(val id: Int, val text: String, val isTitle: Boolean)
+internal data class PostParagraph(val id: Int, val text: String, val isTitle: Boolean)
 
-internal fun SocialPost.translationParagraphs(): List<TranslationParagraph> = buildList {
+internal fun SocialPost.readingParagraphs(): List<PostParagraph> = buildList {
     fun appendText(source: String, isTitle: Boolean = false) {
         for (line in source.lineSequence()) {
             var start = 0
@@ -26,7 +26,7 @@ internal fun SocialPost.translationParagraphs(): List<TranslationParagraph> = bu
                     else if (line[end - 1].isHighSurrogate()) end--
                 }
                 val text = line.substring(start, end).trim()
-                if (text.isNotEmpty()) add(TranslationParagraph(size + 1, text, isTitle))
+                if (text.isNotEmpty()) add(PostParagraph(size + 1, text, isTitle))
                 start = end
             }
         }
@@ -44,7 +44,7 @@ internal fun SocialPost.translationParagraphs(): List<TranslationParagraph> = bu
 private data class Translation(val id: Int, val text: String)
 
 internal suspend fun translatePost(
-    paragraphs: List<TranslationParagraph>,
+    paragraphs: List<PostParagraph>,
     translated: MutableMap<Int, String>,
     generate: suspend (String, String) -> String,
 ) {

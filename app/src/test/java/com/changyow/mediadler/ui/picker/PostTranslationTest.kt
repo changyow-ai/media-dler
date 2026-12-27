@@ -39,7 +39,7 @@ class PostTranslationTest {
                 ),
             )),
         )
-        val paragraphs = post.translationParagraphs().filterNot { it.id == 2 }
+        val paragraphs = post.readingParagraphs().filterNot { it.id == 2 }
         val translations = mutableMapOf<Int, String>()
         val response = JsonPrimitive("""[{"id":4,"text":"哈囉"},{"id":3,"text":"甲與乙"},{"id":5,"text":"你和我"},{"id":1,"text":"你好"}]""")
         server.start {
@@ -66,7 +66,7 @@ class PostTranslationTest {
     }
 
     @Test fun retriesOnlyMissingUnambiguousIdsAfterAnInterruptedSecondBatch() = runBlocking {
-        val paragraphs = SocialPost("url", "A".repeat(1799) + "\nTwo\nThree\nFour\nFive").translationParagraphs()
+        val paragraphs = SocialPost("url", "A".repeat(1799) + "\nTwo\nThree\nFour\nFive").readingParagraphs()
         val translations = mutableMapOf<Int, String>()
         assertFailsWith<IOException> {
             translatePost(paragraphs, translations) { input, _ ->
@@ -93,7 +93,7 @@ class PostTranslationTest {
 
     @Test fun aLongUnbrokenLineKeepsSupplementaryCharactersIntact() {
         val line = "A".repeat(1799) + "🐈" + "B".repeat(1700)
-        val paragraphs = SocialPost("url", line).translationParagraphs()
+        val paragraphs = SocialPost("url", line).readingParagraphs()
         assertTrue(paragraphs.size > 1)
         assertEquals(line, paragraphs.joinToString("") { it.text.encodeToByteArray().decodeToString() })
     }
