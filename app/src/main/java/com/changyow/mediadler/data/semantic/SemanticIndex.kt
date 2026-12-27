@@ -51,17 +51,86 @@ internal class SemanticIndex(
         complete: Boolean = true,
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): List<SemanticHit> {
-        val context = currentCoroutineContext()
         val queryVector = normalized(encode(query, true), dimensions)
-        val pending = passages.associateByTo(linkedMapOf(), SemanticPassage::digest)
         val scores = mutableMapOf<String, Float>()
-        fun score(digest: String, vector: FloatArray) {
-            var similarity = 0f
-            for (i in queryVector.indices) similarity += queryVector[i] * vector[i]
-            scores[digest] = similarity
+        index(passages, encode, complete, onProgress) { digest, vector ->
+            scores[digest] = queryVector.dot(vector)
         }
+        return ranked(passages, scores)
+    }
+
+    suspend fun related(key: String, passages: List<SemanticPassage>): List<SemanticHit>? {
+        if (!file.exists()) return null
+        val context = currentCoroutineContext()
+        val scores = mutableMapOf<String, Float>()
+        return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val otherModels = mutableSetOf<String>()
+            if (db.version > 0) {
+                db.rawQuery("SELECT owner FROM posts EXCEPT SELECT owner FROM posts WHERE version = ?", arrayOf(version)).use { rows ->
+                    while (rows.moveToNext()) otherModels += rows.getString(0)
+                }
+            }
+            if (key in otherModels) return null
+            val candidates = passages.filterNot { it.key == key || it.key in otherModels }
+            val wanted = candidates.mapTo(mutableSetOf(), SemanticPassage::digest)
+            val source = passages.filter { it.key == key }.distinctBy(SemanticPassage::digest).map { passage ->
+                context.ensureActive()
+                db.rawQuery("SELECT vector FROM vectors WHERE version = ? AND digest = ?", arrayOf(version, passage.digest)).use {
+                    if (!it.moveToFirst()) return null
+                    FloatArray(dimensions).also { vector -> ByteBuffer.wrap(it.getBlob(0)).asFloatBuffer().get(vector) }
+                }
+            }
+            require(source.isNotEmpty())
+            db.rawQuery("SELECT digest, vector FROM vectors WHERE version = ?", arrayOf(version)).use { rows ->
+                val vector = FloatArray(dimensions)
+                while (rows.moveToNext()) {
+                    context.ensureActive()
+                    val digest = rows.getString(0)
+                    if (digest !in wanted) continue
+                    ByteBuffer.wrap(rows.getBlob(1)).asFloatBuffer().get(vector)
+                    scores[digest] = source.maxOf { it.dot(vector) }
+                }
+            }
+            ranked(candidates, scores)
+        }
+    }
+
+    private fun indexedPosts(db: SQLiteDatabase): MutableSet<String> {
+        val keys = mutableSetOf<String>()
+        db.rawQuery("SELECT owner FROM posts WHERE version = ?", arrayOf(version)).use { rows ->
+            while (rows.moveToNext()) keys += rows.getString(0)
+        }
+        return keys
+    }
+
+    private fun FloatArray.dot(other: FloatArray): Float {
+        var similarity = 0f
+        for (i in indices) similarity += this[i] * other[i]
+        return similarity
+    }
+
+    private fun ranked(passages: List<SemanticPassage>, scores: Map<String, Float>): List<SemanticHit> =
+        passages.groupBy(SemanticPassage::key).mapNotNull { (key, candidates) ->
+            if (candidates.any { it.digest !in scores }) return@mapNotNull null
+            val best = candidates.maxBy { scores.getValue(it.digest) }
+            SemanticHit(key, best.text, scores.getValue(best.digest))
+        }.sortedByDescending(SemanticHit::score)
+
+    suspend fun index(
+        passages: List<SemanticPassage>,
+        encode: (String, Boolean) -> FloatArray,
+        complete: Boolean = false,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        score: (String, FloatArray) -> Unit = { _, _ -> },
+    ) {
+        val context = currentCoroutineContext()
+        val pending = passages.associateByTo(linkedMapOf(), SemanticPassage::digest)
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             db.execSQL("CREATE TABLE IF NOT EXISTS vectors (version TEXT, digest TEXT, vector BLOB, PRIMARY KEY(version, digest))")
+            if (db.version == 0) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS posts (version TEXT, owner TEXT, PRIMARY KEY(version, owner))")
+                db.version = 1
+            }
             val obsolete = mutableListOf<String>()
             db.rawQuery("SELECT digest, vector FROM vectors WHERE version = ?", arrayOf(version)).use { rows ->
                 val vector = FloatArray(dimensions)
@@ -94,11 +163,20 @@ internal class SemanticIndex(
                 context.ensureActive()
                 db.delete("vectors", "version = ? AND digest = ?", arrayOf(version, digest))
             }
+            val previous = indexedPosts(db)
+            val current = passages.mapTo(mutableSetOf(), SemanticPassage::key)
+            val additions = current - previous
+            val removals = if (complete) previous - current else emptySet()
+            if (additions.isEmpty() && removals.isEmpty()) return
+            db.beginTransaction()
+            try {
+                for (key in additions) db.execSQL("INSERT INTO posts VALUES (?, ?)", arrayOf(version, key))
+                for (key in removals) db.delete("posts", "version = ? AND owner = ?", arrayOf(version, key))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
-        return passages.groupBy(SemanticPassage::key).map { (key, candidates) ->
-            val best = candidates.maxBy { scores.getValue(it.digest) }
-            SemanticHit(key, best.text, scores.getValue(best.digest))
-        }.sortedByDescending(SemanticHit::score)
     }
 }
 

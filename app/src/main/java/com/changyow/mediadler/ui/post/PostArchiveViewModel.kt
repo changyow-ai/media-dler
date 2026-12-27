@@ -90,6 +90,15 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         loadLibrary()
     }
 
+    fun checkLibraryAccess() {
+        val folder = mutableState.value.folder ?: return
+        if (!library.canRead(folder)) {
+            libraryLoad?.cancel()
+            mutableState.update { it.copy(libraryIndex = PostArchiveLibraryIndex(folder, unavailable = true), scanning = false) }
+            indexRequests.tryEmit(mutableState.value)
+        }
+    }
+
     fun selectFolder(uri: Uri) = viewModelScope.launch {
         try {
             library.selectFolder(uri)
@@ -162,7 +171,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         val folder = mutableState.value.folder ?: return
         mutableState.update { it.copy(scanning = true) }
         libraryLoad = viewModelScope.launch {
-            val index = library.scan(folder)
+            val index = library.scan(folder, mutableState.value.libraryIndex)
             mutableState.update { it.copy(libraryIndex = index, scanning = false) }
             indexRequests.emit(mutableState.value)
         }

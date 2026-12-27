@@ -83,6 +83,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private enum class PostAction { BACKUP, DOWNLOAD, SAVE_LATER }
+private enum class ReadingAction { SUMMARY, TRANSLATE }
 
 @Composable
 internal fun SocialPostShareSheet(
@@ -95,6 +96,7 @@ internal fun SocialPostShareSheet(
     onDownloadVideos: suspend (SocialPost, VideoQuality) -> String?,
     onDownload: () -> Unit,
     onTranscribe: () -> Unit,
+    generateTranslation: suspend (ApiProfile, PostAiConfig, String, String) -> String = ApiClient::generateText,
     onClose: () -> Unit,
 ) {
     var note by rememberSaveable { mutableStateOf("") }
@@ -124,7 +126,7 @@ internal fun SocialPostShareSheet(
     val tasks by container.downloadQueue.tasks.collectAsStateWithLifecycle()
     val settings by container.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val post = result?.getOrNull()
-    var showSummary by remember(post) { mutableStateOf(false) }
+    var reading by remember(post) { mutableStateOf<ReadingAction?>(null) }
     val profile = settings.postProfile
     val sources = remember(post, sharedUrl) { setOfNotNull(sharedUrl, post?.sourceUrl) }
     val previous = remember(archives, sources) { archives.firstOrNull { it.sourceUrl in sources } }
@@ -153,8 +155,14 @@ internal fun SocialPostShareSheet(
     playing?.let { video ->
         MediaPreviewDialog(Uri.parse(video.outputUri), video.title, isVideo = true, onDismiss = { playing = null })
     }
-    if (showSummary && post != null && profile != null) {
-        PostSummaryDialog(post, profile, settings.postAi) { showSummary = false }
+    if (post != null) when (reading) {
+        ReadingAction.SUMMARY -> if (profile != null) {
+            PostSummaryDialog(post, profile, settings.postAi) { reading = null }
+        }
+        ReadingAction.TRANSLATE -> PostTranslationDialog(post, profile, settings.postAi, generateTranslation) {
+            reading = null
+        }
+        null -> Unit
     }
     PickerDialog(onClose = { if (!busy) onClose() }) {
         LazyColumn(
@@ -252,7 +260,8 @@ internal fun SocialPostShareSheet(
                             Icon(fallbackIcon, null, Modifier.size(48.dp))
                         }
                         Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        if (!isImage) PostVideoTranscriptButton(post, media, name, !busy, archives)
+                        if (isImage) PostImageTextButton(media, name, !busy)
+                        else PostVideoTranscriptButton(post, media, name, !busy, archives)
                     }
                 }
             }
@@ -302,8 +311,9 @@ internal fun SocialPostShareSheet(
                                 submit(PostAction.SAVE_LATER) { onSaveLater(post, lifetime) }
                             })
                         }
-                        if (profile != null && (post.text.isNotBlank() || post.article != null)) {
-                            add("用 OpenAI 整理貼文" to { showSummary = true })
+                        if (post.text.isNotBlank() || post.article != null) {
+                            add("翻譯整篇" to { reading = ReadingAction.TRANSLATE })
+                            if (profile != null) add("用 OpenAI 整理貼文" to { reading = ReadingAction.SUMMARY })
                         }
                         add("選擇其他下載格式" to onDownload)
                         if (post.media.none { it.kind == PostMediaKind.VIDEO }) add("轉文字" to onTranscribe)

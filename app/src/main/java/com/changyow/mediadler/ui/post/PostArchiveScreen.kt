@@ -57,6 +57,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -95,6 +97,7 @@ internal fun PostArchiveScreen() {
         initializer { PostArchiveViewModel(context.applicationContext) }
     })
     val state by model.state.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.checkLibraryAccess() }
     val messages = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -137,12 +140,12 @@ internal fun PostArchiveScreen() {
     val indexed by remember(model, searchTerms) {
         model.mediaIndex.hits(searchTerms).map { searchTerms to it }
     }.collectAsStateWithLifecycle(initialValue = null)
-    val mediaHits = indexed?.takeIf { it.first == searchTerms }?.second.orEmpty()
+    val hits = indexed?.takeIf { it.first == searchTerms }?.second
     val semantic by model.semantic.state.collectAsStateWithLifecycle()
-    val visibleArchives = remember(archiveRows, searchTerms, mediaHits, semantic.hits) {
+    val visibleArchives = remember(archiveRows, searchTerms, hits, semantic.hits) {
         if (searchTerms.isEmpty()) archiveRows
         else {
-            val local = archiveRows.filter { it.matches(searchTerms) || it.location.key in mediaHits }
+            val local = archiveRows.filter { hits?.containsKey(it.location.key) == true || it.matches(searchTerms) }
             val candidates = if (semantic.hits.isEmpty()) local else {
                 val byKey = archiveRows.associateBy { it.location.key }
                 val localKeys = local.mapTo(mutableSetOf()) { it.location.key }
@@ -163,7 +166,7 @@ internal fun PostArchiveScreen() {
     }
     val hasReadOnlyArchives = archiveRows.any { !it.location.canDelete }
     val loading = state.archives == null || state.scanning || state.folder != null && library == null ||
-        state.indexing && searchTerms.isNotEmpty()
+        (state.indexing || hits == null) && searchTerms.isNotEmpty()
 
     fun clearSelection() {
         selectedKeys = arrayListOf()
@@ -280,7 +283,7 @@ internal fun PostArchiveScreen() {
                     items(results, key = { it.location.key }) { archive ->
                         val location = archive.location
                         val source = archive.sourceUrl?.takeIf(::isWebLink)
-                        val hit = mediaHits[location.key]
+                        val hit = hits?.get(location.key)
                         PostArchiveRow(
                             archive = archive,
                             match = hit?.let { "${it.label} · ${it.snippet}" } ?: archive.passage?.let { "相關段落 · $it" },

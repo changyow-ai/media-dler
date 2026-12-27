@@ -1,0 +1,210 @@
+package com.changyow.mediadler
+
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.changyow.mediadler.core.model.ApiProfile
+import com.changyow.mediadler.core.model.ApiProvider
+import com.changyow.mediadler.core.model.PostAiConfig
+import com.changyow.mediadler.core.model.VideoQuality
+import com.changyow.mediadler.data.post.PostArticle
+import com.changyow.mediadler.data.post.PostArticleBlock
+import com.changyow.mediadler.data.post.PostMedia
+import com.changyow.mediadler.data.post.PostMediaKind
+import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.data.post.withMediaSelection
+import com.changyow.mediadler.ui.picker.SocialPostShareSheet
+import com.changyow.mediadler.ui.theme.MediaDlerTheme
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class PostTranslationPreviewTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val profile = ApiProfile("translation", "翻譯測試", ApiProvider.OPENAI, "https://example.invalid", "fixture")
+    private val config = PostAiConfig(profile.id, "fixture-model", "medium")
+    private val longParagraph = (1..40).joinToString(" ") { "A coastal path follows cliff $it." }
+    private val post = SocialPost(
+        "https://x.com/i/status/123456789", "The tide is low.\n\nDo not send.", "Private author",
+        listOf("first", "second").map { PostMedia("https://example.invalid/$it", PostMediaKind.VIDEO) },
+        PostArticle("https://x.com/i/article/98765", "A walk by the sea", buildList {
+            add(PostArticleBlock.Text("The tide is low."))
+            add(PostArticleBlock.Media("private media"))
+            add(PostArticleBlock.Text("A heron steps out."))
+            add(PostArticleBlock.Text(longParagraph))
+            for (mile in 1..20) add(PostArticleBlock.Text("Mile $mile."))
+        }),
+    )
+
+    @Test fun compareRetryAndCancelInTheSharePreview() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
+        val settings = context.appContainer.settingsRepository
+        val original = settings.settings.first()
+        check(original.postProfile == null)
+        val requests = AtomicInteger()
+        val waiting = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<Unit>()
+        val downloaded = CompletableDeferred<Unit>()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        MediaDlerTheme {
+                            SocialPostShareSheet(
+                                platform = "X", sharedUrl = post.sourceUrl,
+                                loadQuality = { VideoQuality.BEST }, loadPost = { post },
+                                onSaveLater = { _, _ -> error("Unexpected save") },
+                                onBackup = { source, note, selection, _ ->
+                                    check(note == "private note")
+                                    check(source.withMediaSelection(selection).media == post.media.drop(1))
+                                    saved.complete(Unit)
+                                    null
+                                },
+                                onDownloadVideos = { source, _ ->
+                                    check(source.media == post.media.drop(1))
+                                    downloaded.complete(Unit)
+                                    null
+                                },
+                                onDownload = {}, onTranscribe = {}, onClose = {},
+                                generateTranslation = { selected, ai, input, _ ->
+                                    check(selected == profile && ai == config && "private" !in input.lowercase())
+                                    val batch = Json.parseToJsonElement(input).jsonObject
+                                    when (requests.incrementAndGet()) {
+                                        1 -> {
+                                            waiting.complete(Unit)
+                                            try {
+                                                awaitCancellation()
+                                            } finally {
+                                                cancelled.complete(Unit)
+                                            }
+                                        }
+                                        2 -> {
+                                            check("2" !in batch && batch.size == 25)
+                                            check(batch.getValue("1") == batch.getValue("4"))
+                                            check(batch.getValue("3").jsonPrimitive.content == "A walk by the sea")
+                                            val lines = (7..26).map { """{"id":$it,"text":"海岸步道第 ${it - 6} 英里。"}""" }
+                                            """[{"id":4,"text":"潮水退了。"},{"id":3,"text":"海邊漫步"},
+                                                {"id":1,"text":"現在是低潮。"},{"id":99,"text":"不是原文"},
+                                                {"id":6,"text":"一條海岸小徑沿著峭壁延伸。"},${lines.joinToString()}]"""
+                                        }
+                                        else -> {
+                                            check(batch.keys == setOf("5"))
+                                            """[{"id":5,"text":"一隻蒼鷺踱了出來。"}]"""
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                click("影片 1")
+                node("媒體 · 已選 1 / 2")
+                openTranslation()
+                node("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。")
+                click("關閉")
+                node("媒體 · 已選 1 / 2")
+                settings.update { it.copy(apiProfiles = it.apiProfiles + profile, postAi = config) }
+                click("加入備註")
+                val note = instrumentation.awaitPostNode("note") { it.isEditable }
+                check(note.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "private note")
+                }))
+                openTranslation()
+                node("送出")
+                check(requests.get() == 0)
+                click("送出")
+                withTimeout(5_000) { waiting.await() }
+                node("0 / 26 段")
+                click("取消")
+                withTimeout(5_000) { cancelled.await() }
+                node("只下載影片")
+                openTranslation()
+                click("Do not send.")
+                node("已選 25 / 26 段")
+                click("送出")
+                node("補譯缺段")
+                node("現在是低潮。")
+                node("海邊漫步")
+                node("潮水退了。")
+                node("A heron steps out.")
+                screenshot("partial")
+                click("補譯缺段")
+                node("一隻蒼鷺踱了出來。")
+                node("25 / 25 段")
+                screenshot("complete")
+                val list = instrumentation.awaitPostNode("scroll") { it.isScrollable }
+                check(list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+                node("Mile 1.")
+                val anchor = paragraphBounds()
+                screenshot("scrolled")
+                click("只看原文")
+                node("顯示對照")
+                screenshot("original")
+                check(paragraphBounds() == anchor) { "原文位置 ${paragraphBounds()}，預期 $anchor" }
+                click("顯示對照")
+                node("只看原文")
+                check(paragraphBounds() == anchor) { "對照位置 ${paragraphBounds()}，預期 $anchor" }
+                check(requests.get() == 3)
+                click("關閉")
+                click("儲存貼文")
+                withTimeout(5_000) { saved.await() }
+                click("只下載影片")
+                withTimeout(5_000) { downloaded.await() }
+                click("更多操作")
+                node("用 OpenAI 整理貼文")
+            }
+        } finally {
+            settings.update { it.copy(apiProfiles = original.apiProfiles, postAi = original.postAi) }
+        }
+    }
+
+    private suspend fun openTranslation() {
+        click("更多操作")
+        click("翻譯整篇")
+    }
+
+    private suspend fun paragraphBounds(): Rect {
+        instrumentation.uiAutomation.waitForIdle(250, 5_000)
+        val paragraph = node(longParagraph)
+        check(paragraph.refresh())
+        return Rect().apply { paragraph.getBoundsInScreen(this) }
+    }
+
+    private suspend fun node(label: String) = instrumentation.awaitPostNode(label) {
+        it.text?.toString() == label || it.contentDescription?.toString() == label
+    }
+
+    private suspend fun click(label: String) {
+        val target = generateSequence(node(label)) { it.parent }.first { it.isEnabled && it.isClickable }
+        check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Cannot click $label" }
+    }
+
+    private suspend fun screenshot(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("translationScreenshots") != "true") return
+        delay(350)
+        val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        File(context.filesDir, "translation-$name.png").outputStream().use {
+            check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        image.recycle()
+    }
+}

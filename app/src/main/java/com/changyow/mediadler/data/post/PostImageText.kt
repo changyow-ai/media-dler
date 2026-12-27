@@ -8,8 +8,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
 
-internal class PostImageText(database: File) : Closeable {
-    private val db = SQLiteDatabase.openOrCreateDatabase(database, null)
+internal class PostImageText(private val db: SQLiteDatabase) : Closeable {
     private val ocr = LocalTextRecognizer()
     private val unused = mutableSetOf<String>()
 
@@ -56,8 +55,5 @@ internal class PostImageText(database: File) : Closeable {
         }
     }
 
-    override fun close() {
-        ocr.close()
-        db.close()
-    }
+    override fun close() = ocr.close()
 }

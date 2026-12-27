@@ -32,6 +32,7 @@ import com.changyow.mediadler.transcribe.TranscriptJob
 import com.changyow.mediadler.transcribe.TranscriptStatus
 import com.changyow.mediadler.transcribe.TranscriptionRoute
 import com.changyow.mediadler.transcribe.TranscriptionService
+import com.changyow.mediadler.ui.picker.ImageTextDialog
 import com.changyow.mediadler.ui.picker.LocalMediaSheet
 import com.changyow.mediadler.ui.picker.ShareSheet
 import com.changyow.mediadler.ui.picker.SocialPostShareSheet
@@ -52,6 +53,18 @@ open class ShareReceiverActivity : ComponentActivity() {
         // The exported share entry always retains the normal chooser. Only our
         // non-exported Activity may use the explicit in-app transcription shortcut.
         val directTranscribe = this is TaskTranscribeActivity && intent.getBooleanExtra(EXTRA_TRANSCRIBE_ONLY, false)
+
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            val image = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+            if (image?.scheme != "content" || image.authority.isNullOrBlank()) {
+                Toast.makeText(this, "無法讀取分享的圖片", Toast.LENGTH_SHORT).show()
+                finish()
+                return
+            }
+            setContent { MediaDlerTheme { ImageTextDialog(image) { finish() } } }
+            return
+        }
 
         // A shared local media file: ask what to do. Video → 轉文字 or 取出聲音; audio → 轉文字 only.
         val mediaStream = extractMediaStream(intent)

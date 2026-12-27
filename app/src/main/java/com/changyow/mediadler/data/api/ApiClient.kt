@@ -63,23 +63,23 @@ internal object ApiClient {
         }.toString().toRequestBody("application/json".toMediaType())
         val response = request(profile, "responses", body)
         if (response["status"] != JsonPrimitive("completed")) {
-            throw IOException("整理未完成，請稍後再試")
+            throw IOException("模型未完成回應，請稍後再試")
         }
-        fun malformed(): Nothing = throw IOException("無法辨識整理結果")
+        fun malformed(): Nothing = throw IOException("無法辨識模型回應")
         val output = response["output"] as? JsonArray ?: malformed()
         val parts = output.filterIsInstance<JsonObject>()
             .filter { it["type"] == JsonPrimitive("message") }
             .flatMap { it["content"] as? JsonArray ?: malformed() }
-        val summary = parts.joinToString("\n") { part ->
+        val result = parts.joinToString("\n") { part ->
             if (part !is JsonObject) malformed()
             when (part["type"]) {
-                JsonPrimitive("refusal") -> throw IOException("模型無法整理這份內容")
+                JsonPrimitive("refusal") -> throw IOException("模型無法處理這份內容")
                 JsonPrimitive("output_text") -> (part["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: malformed()
                 else -> malformed()
             }
         }.trim()
-        if (summary.isEmpty()) throw IOException("模型未回傳摘要")
-        return summary
+        if (result.isEmpty()) throw IOException("模型未回傳文字")
+        return result
     }
 
     suspend fun request(profile: ApiProfile, path: String, body: RequestBody? = null): JsonObject =

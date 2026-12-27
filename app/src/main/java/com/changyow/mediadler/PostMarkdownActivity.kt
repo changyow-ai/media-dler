@@ -52,7 +52,9 @@ import com.changyow.mediadler.data.post.readOwnedPostVideoNames
 import com.changyow.mediadler.data.post.readPostMarkdown
 import com.changyow.mediadler.data.post.toDocument
 import com.changyow.mediadler.data.storage.requireSafChildren
+import com.changyow.mediadler.ui.post.ArchiveLocation
 import com.changyow.mediadler.ui.post.PostMarkdownView
+import com.changyow.mediadler.ui.post.RelatedPostsButton
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import java.io.File
 import java.io.InputStream
@@ -160,6 +162,9 @@ open class PostMarkdownActivity : ComponentActivity() {
                     },
                     navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
                     actions = {
+                        if (opened != null && (opened.text.isNotBlank() || opened.articleTitle != null)) {
+                            RelatedPostsButton { it is ArchiveLocation.Managed && it.id == id }
+                        }
                         TextButton(
                             onClick = {
                                 if (asZip) exportZip.launch("$name.zip") else exportMarkdown.launch("$name.md")
@@ -249,6 +254,9 @@ open class PostMarkdownActivity : ComponentActivity() {
                     },
                     navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
                     actions = {
+                        if (parent != null && opened?.document?.sourceUrl != null) {
+                            RelatedPostsButton { it is ArchiveLocation.Library && it.document.markdownUri == markdown }
+                        }
                         if (missingVideo || (showingArticle && article?.isFailure == true)) {
                             TextButton(onClick = { pickFolder.launch(null) }) {
                                 Text(if (opened?.document?.articleTitle == null) "選擇影片資料夾" else "選擇備份資料夾")
