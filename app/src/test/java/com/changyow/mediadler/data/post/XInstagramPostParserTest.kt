@@ -1,6 +1,7 @@
 package com.changyow.mediadler.data.post
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,13 +42,13 @@ class XInstagramPostParserTest {
         val source = "https://x.com/i/status/20"
         val parsed = requireNotNull(parseXPost(html, source, "20"))
 
-        assertEquals("Original long post", parsed.post.text)
-        assertEquals("https://video.twimg.com/high.mp4", parsed.post.media.single().url)
+        assertEquals("Original long post", parsed.toSocialPost().text)
+        assertEquals("https://video.twimg.com/high.mp4", parsed.toSocialPost().media.single().url)
         assertTrue(parsed.complete)
         assertNull(parseXPost(html, source, "21"))
     }
 
-    @Test fun fxTwitterKeepsTheRequestedTextAndDetectsVideoInTheQuote() {
+    @Test fun fxTwitterKeepsTheRequestedTextWithoutImportingTheQuotedPost() {
         val response = requireNotNull(postJsonObject("""
             {"code":200,"status":{
                 "type":"status","provider":"twitter","id":"20",
@@ -55,26 +56,105 @@ class XInstagramPostParserTest {
                 "author":{"name":"Sam Lee","screen_name":"sam"},
                 "media":{},
                 "quote":{"id":"21","text":"Quoted post","author":{"screen_name":"other"},
-                         "media":{"videos":[{"type":"video"}]}}
+                         "media":{"videos":[{"type":"video","url":"https://video.twimg.com/other.mp4"}]}}
             }}
         """))
 
-        val post = requireNotNull(parseFxTwitterPost(response, "20"))
+        val post = requireNotNull(parseFxTwitterPost(response, "20")).toSocialPost()
         assertEquals("First\n\nLast https://example.org", post.text)
         assertEquals("Sam Lee (@sam)", post.author)
-        assertTrue(post.hasMedia)
+        assertTrue(post.media.isEmpty())
         assertNull(parseFxTwitterPost(response, "21"))
     }
 
-    @Test fun fxTwitterRejectsUnavailablePostsAndArticlePreviews() {
+    @Test fun fxTwitterRejectsUnavailablePostsAndRequiresFullArticleContent() {
         val fields = """"id":"20","provider":"twitter","text":"Preview","media":{}"""
         for (json in listOf(
             """{"code":503,"status":{"type":"status",$fields}}""",
             """{"code":200,"status":{"type":"tombstone",$fields}}""",
-            """{"code":200,"status":{"type":"status",$fields,"article":{"title":"Article"}}}""",
         )) {
             assertNull(parseFxTwitterPost(requireNotNull(postJsonObject(json)), "20"))
         }
+        val preview = """{"code":200,"status":{"type":"status",$fields,"article":{"title":"Article"}}}"""
+        val parsed = requireNotNull(parseFxTwitterPost(requireNotNull(postJsonObject(preview)), "20"))
+        assertFalse(parsed.complete)
+        assertNull(parsed.article)
+    }
+
+    @Test fun fxTwitterFollowsOnlyDirectSelfRepliesAndKeepsMixedMediaInOrder() {
+        val author = """"type":"status","provider":"twitter","author":{"id":"7"}"""
+        val root = """{$author,"id":"20","text":"","media":{"all":[
+            {"type":"video","url":"https://video.twimg.com/small.mp4","formats":[
+                {"url":"https://video.twimg.com/large.mp4?tag=1","bitrate":1200},
+                {"url":"https://other.example/invalid.mp4","bitrate":4000}]},
+            {"type":"photo","url":"https://pbs.twimg.com/media/pic.jpg?name=orig"}
+        ]}}"""
+        val response = requireNotNull(postJsonObject("""
+            {"code":200,"status":$root,"thread":[
+                {$author,"id":"19","text":"Earlier","media":{}},
+                $root,
+                {$author,"id":"22","replying_to":{"status":"21"},"text":"Last","media":{}},
+                {"type":"status","provider":"twitter","author":{"id":"8"},"id":"23",
+                    "replying_to":{"status":"20"},"text":"Reader","media":{}},
+                {$author,"id":"24","replying_to":{"status":"23"},"text":"Answer","media":{}},
+                {$author,"id":"21","replying_to":{"status":"20"},"text":"Next",
+                    "media":{"videos":[{"type":"gif","url":"https://video.twimg.com/loop.mp4"}]}}
+            ]}
+        """))
+        val post = requireNotNull(parseFxTwitterPost(response, "20")).toSocialPost()
+        assertEquals("Next\n\nLast", post.text)
+        assertEquals(listOf(
+            "https://video.twimg.com/large.mp4?tag=1",
+            "https://pbs.twimg.com/media/pic?format=jpg&name=orig",
+            "https://video.twimg.com/loop.mp4",
+        ), post.media.map(PostMedia::url))
+    }
+
+    @Test fun xMergesPartialCopiesAndKeepsAnEmbeddedArticleInASelfReply() {
+        val author = """"core":{"user_results":{"result":{"rest_id":"7"}}}"""
+        val html = """
+            <script type="application/json">{"rest_id":"20",$author,"details":{"full_text":"See https://t.co/link"},
+              "url_entities":[{"url":"https://t.co/link","expanded_url":"https://x.com/reader/article/90"}]}</script>
+            <script type="application/json">{"rest_id":"20",$author,
+              "media_entities2":[{"type":"photo","media_url_https":"https://pbs.twimg.com/media/root.png"}]}</script>
+            <script type="application/json">{"display_type":"SelfThread","tweet_results":{"result":{
+              "rest_id":"21",$author,"legacy":{"in_reply_to_status_id_str":"20","full_text":"Read on"},
+              "article":{"rest_id":"80","title":"Story","content_state":{"blocks":[{"text":"Full body"}]},
+                "cover_media_results":{"result":{"media_info":{"original_img_url":"https://pbs.twimg.com/media/cover.jpg"}}}}
+            }}}</script>
+        """.trimIndent()
+        val post = requireNotNull(parseXPost(html, "https://x.com/i/status/20", "20")).toSocialPost()
+        assertEquals("See https://x.com/reader/article/90\n\nRead on", post.text)
+        assertEquals("Story", post.article?.title)
+        assertEquals(PostArticleBlock.Text("Full body"), post.article?.blocks?.last())
+        assertEquals(listOf(
+            "https://pbs.twimg.com/media/root?format=png&name=orig",
+            "https://pbs.twimg.com/media/cover?format=jpg&name=orig",
+        ), post.media.map(PostMedia::url))
+    }
+
+    @Test fun xCombinesPartialThreadsAndUsesOneDirectVideoForTheSameAsset() {
+        val author = """"core":{"user_results":{"result":{"rest_id":"7"}}}"""
+        val html = """
+            <script type="application/json">{"rest_id":"20",$author,"details":{"full_text":"First"},
+              "media_entities2":[{"type":"video","video_info":{"variants":[
+                {"url":"https://video.twimg.com/ext_tw_video/77/pl/stream.m3u8"}]}}]}</script>
+            <script type="application/json">{"display_type":"SelfThread","tweet_results":{"result":{
+              "rest_id":"21",$author,"reply_to_results":{"rest_id":"20"},"details":{"full_text":"Second"}
+            }}}</script>
+        """.trimIndent()
+        val fx = requireNotNull(postJsonObject("""
+            {"code":200,"status":{"type":"status","provider":"twitter","author":{"id":"7"},"id":"20","text":"",
+             "media":{"videos":[{"type":"video","url":"https://video.twimg.com/ext_tw_video/77/vid/direct.mp4"}]}},
+             "thread":[{"type":"status","provider":"twitter","author":{"id":"7"},"id":"22","text":"Third",
+                "replying_to":{"status":"21"},"media":{}}]}
+        """))
+        val parsed = mergeXPosts(listOfNotNull(
+            parseXPost(html, "https://x.com/i/status/20", "20"), parseFxTwitterPost(fx, "20"),
+        ))
+        val post = requireNotNull(parsed).toSocialPost()
+        assertEquals("First\n\nSecond\n\nThird", post.text)
+        assertEquals("https://video.twimg.com/ext_tw_video/77/vid/direct.mp4", post.media.single().url)
     }
 
     @Test fun xFollowsOnlyConsecutiveSelfThreadPostsFromTheSharedPost() {
@@ -108,10 +188,10 @@ class XInstagramPostParserTest {
             ]}</script>
         """.trimIndent()
 
-        val post = requireNotNull(parseXPost(html, source, "20")).post
+        val post = requireNotNull(parseXPost(html, source, "20")).toSocialPost()
         assertEquals("First\n\nSecond\n\nThird", post.text)
         assertEquals("https://pbs.twimg.com/media/pic?format=jpg&name=orig", post.media.single().url)
-        assertEquals("Second\n\nThird", requireNotNull(parseXPost(html, "https://x.com/i/status/21", "21")).post.text)
+        assertEquals("Second\n\nThird", requireNotNull(parseXPost(html, "https://x.com/i/status/21", "21")).toSocialPost().text)
     }
 
     @Test fun xKeepsTheRootArticleAndFollowsRepliesThroughAnArticleLink() {
@@ -135,6 +215,6 @@ class XInstagramPostParserTest {
 
         val parsed = requireNotNull(parseXPost(html, "https://x.com/i/status/20", "20"))
         assertEquals("Original", parsed.article?.document?.title)
-        assertEquals("First\n\nSee https://x.com/i/article/81\n\nLast", parsed.post.text)
+        assertEquals("First\n\nSee https://x.com/i/article/81\n\nLast", parsed.toSocialPost().text)
     }
 }

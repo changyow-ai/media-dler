@@ -14,6 +14,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.YoutubeDLResponse
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -223,18 +224,39 @@ class EngineInitializer(private val application: Application) {
         executeFfmpeg(FfmpegPcm.arguments(input, output, startMs, endMs))
     }
 
-    internal suspend fun capVideoResolution(file: File, quality: VideoQuality, onResizing: () -> Unit = {}) {
-        val limit = quality.maxHeight ?: return
+    private fun videoShortSide(file: File): Int? {
         val extractor = MediaExtractor()
-        val resolution = try {
+        return try {
             extractor.setDataSource(file.absolutePath)
             val video = (0 until extractor.trackCount).asSequence().map(extractor::getTrackFormat)
                 .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
-            checkNotNull(video) { "無法讀取影片解析度" }
+                ?: return null
             minOf(video.getInteger(MediaFormat.KEY_WIDTH), video.getInteger(MediaFormat.KEY_HEIGHT))
+        } catch (_: IOException) {
+            null
         } finally {
             extractor.release()
         }
+    }
+
+    internal suspend fun requirePostVideo(file: File, remuxIfNeeded: Boolean) {
+        if (videoShortSide(file) != null) return
+        check(remuxIfNeeded) { "來源沒有可播放的 MP4 影片" }
+        val output = File.createTempFile(".remux-", ".mp4", file.parentFile)
+        try {
+            executeFfmpeg(listOf("-nostdin", "-v", "error", "-y", "-f", "mov", "-i", file.absolutePath,
+                "-map", "0:V:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart", output.absolutePath))
+            checkNotNull(videoShortSide(output)) { "來源沒有可播放的 MP4 影片" }
+            currentCoroutineContext().ensureActive()
+            Files.move(output.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            output.delete()
+        }
+    }
+
+    internal suspend fun capVideoResolution(file: File, quality: VideoQuality, onResizing: () -> Unit = {}) {
+        val limit = quality.maxHeight ?: return
+        val resolution = checkNotNull(videoShortSide(file)) { "無法讀取影片解析度" }
         if (resolution <= limit) return
         onResizing()
         val output = File.createTempFile(".quality-", ".mp4", file.parentFile)

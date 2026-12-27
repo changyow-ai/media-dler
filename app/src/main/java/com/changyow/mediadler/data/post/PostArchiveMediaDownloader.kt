@@ -1,7 +1,5 @@
 package com.changyow.mediadler.data.post
 
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import com.changyow.mediadler.core.download.FormatSelector
 import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.VideoQuality
@@ -10,7 +8,6 @@ import com.changyow.mediadler.data.ytdlp.EngineState
 import com.changyow.mediadler.util.MimeTypes
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
-import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Files
@@ -51,7 +48,7 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
             } else {
                 try {
                     download(media, destination)
-                    check(destination.isMp4Video()) { "來源沒有可播放的 MP4 影片" }
+                    requireVideo(destination, media)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (directError: Exception) {
@@ -141,28 +138,19 @@ internal class PostArchiveMediaDownloader(private val engine: EngineInitializer)
             }
             engine.executeDownload(request) { }
             val downloaded = File(working, "video.mp4")
-            check(downloaded.isMp4Video()) { "來源沒有可播放的 MP4 影片" }
+            requireVideo(downloaded, media)
             check(downloaded.renameTo(destination)) { "無法儲存貼文影片" }
         } finally {
             working.deleteRecursively()
         }
     }
 
-    private fun File.isMp4Video(): Boolean {
-        if (!isFile) return false
-        val brand = fileTypeBrand() ?: return false
-        if (brand in HEIF_BRANDS || brand in NON_VIDEO_BRANDS) return false
-        val extractor = MediaExtractor()
-        return try {
-            extractor.setDataSource(absolutePath)
-            (0 until extractor.trackCount).any { index ->
-                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-            }
-        } catch (_: IOException) {
-            false
-        } finally {
-            extractor.release()
+    private suspend fun requireVideo(file: File, media: PostMedia) {
+        val brand = file.fileTypeBrand()
+        check(brand != null && brand !in HEIF_BRANDS && brand !in NON_VIDEO_BRANDS) {
+            "來源沒有可播放的 MP4 影片"
         }
+        engine.requirePostVideo(file, remuxIfNeeded = xVideoUri(media.url) != null)
     }
 
     private fun File.fileTypeBrand(): String? = inputStream().use { input ->

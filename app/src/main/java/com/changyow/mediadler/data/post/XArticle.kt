@@ -26,11 +26,11 @@ internal fun parseXArticlePage(html: String, source: String, articleId: String?,
 
 internal fun parseXArticle(article: JsonObject, source: String): ParsedXArticle? {
     val title = article.postString("title")?.takeIf(String::isNotBlank) ?: return null
-    val content = article.postObject("content_state") ?: return null
+    val content = article.postObject("content_state") ?: article.postObject("content") ?: return null
     val blocks = content.postArray("blocks").filterIsInstance<JsonObject>()
     if (blocks.isEmpty()) return null
 
-    val entities = content.postArray("entity_map").filterIsInstance<JsonObject>().mapNotNull { entry ->
+    val entities = content.articleObjects("entity_map", "entityMap").mapNotNull { entry ->
         val key = entry.postString("key") ?: return@mapNotNull null
         entry.postObject("value")?.let { key to it }
     }.toMap()
@@ -40,23 +40,27 @@ internal fun parseXArticle(article: JsonObject, source: String): ParsedXArticle?
             val id = media.postString("media_id") ?: return@mapNotNull null
             xArticleMedia(media)?.let { id to it }
         }.toMap()
+    val cover = (article.postObject("cover_media_results")?.postObject("result") ?: article.postObject("cover_media"))
+        ?.let(::xArticleMedia)
     val attachments = linkedMapOf<String, PostMedia>()
     val markdown = buildList {
-        article.postObject("cover_media_results")?.postObject("result")?.let(::xArticleMedia)?.let { cover ->
+        if (cover != null) {
             attachments[cover.url] = cover
             add(PostArticleBlock.Media(cover.url))
         }
         for (block in blocks) {
-            val ranges = block.postArray("entity_ranges").filterIsInstance<JsonObject>()
+            val ranges = block.articleObjects("entity_ranges", "entityRanges")
             if (block.postString("type") == "atomic") {
                 for (range in ranges) {
                     val entity = entities[range.postString("key")] ?: continue
                     val data = entity.postObject("data")
                     when (entity.postString("type")) {
                         "MEDIA" -> {
-                            val items = data?.postArray("media_items").orEmpty()
-                            for (item in items.filterIsInstance<JsonObject>()) {
-                                val media = mediaById[item.postString("media_id")] ?: continue
+                            val items = data?.articleObjects("media_items", "mediaItems").orEmpty()
+                            if (items.isEmpty()) return null
+                            for (item in items) {
+                                val id = item.postString("media_id") ?: item.postString("mediaId")
+                                val media = mediaById[id] ?: return null
                                 attachments[media.url] = media
                                 add(PostArticleBlock.Media(media.url))
                             }
@@ -65,7 +69,7 @@ internal fun parseXArticle(article: JsonObject, source: String): ParsedXArticle?
                         "MARKDOWN" -> data?.postString("markdown")?.takeIf(String::isNotBlank)?.let {
                             add(PostArticleBlock.Text(it))
                         }
-                        "TWEET" -> data?.postString("tweet_id")?.takeIf(xId::matches)?.let {
+                        "TWEET" -> (data?.postString("tweet_id") ?: data?.postString("tweetId"))?.takeIf(xId::matches)?.let {
                             add(PostArticleBlock.Text("[X 貼文](https://x.com/i/status/$it)"))
                         }
                     }
@@ -99,9 +103,12 @@ internal fun parseXArticle(article: JsonObject, source: String): ParsedXArticle?
             add(PostArticleBlock.Text(prefix + body))
         }
     }
-    if (markdown.isEmpty()) return null
+    if (markdown.isEmpty() || cover != null && markdown.size == 1) return null
     return ParsedXArticle(PostArticle(source, title, markdown), attachments.values.toList())
 }
+
+private fun JsonObject.articleObjects(nativeKey: String, fxKey: String): List<JsonObject> =
+    postArray(nativeKey).ifEmpty { postArray(fxKey) }.filterIsInstance<JsonObject>()
 
 private fun xArticleMedia(media: JsonObject): PostMedia? {
     val info = media.postObject("media_info") ?: return null
@@ -111,5 +118,5 @@ private fun xArticleMedia(media: JsonObject): PostMedia? {
 
 private val articleMarkdownSpecial = Regex("""[\\`*_\[\]]""")
 
-private fun String.asArticleMarkdown(): String = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+internal fun String.asArticleMarkdown(): String = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     .replace(articleMarkdownSpecial) { "\\${it.value}" }

@@ -13,6 +13,7 @@ import com.changyow.mediadler.core.download.YtDlpProgressParser
 import com.changyow.mediadler.core.repo.DownloadOutput
 import com.changyow.mediadler.core.repo.Downloader
 import com.changyow.mediadler.core.repo.SettingsRepository
+import com.changyow.mediadler.data.post.xVideoUri
 import com.changyow.mediadler.data.storage.DownloadPublisher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -212,6 +213,7 @@ class YtDlpDownloader(
             cleaned.useForPublication(produced, { publisher.hasPublicationRecord(processId) }) { file ->
                 val selection = request.selection
                 if (selection is FormatSelection.PostVideo) {
+                    if (xVideoUri(request.item.sourceUrl) != null) engine.requirePostVideo(file, remuxIfNeeded = true)
                     engine.capVideoResolution(file, selection.quality) {
                         reportProgress(DownloadProgress(DownloadPhase.PROCESSING, detail = "正在調整影片畫質"))
                     }
