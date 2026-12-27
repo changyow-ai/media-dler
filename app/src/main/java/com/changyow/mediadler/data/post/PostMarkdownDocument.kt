@@ -30,7 +30,8 @@ internal data class PostMarkdownAttachment(val label: String, val uri: Uri?, val
 }
 
 internal fun PostArchive.toDocument(store: PostArchiveStore): PostMarkdownDocument {
-    val (videos, images) = mainMedia.partition(PostArchiveMedia::isVideo)
+    var images = 0
+    var videos = 0
     return PostMarkdownDocument(
         title = "貼文備份",
         text = text,
@@ -39,13 +40,13 @@ internal fun PostArchive.toDocument(store: PostArchiveStore): PostMarkdownDocume
         note = note,
         mediaWarning = mediaWarning,
         articleTitle = article?.title,
-        sections = images.mapIndexed { index, item ->
-            PostMarkdownAttachment("圖片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile))
-        } + videos.mapIndexed { index, item ->
-            PostMarkdownAttachment(
-                "影片 ${index + 1}", store.mediaFile(id, item.relativePath)?.let(Uri::fromFile),
-                item.relativePath.substringAfterLast('/'),
-            )
+        sections = mainMedia.map { item ->
+            val uri = store.mediaFile(id, item.relativePath)?.let(Uri::fromFile)
+            if (item.isVideo) {
+                PostMarkdownAttachment("影片 ${++videos}", uri, item.relativePath.substringAfterLast('/'))
+            } else {
+                PostMarkdownAttachment("圖片 ${++images}", uri)
+            }
         },
     )
 }
@@ -164,4 +165,7 @@ internal fun String.unescapePostMarkdown() = replace("&lt;", "<").replace("&gt;"
 internal val POST_VIDEO_LINK = Regex("""^\[(影片 \d+)\]\(media/(video-\d{2,}\.mp4)\)$""")
 internal val POST_INLINE_IMAGE = Regex("""^!\[(圖片 \d+)\]\(data:image/[a-zA-Z0-9.+-]+;base64,""")
 private val MARKDOWN_ESCAPE = Regex("""\\([\\`*_{}\[\]()#+.!|>~\-])""")
-internal val MEDIA_WARNING = Regex("""^> (?:\d+ 張圖片(?:、\d+ 部影片)?|\d+ 部影片)未能儲存，請重新分享貼文以重試。$""")
+private const val MEDIA_FAILURE =
+    """(?:\d+ 張圖片(?:、\d+ 部影片)?|\d+ 部影片)未能儲存(?:，請重新分享貼文以重試)?。"""
+private const val MEDIA_STATUS = """(?:\d+ 個附件未勾選。|$MEDIA_FAILURE|原文附件已變更，未補齊缺件。)"""
+internal val MEDIA_WARNING = Regex("""^> $MEDIA_STATUS(?: $MEDIA_STATUS){0,2}$""")

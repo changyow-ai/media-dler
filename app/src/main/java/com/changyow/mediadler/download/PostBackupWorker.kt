@@ -23,9 +23,9 @@ import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.R
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.model.VideoQuality
+import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.SocialPostPlatform
-import com.changyow.mediadler.data.post.withMediaSelection
 import java.util.UUID
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
@@ -42,22 +42,26 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         val selection: String?,
         val videoQuality: VideoQuality,
         val retryArchiveId: String? = null,
+        val repair: Boolean = false,
     )
 
     override suspend fun doWork(): Result {
         val backup = inputData.backupRequest() ?: return Result.failure()
+        if (backup.repair && backup.retryArchiveId == null) return Result.failure()
         val platform = SocialPostPlatform.fromUrl(backup.url) ?: return Result.failure()
         val container = applicationContext.appContainer
         val notificationId = id.hashCode()
         val archivesIntent = Intent(applicationContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_OPEN_POST_ARCHIVES, true)
-        val archiveId = backup.retryArchiveId ?: id.toString()
-        var saved = false
+        val jobId = id.toString()
+        val archiveId = backup.retryArchiveId ?: jobId
+        var publishing = false
 
         try {
             try {
-                val progress = notification(Notifications.CHANNEL_PROGRESS, "正在備份 ${platform.label} 貼文", archivesIntent)
+                val title = if (backup.repair) "正在補齊 ${platform.label} 貼文缺件" else "正在備份 ${platform.label} 貼文"
+                val progress = notification(Notifications.CHANNEL_PROGRESS, title, archivesIntent)
                     .setOngoing(true)
                     .setProgress(0, 0, true)
                     .build()
@@ -68,32 +72,45 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 // An ordinary worker can still complete inside its system-assigned window.
             }
 
-            val archive = container.postArchives.load(archiveId) ?: run {
-                if (backup.retryArchiveId != null) return Result.success()
-                setProgress(workDataOf(PLATFORM to platform.label))
-                val preview = previews.remove(id)?.takeIf { it.created.elapsedNow() < 1.minutes }
-                val post = preview?.post ?: container.postExtractors.getValue(platform).extract(backup.url)
-                container.postArchives.save(
-                    post.withMediaSelection(backup.selection), backup.note, archiveId, backup.videoQuality,
-                )
+            val existing = container.postArchives.load(archiveId)
+            val archive = when {
+                existing == null && backup.retryArchiveId != null -> return Result.success()
+                existing == null -> {
+                    setProgress(workDataOf(PLATFORM to platform.label))
+                    val preview = previews.remove(id)?.takeIf { it.created.elapsedNow() < 1.minutes }
+                    val post = preview?.post ?: container.postExtractors.getValue(platform).extract(backup.url)
+                    container.postArchives.save(post, backup.note, archiveId, backup.videoQuality, selection = backup.selection)
+                }
+                backup.repair && existing.canRepair && existing.repairJobId != jobId -> {
+                    setProgress(workDataOf(PLATFORM to platform.label, ARCHIVE_ID to archiveId, REPAIR to true))
+                    val post = container.postExtractors.getValue(platform).extract(existing.sourceUrl)
+                    container.postArchivePublisher.repair(archiveId, post, jobId)
+                }
+                else -> existing
             }
-            saved = true
-            setProgress(workDataOf(PLATFORM to platform.label, PUBLISHING to true))
+            publishing = true
+            setProgress(workDataOf(PLATFORM to platform.label, ARCHIVE_ID to archiveId, PUBLISHING to true))
             container.postArchivePublisher.publish(archive)
-            report(notificationId, "${platform.label} 貼文已備份", PostMarkdownActivity.intent(applicationContext, archiveId),
-                archive.mediaWarning)
+            val title = if (backup.repair) "${platform.label} 貼文備份已更新" else "${platform.label} 貼文已備份"
+            report(notificationId, title, PostMarkdownActivity.intent(applicationContext, archiveId), archive.mediaWarning)
             return Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (saved && container.postArchives.load(archiveId) == null) return Result.success()
+            val retryId = if (publishing) archiveId else backup.retryArchiveId
+            if (retryId != null && container.postArchives.load(retryId) == null) return Result.success()
             val message = error.localizedMessage?.take(400) ?: "無法讀取或儲存貼文"
-            val title = if (saved) "貼文已存於 App，無法寫入備份資料夾" else "${platform.label} 貼文備份失敗"
+            val title = when {
+                publishing -> "貼文已存於 App，無法寫入備份資料夾"
+                backup.repair -> "${platform.label} 貼文補件失敗"
+                else -> "${platform.label} 貼文備份失敗"
+            }
             report(notificationId, title, archivesIntent, message)
             val failure = Data.Builder().putAll(inputData)
                 .putString(FAILURE, message)
                 .putString(PLATFORM, platform.label)
-                .putString(ARCHIVE_ID, archiveId.takeIf { saved })
+                .putString(ARCHIVE_ID, retryId)
+                .putBoolean(REPAIR, backup.repair && !publishing)
                 .putString(VIDEO_QUALITY, backup.videoQuality.name)
                 .build()
             return Result.failure(failure)
@@ -133,6 +150,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
         const val PLATFORM = "postPlatform"
         const val SELECTION = "postMediaSelection"
         const val ARCHIVE_ID = "postArchiveId"
+        const val REPAIR = "postRepair"
         const val PUBLISHING = "postPublishing"
         const val VIDEO_QUALITY = "postVideoQuality"
         const val NOTE_LIMIT = 500
@@ -145,7 +163,20 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 selection = getString(SELECTION),
                 videoQuality = getString(VIDEO_QUALITY)?.let(VideoQuality::valueOf) ?: VideoQuality.BEST,
                 retryArchiveId = getString(ARCHIVE_ID),
+                repair = getBoolean(REPAIR, false),
             )
+        }
+
+        suspend fun repair(context: Context, archive: PostArchive): Boolean {
+            if (!archive.canRepair) return false
+            return enqueue(context, Request(
+                url = archive.sourceUrl,
+                note = null,
+                selection = null,
+                videoQuality = archive.videoQuality,
+                retryArchiveId = archive.id,
+                repair = true,
+            ))
         }
 
         suspend fun retry(context: Context, job: WorkInfo): Boolean {
@@ -172,12 +203,16 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                     NOTE to backup.note?.trim()?.take(NOTE_LIMIT),
                     SELECTION to backup.selection,
                     ARCHIVE_ID to backup.retryArchiveId,
+                    REPAIR to backup.repair,
                     VIDEO_QUALITY to backup.videoQuality.name,
                 ))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG)
                 .addTag(workName)
-                .apply { if (workName != originalName) addTag(originalTag) }
+                .apply {
+                    if (workName != originalName) addTag(originalTag)
+                    backup.retryArchiveId?.let { addTag("$ARCHIVE_ID:$it") }
+                }
                 .build()
             val manager = WorkManager.getInstance(context)
             scheduling.withLock {

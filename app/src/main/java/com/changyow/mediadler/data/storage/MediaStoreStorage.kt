@@ -34,7 +34,7 @@ class MediaStoreStorage(private val context: Context) {
             )?.use { rows ->
                 buildList<Uri> {
                     while (rows.moveToNext()) {
-                        if (pendingOnly && (rows.getInt(1) == 0 || rows.getString(2) != context.packageName)) continue
+                        if (rows.getInt(1) == 0 || rows.getString(2) != context.packageName) continue
                         add(ContentUris.withAppendedId(collection, rows.getLong(0)))
                     }
                 }
@@ -47,9 +47,9 @@ class MediaStoreStorage(private val context: Context) {
         val owned = resolver.query(includePending(recorded), columns, null, null, null)?.use { row ->
             if (!row.moveToFirst()) return true
             if (pendingOnly && row.getInt(2) == 0) return true
-            if (pendingOnly && row.getString(3) != context.packageName) return false
+            if (row.getString(3) != context.packageName) return false
             val name = row.getString(0)
-            (name == staging || name == artifact.displayName) &&
+            (name == staging && row.getInt(2) != 0 || artifact.copied && name == artifact.displayName) &&
                 row.getString(1)?.trimEnd('/') == relativePath(artifact).trimEnd('/')
         } ?: return false
         return owned && resolver.delete(recorded, null, null) == 1

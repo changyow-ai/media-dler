@@ -32,7 +32,7 @@ class SafStorage(private val context: Context) {
         val stagingName = stagingName(artifact)
         val owned = entries.firstOrNull { it.uri == recorded }
         val document = when {
-            owned != null -> owned.takeIf { it.name == stagingName || it.name == artifact.displayName }
+            owned != null -> owned.takeIf { it.name == stagingName || artifact.copied && it.name == artifact.displayName }
                 ?: return false
             artifact.published -> return true
             else -> {
@@ -43,13 +43,16 @@ class SafStorage(private val context: Context) {
                     val final = entries.filter { it.name == artifact.displayName }
                     if (final.isEmpty()) return true
                     val candidate = final.singleOrNull()?.takeUnless(SafChildDocument::isDirectory) ?: return false
-                    val bytes = checkNotNull(resolver.openInputStream(candidate.uri)).use { it.sha256() }
-                    if (!bytes.contentEquals(source.inputStream().use { it.sha256() })) return false
                     candidate
                 }
             }
         }
-        return !document.isDirectory && document.canDelete && DocumentsContract.deleteDocument(resolver, document.uri)
+        if (document.isDirectory || !document.canDelete) return false
+        if (!artifact.published && document.name == artifact.displayName) {
+            val bytes = checkNotNull(resolver.openInputStream(document.uri)).use { it.sha256() }
+            if (!bytes.contentEquals(source.inputStream().use { it.sha256() })) return false
+        }
+        return DocumentsContract.deleteDocument(resolver, document.uri)
     }
 
     internal val publicationTarget = object : PublicationTarget {
@@ -77,7 +80,7 @@ class SafStorage(private val context: Context) {
             }
             // The final name carries a task token because providers may change URI on rename.
             dir.findFile(artifact.displayName)?.let {
-                check(it.isFile && it.length() == artifact.size) { "SAF 輸出名稱衝突" }
+                check(artifact.postDigest == null && it.isFile && it.length() == artifact.size) { "SAF 輸出名稱衝突" }
                 return it.uri.toString()
             }
             val document = dir.createFile(artifact.mimeType, stagingName)
@@ -136,17 +139,6 @@ class SafStorage(private val context: Context) {
     private fun stagingName(artifact: CompletedArtifact): String =
         "media-dler-${artifact.token}.partial.${artifact.displayName.substringAfterLast('.', "bin")}"
 
-    private suspend fun InputStream.sha256(): ByteArray {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val count = read(buffer)
-            if (count < 0) return digest.digest()
-            digest.update(buffer, 0, count)
-        }
-    }
-
     internal fun requireWritableTree(treeUri: String?): DocumentFile {
         val tree = treeUri?.let(Uri::parse) ?: error("請先到設定選擇儲存資料夾後重試")
         val directory = DocumentFile.fromTreeUri(context, tree) ?: error("儲存資料夾無效，請到設定重新選擇")
@@ -183,4 +175,15 @@ class SafStorage(private val context: Context) {
             }
             doc.uri
         }
+}
+
+internal suspend fun InputStream.sha256(): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val count = read(buffer)
+        if (count < 0) return digest.digest()
+        digest.update(buffer, 0, count)
+    }
 }

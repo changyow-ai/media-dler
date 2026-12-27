@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.changyow.mediadler.data.post.POST_ARTICLE_MARKDOWN_NAME
 import com.changyow.mediadler.data.post.PostMarkdownDocument
+import com.changyow.mediadler.data.post.PublishedPostFiles
 import com.changyow.mediadler.data.post.readOwnedPostVideoNames
 import com.changyow.mediadler.data.post.readPostMarkdown
 import com.changyow.mediadler.data.post.toDocument
@@ -76,15 +77,24 @@ open class PostMarkdownActivity : ComponentActivity() {
         enableEdgeToEdge()
         val external = this is OpenPostMarkdownActivity
         val archiveId = if (external) null else intent.getStringExtra(ARCHIVE_ID)
+        val publishedId = if (external) null else intent.getStringExtra(PUBLISHED_ID)
         val markdown = intent.data?.takeIf { it.scheme == "content" && (!external || intent.action == Intent.ACTION_VIEW) }
         val parent = if (external) null else intent.getStringExtra(PARENT_URI)?.let(Uri::parse)
-        if (archiveId == null && markdown == null) {
+        if (archiveId == null && markdown == null && publishedId == null) {
             finish()
             return
         }
         setContent {
             MediaDlerTheme {
                 if (archiveId != null) ManagedArchive(archiveId)
+                else if (publishedId != null) {
+                    val result by produceState<Result<PublishedPostFiles>?>(null, publishedId) {
+                        value = readDocument { appContainer.postArchivePublisher.publishedFiles(publishedId) }
+                    }
+                    val files = result?.getOrNull()
+                    if (files == null) StatusContent(result?.exceptionOrNull()?.message)
+                    else ExternalDocument(files.markdown, null, files)
+                }
                 else if (markdown != null) ExternalDocument(markdown, parent)
             }
         }
@@ -189,7 +199,7 @@ open class PostMarkdownActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun ExternalDocument(markdown: Uri, parent: Uri?) {
+    private fun ExternalDocument(markdown: Uri, parent: Uri?, published: PublishedPostFiles? = null) {
         var selectedFolder by rememberSaveable(markdown) { mutableStateOf<Uri?>(null) }
         var showingArticle by rememberSaveable(markdown) { mutableStateOf(false) }
         var articleRequested by rememberSaveable(markdown) { mutableStateOf(false) }
@@ -212,6 +222,10 @@ open class PostMarkdownActivity : ComponentActivity() {
                 }
                 check(displayName?.endsWith(".md", ignoreCase = true) == true || intent.type in MARKDOWN_TYPES) { "無法辨識 Markdown 檔案" }
                 val name = displayName ?: "貼文備份.md"
+                if (published != null && selectedFolder == null) {
+                    val document = readExternalMarkdown(markdown, name, published.videos)
+                    return@readDocument ExternalPost(document, name, published.article, published.videos)
+                }
                 val folder = selectedFolder ?: parent
                 val children = folder?.let { runCatching { contentResolver.requireSafChildren(it) }.getOrDefault(emptyList()) }.orEmpty()
                 val siblings = children.takeIf { selectedFolder == null || it.any { item -> item.name == name && !item.isDirectory } }.orEmpty()
@@ -440,6 +454,7 @@ open class PostMarkdownActivity : ComponentActivity() {
 
     companion object {
         private const val ARCHIVE_ID = "archiveId"
+        private const val PUBLISHED_ID = "publishedId"
         private const val PARENT_URI = "postParentUri"
         private const val SHARE_CACHE_AGE_MS = 24 * 60 * 60 * 1000L
         private val UNSAFE_SHARE_FILENAME = Regex("""[\\/:*?\"<>|\p{Cc}]""")
@@ -448,6 +463,9 @@ open class PostMarkdownActivity : ComponentActivity() {
 
         fun intent(context: Context, id: String): Intent =
             Intent(context, PostMarkdownActivity::class.java).putExtra(ARCHIVE_ID, id)
+
+        internal fun publishedIntent(context: Context, id: String): Intent =
+            Intent(context, PostMarkdownActivity::class.java).putExtra(PUBLISHED_ID, id)
 
         fun documentIntent(context: Context, treeUri: Uri, parentUri: Uri, markdownUri: Uri): Intent {
             require(DocumentsContract.getTreeDocumentId(treeUri) == DocumentsContract.getTreeDocumentId(parentUri))

@@ -106,21 +106,23 @@ internal class PostArchiveLibrary(context: Context) {
                                 incomplete = true
                                 null
                             }
-                            if (header?.articleTitle != null) articleFolders += parentUri
+                            if (header == null || !header.isPostBackup) continue
+                            val managedId = header.ownedArchiveId(name, directoryName)
+                            if (name == "post.md" && header.articleTitle != null) articleFolders += parentUri
                             archives += IndexedPostArchive(
                                 markdownUri = uri,
                                 parentUri = parentUri,
                                 title = name.dropLast(3),
-                                text = header?.text.orEmpty(),
-                                articleTitle = header?.articleTitle,
-                                mediaWarning = header?.mediaWarning,
-                                author = header?.author,
-                                note = header?.note,
-                                sourceUrl = header?.sourceUrl,
+                                text = header.text,
+                                articleTitle = header.articleTitle,
+                                mediaWarning = header.mediaWarning,
+                                author = header.author,
+                                note = header.note,
+                                sourceUrl = header.sourceUrl,
                                 modifiedAt = if (modifiedColumn >= 0) cursor.getLong(modifiedColumn) else 0L,
-                                canDelete = permission.isWritePermission && flagsColumn >= 0 &&
+                                canDelete = managedId != null && permission.isWritePermission && flagsColumn >= 0 &&
                                     cursor.getInt(flagsColumn) and Document.FLAG_SUPPORTS_DELETE != 0,
-                                managedId = managedArchiveId(name, directoryName),
+                                managedId = managedId,
                             )
                         }
                     }
@@ -141,7 +143,7 @@ internal class PostArchiveLibrary(context: Context) {
     suspend fun delete(treeUri: Uri, archive: IndexedPostArchive): Boolean = withContext(Dispatchers.IO) {
         try {
             val permission = persistedAccess(treeUri)
-            if (selectedFolder() != treeUri || !archive.canDelete ||
+            if (selectedFolder() != treeUri || !archive.canDelete || archive.managedId == null ||
                 permission?.isReadPermission != true || !permission.isWritePermission
             ) return@withContext false
             val treeId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -152,13 +154,25 @@ internal class PostArchiveLibrary(context: Context) {
 
             val siblings = resolver.requireSafChildren(archive.parentUri)
             val markdown = siblings.firstOrNull { it.uri == archive.markdownUri } ?: return@withContext true
-            if (markdown.isDirectory || !markdown.canDelete || !markdown.name.endsWith(".md", ignoreCase = true)) {
+            if (markdown.isDirectory || !markdown.canDelete || markdown.name != "${archive.title}.md") {
                 return@withContext false
             }
-            val article = if (markdown.name == "post.md" && readIndexedArchiveHeader(
-                    checkNotNull(resolver.openInputStream(markdown.uri)), MAX_HEADER_CHARS,
-                ).articleTitle != null
-            ) siblings.singleOrNull { it.name == POST_ARTICLE_MARKDOWN_NAME && !it.isDirectory } else null
+            val header = readIndexedArchiveHeader(checkNotNull(resolver.openInputStream(markdown.uri)), MAX_HEADER_CHARS)
+            if (header.ownedArchiveId(markdown.name, folderName(archive.parentUri)) != archive.managedId ||
+                header.sourceUrl != archive.sourceUrl || header.author != archive.author || header.text != archive.text ||
+                header.note != archive.note || header.articleTitle != archive.articleTitle || header.mediaWarning != archive.mediaWarning
+            ) return@withContext false
+            if (markdown.name != "post.md") return@withContext DocumentsContract.deleteDocument(resolver, markdown.uri)
+            val article = header.articleTitle?.let { title ->
+                siblings.singleOrNull { it.name == POST_ARTICLE_MARKDOWN_NAME && !it.isDirectory }?.takeIf { file ->
+                    val linked = readIndexedArchiveHeader(checkNotNull(resolver.openInputStream(file.uri)), MAX_HEADER_CHARS)
+                    linked.articleHeading == title && siblings.none { sibling ->
+                        sibling != markdown && sibling != file && !sibling.isDirectory &&
+                            sibling.name.endsWith(".md", ignoreCase = true) &&
+                            referencedFiles(checkNotNull(resolver.openInputStream(sibling.uri)), setOf(file.name)).isNotEmpty()
+                    }
+                }
+            }
             if (article?.canDelete == false) return@withContext false
             val documents = listOfNotNull(markdown, article)
             val videos = documents.flatMapTo(mutableSetOf()) {
@@ -208,7 +222,7 @@ internal class PostArchiveLibrary(context: Context) {
     private companion object {
         const val FOLDER = "folder_uri"
         const val MAX_DOCUMENTS = 5_000
-        const val MAX_HEADER_CHARS = 64_000
+        const val MAX_HEADER_CHARS = 256_000
         const val MAX_INDEX_CHARS = 8_000_000
         val COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
@@ -220,6 +234,7 @@ private val managedArchiveSuffix = Regex(
 )
 
 internal fun managedArchiveId(name: String, directoryName: String?): String? {
+    if (!name.endsWith(".md")) return null
     val archiveName = if (name == "post.md") directoryName else name.dropLast(3)
     return archiveName?.let(managedArchiveSuffix::find)?.groupValues?.get(1)
 }
@@ -236,7 +251,7 @@ internal suspend fun readOwnedPostVideoNames(input: InputStream): Set<String> {
         if (!skipLine) {
             val value = line.toString().removeSuffix("\r")
             if (postMarkdownSourceLink(value)?.let(SocialPostPlatform::fromUrl) != null) isPostArchive = true
-            POST_VIDEO_LINK.matchEntire(value)?.let { names += it.groupValues[2] }
+            if (isPostArchive) POST_VIDEO_LINK.matchEntire(value)?.let { names += it.groupValues[2] }
         }
         line.clear()
         skipLine = false
@@ -256,12 +271,15 @@ internal suspend fun readOwnedPostVideoNames(input: InputStream): Set<String> {
         }
     }
     finishLine()
-    return if (isPostArchive) names else emptySet()
+    return names
 }
 
-internal suspend fun sharedPostVideoNames(input: InputStream, candidates: Set<String>): Set<String> {
+internal suspend fun sharedPostVideoNames(input: InputStream, candidates: Set<String>): Set<String> =
+    referencedFiles(input, candidates, prefix = "media/")
+
+private suspend fun referencedFiles(input: InputStream, candidates: Set<String>, prefix: String = ""): Set<String> {
     val context = currentCoroutineContext()
-    val remaining = candidates.associateWith { "media/$it" }.toMutableMap()
+    val remaining = candidates.associateWith { "$prefix$it" }.toMutableMap()
     val overlap = remaining.values.maxOfOrNull(String::length)?.minus(1) ?: 0
     val buffer = CharArray(4_096)
     var tail = ""
@@ -285,9 +303,18 @@ internal data class IndexedArchiveHeader(
     val sourceUrl: String?,
     val scannedCharacters: Int,
     val truncated: Boolean,
-    val articleTitle: String? = null,
-    val mediaWarning: String? = null,
-)
+    val articleTitle: String?,
+    val mediaWarning: String?,
+    val isPostBackup: Boolean,
+    val articleHeading: String?,
+) {
+    fun ownedArchiveId(name: String, directoryName: String?): String? {
+        if (!isPostBackup) return null
+        val id = managedArchiveId(name, directoryName) ?: return null
+        val title = if (name == "post.md") directoryName else name.removeSuffix(".md")
+        return id.takeIf { title == archiveDisplayName(id, author, text, articleTitle) }
+    }
+}
 
 /** Older and newer archives write their searchable content before any inline media. */
 internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): IndexedArchiveHeader {
@@ -299,6 +326,7 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
     var inNote = false
     var scanned = 0
     var complete = false
+    var hasMedia = false
     var articleTitle: String? = null
     var mediaWarning: String? = null
 
@@ -335,6 +363,7 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
                     val value = line.toString().removeSuffix("\r")
                     if (POST_VIDEO_LINK.matches(value)) {
                         line.clear()
+                        hasMedia = true
                         complete = true
                         break@read
                     }
@@ -344,6 +373,7 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
                     line.append(character)
                     if (character == ',' && POST_INLINE_IMAGE.matches(line)) {
                         line.clear()
+                        hasMedia = true
                         complete = true
                         break@read
                     }
@@ -352,9 +382,19 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
         }
     }
     if (line.isNotEmpty()) readLine(line.toString().removeSuffix("\r"))
+    val last = body.indexOfLast(String::isNotBlank)
+    val attributionAtEnd = last >= 0 && postMarkdownSourceLink(body[last]) != null
+    val separated = last > 0 && body[last - 1].isBlank()
+    val articleHeading = body.firstOrNull()?.takeIf {
+        it.startsWith("# ") && body.getOrNull(1) == "" &&
+            body.getOrNull(2)?.let(::postMarkdownSourceLink)?.let(XPostExtractor::isSupported) == true
+    }?.removePrefix("# ")?.unescapePostMarkdown()
     val (sourceUrl, author) = body.removePostAttribution()
+    val text = body.joinToString("\n", transform = String::trimEnd).trim().unescapePostMarkdown()
+    val hasContent = hasMedia || mediaWarning != null || articleTitle != null ||
+        (text.isNotBlank() && (author != null || separated || note.isNotEmpty()))
     return IndexedArchiveHeader(
-        text = body.joinToString("\n", transform = String::trimEnd).trim().unescapePostMarkdown(),
+        text = text,
         author = author,
         note = note.joinToString("\n").trim().takeIf(String::isNotEmpty)?.unescapePostMarkdown(),
         sourceUrl = sourceUrl,
@@ -362,5 +402,8 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
         truncated = !complete,
         articleTitle = articleTitle,
         mediaWarning = mediaWarning,
+        isPostBackup = complete && attributionAtEnd && hasContent &&
+            sourceUrl?.let(SocialPostPlatform::fromUrl) != null,
+        articleHeading = articleHeading,
     )
 }

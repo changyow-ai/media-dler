@@ -30,29 +30,62 @@ data class PostMedia(
 
 enum class PostMediaKind { IMAGE, VIDEO }
 
-internal fun SocialPost.mediaSelection(excluded: IntArray): String? =
-    if (excluded.isEmpty()) null else media.mapIndexed { index, item ->
+internal fun SocialPost.mediaSelection(excluded: IntArray): String =
+    media.mapIndexed { index, item ->
         val kind = if (item.kind == PostMediaKind.IMAGE) 'I' else 'V'
         if (index in excluded) kind.lowercaseChar() else kind
-    }.joinToString("") + ":" + mediaSelectionFingerprint()
+    }.joinToString("") + ":v2:" + postFingerprint()
 
-internal fun SocialPost.withMediaSelection(selection: String?): SocialPost {
-    if (selection == null) return this
+internal fun SocialPost.selectedAttachments(selection: String?): List<Boolean> {
+    if (selection == null) return List(media.size) { true }
     val choices = selection.substringBefore(':')
-    check(selection.substringAfter(':', "") == mediaSelectionFingerprint() && choices.length == media.size && media.indices.all { index ->
+    val fingerprint = selection.substringAfter(':', "")
+    val expected = if (fingerprint.startsWith("v2:")) "v2:" + postFingerprint()
+        else media.joinToString("\n") { it.url.substringBefore('?').substringBefore('#') }.fingerprint()
+    check(fingerprint == expected && choices.length == media.size && media.indices.all { index ->
         when (choices[index].uppercaseChar()) {
             'I' -> media[index].kind == PostMediaKind.IMAGE
             'V' -> media[index].kind == PostMediaKind.VIDEO
             else -> false
         }
     }) { "貼文的媒體已變更，請再次分享貼文以確認備份項目" }
-    return copy(media = media.filterIndexed { index, _ -> choices[index].isUpperCase() })
+    return choices.map(Char::isUpperCase)
 }
 
-private fun SocialPost.mediaSelectionFingerprint(): String {
-    // Ignore signed query strings. A changed asset path or order needs a fresh preview.
-    val assets = media.joinToString("\n") { it.url.substringBefore('?').substringBefore('#') }
-    val digest = MessageDigest.getInstance("SHA-256").digest(assets.toByteArray(Charsets.UTF_8))
+internal fun SocialPost.withMediaSelection(selection: String?): SocialPost {
+    val selected = selectedAttachments(selection)
+    return copy(media = media.filterIndexed { index, _ -> selected[index] })
+}
+
+private val temporaryParameters = setOf("signature", "sig", "token", "expires", "exp", "policy", "key-pair-id",
+    "oh", "oe", "stp", "efg", "ig_cache_key", "ccb", "edm")
+
+internal fun PostMedia.assetKey(): String {
+    val link = url.substringBefore('#')
+    val query = link.substringAfter('?', "").split('&').filterNot {
+        val name = it.substringBefore('=').lowercase()
+        name in temporaryParameters || name.startsWith("_nc_") || name.startsWith("x-amz-")
+    }
+    return "$kind:${link.substringBefore('?')}?${query.joinToString("&")}".fingerprint()
+}
+
+internal fun SocialPost.postFingerprint(): String = buildString {
+    appendLine(sourceUrl)
+    appendLine(text.fingerprint())
+    media.forEach { appendLine(it.assetKey()) }
+    article?.let {
+        appendLine(it.sourceUrl)
+        appendLine(it.title.fingerprint())
+        val keys = media.associate { item -> item.url to item.assetKey() }
+        for (block in it.blocks) when (block) {
+            is PostArticleBlock.Text -> appendLine("T" + block.markdown.fingerprint())
+            is PostArticleBlock.Media -> appendLine("M" + keys.getValue(block.url))
+        }
+    }
+}.fingerprint()
+
+private fun String.fingerprint(): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(toByteArray(Charsets.UTF_8))
     return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
 }
 

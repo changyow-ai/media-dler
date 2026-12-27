@@ -22,6 +22,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.PlayCircleOutline
@@ -34,6 +38,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -51,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +73,7 @@ import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.data.post.IndexedPostArchive
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArchiveMedia
+import com.changyow.mediadler.data.post.PostBackupLocation
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.isWebLink
 import com.changyow.mediadler.download.PostBackupWorker
@@ -105,19 +112,25 @@ internal fun PostArchiveScreen() {
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var pendingDeleteKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var removal by rememberSaveable { mutableStateOf(ArchiveRemoval.ALL) }
     val listState = rememberLazyListState()
     val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) model.selectFolder(uri)
     }
     val library = state.libraryIndex?.takeIf { it.treeUri == state.folder }
-    val archiveRows = remember(state.archives, library) {
+    val archiveRows = remember(state.archives, state.locations, library) {
         val managed = state.archives.orEmpty()
-        val managedIds = managed.map(PostArchive::id).toSet()
+        val tracked = managed.mapTo(mutableSetOf(), PostArchive::id)
+        val external = state.locations.mapNotNull { (id, location) ->
+            val document = location.external ?: return@mapNotNull null
+            if (!tracked.add(id)) return@mapNotNull null
+            document.toListItem(ArchiveLocation.Published(id, location.path, document.canDelete))
+        }
         val indexed = library?.let { index ->
-            index.archives.filterNot { it.managedId in managedIds }.map { it.toListItem(index.treeUri) }
+            index.archives.filterNot { it.managedId in tracked }.map { it.toListItem(ArchiveLocation.Library(index.treeUri, it)) }
         }.orEmpty()
-        (managed.map(PostArchive::toListItem) + indexed)
+        (managed.map { it.toListItem(state.locations[it.id]) } + external + indexed)
             .sortedWith(compareByDescending(ArchiveListItem::createdAt).thenBy { it.location.key })
     }
     val visibleJobs = remember(state.jobs, state.archives) {
@@ -131,15 +144,21 @@ internal fun PostArchiveScreen() {
     val visibleArchives = remember(archiveRows, searchTerms) {
         if (searchTerms.isEmpty()) archiveRows else archiveRows.filter { it.matches(searchTerms) }
     }
-    val selectableKeys = remember(visibleArchives) {
-        visibleArchives.filter { it.location.canDelete }.map { it.location.key }.toSet()
+    val selectableKeys = remember(visibleArchives, visibleJobs) {
+        val active = visibleJobs.filterNot { it.state.isFinished }
+        visibleArchives.mapNotNull { archive ->
+            val location = archive.location
+            val busy = location is ArchiveLocation.Tracked && active.any {
+                it.id.toString() == location.id || "${PostBackupWorker.ARCHIVE_ID}:${location.id}" in it.tags
+            }
+            location.key.takeIf { location.canDelete && !busy }
+        }.toSet()
     }
     val selectedSet = remember(selectedKeys, selectableKeys) { selectedKeys.intersect(selectableKeys) }
     val pendingDeleteSet = remember(pendingDeleteKeys) { pendingDeleteKeys.toHashSet() }
-    val deleteTargets = remember(visibleArchives, pendingDeleteSet) {
-        visibleArchives.filter { it.location.canDelete && it.location.key in pendingDeleteSet }
+    val deleteTargets = remember(visibleArchives, pendingDeleteSet, selectableKeys) {
+        visibleArchives.filter { it.location.key in selectableKeys && it.location.key in pendingDeleteSet }
     }
-    val hasReadOnlyArchives = archiveRows.any { !it.location.canDelete }
     val loading = state.archives == null || state.scanning || state.folder != null && library == null
 
     fun clearSelection() {
@@ -166,7 +185,12 @@ internal fun PostArchiveScreen() {
                         selectable = selectableKeys,
                         onSelectionChange = { selectedKeys = it },
                         onClose = ::clearSelection,
-                        onDelete = { pendingDeleteKeys = ArrayList(selectedSet) },
+                        onDelete = {
+                            pendingDeleteKeys = ArrayList(selectedSet)
+                            removal = if (visibleArchives.any { it.location.key in selectedSet && it.location.canRemoveLocal }) {
+                                ArchiveRemoval.LOCAL
+                            } else ArchiveRemoval.ALL
+                        },
                         deleteEnabled = !state.deleting,
                     )
                 } else {
@@ -178,7 +202,7 @@ internal fun PostArchiveScreen() {
                                 selectionMode = true
                             } else null,
                             "重新掃描" to model::refresh,
-                            "選擇備份資料夾" to { pickFolder.launch(state.folder) },
+                            "選擇外部掃描資料夾" to { pickFolder.launch(state.folder) },
                         ),
                     )
                     LibrarySearch(query, "搜尋貼文、作者或備註") {
@@ -198,17 +222,17 @@ internal fun PostArchiveScreen() {
                     contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    item(key = "locations") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            state.writeLocation?.let { Text("新備份寫入　$it", style = MaterialTheme.typography.bodyMedium) }
+                            Text("外部掃描　${state.folder?.lastPathSegment ?: "未選擇"}",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                     if (library?.unavailable == true) item(key = "library-unavailable") {
-                        Text("無法讀取備份資料夾，請重新選擇。", color = MaterialTheme.colorScheme.error)
+                        Text("無法讀取外部掃描資料夾，請重新選擇。", color = MaterialTheme.colorScheme.error)
                     } else if (library?.incomplete == true) item(key = "library-incomplete") {
                         Text("部分檔案內容未能加入搜尋。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (hasReadOnlyArchives) item(key = "library-read-only") {
-                        Text(
-                            "部分備份只能閱讀。若需要刪除，請重新選擇具有寫入權限的資料夾。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                     items(visibleJobs, key = { "job-${it.id}" }) { job ->
                         PostBackupStatus(job) {
@@ -234,6 +258,7 @@ internal fun PostArchiveScreen() {
                     items(visibleArchives, key = { it.location.key }) { archive ->
                         val location = archive.location
                         val source = archive.sourceUrl?.takeIf(::isWebLink)
+                        val editable = location.key in selectableKeys && !state.deleting
                         PostArchiveRow(
                             archive = archive,
                             dateLabel = archive.createdAt.takeIf { it > 0 }?.let { dateFormat.format(Date(it)) },
@@ -242,6 +267,7 @@ internal fun PostArchiveScreen() {
                             onOpen = {
                                 val intent = when (location) {
                                     is ArchiveLocation.Managed -> PostMarkdownActivity.intent(context, location.id)
+                                    is ArchiveLocation.Published -> PostMarkdownActivity.publishedIntent(context, location.id)
                                     is ArchiveLocation.Library -> PostMarkdownActivity.documentIntent(
                                         context, location.treeUri, location.document.parentUri, location.document.markdownUri,
                                     )
@@ -264,8 +290,12 @@ internal fun PostArchiveScreen() {
                             onChooseMedia = source?.takeIf { archive.platform != null }?.let { url ->
                                 { context.startActivity(ShareReceiverActivity.forLink(context, url)) }
                             },
-                            onSelect = if (location.canDelete && !state.deleting) ({ toggleSelection(archive) }) else null,
-                            onDelete = if (location.canDelete && !state.deleting) ({
+                            onRepair = if (editable && location is ArchiveLocation.Managed && location.archive.canRepair) ({
+                                model.repair(location.archive)
+                            }) else null,
+                            onSelect = if (editable) ({ toggleSelection(archive) }) else null,
+                            onDelete = if (editable) ({ action ->
+                                removal = action
                                 pendingDeleteKeys = arrayListOf(location.key)
                             }) else null,
                             onCopySource = source?.let { uri ->
@@ -308,22 +338,77 @@ internal fun PostArchiveScreen() {
         MediaPreviewDialog(uri, previewTitle, isVideo = true, onDismiss = { previewUri = null })
     }
     if (deleteTargets.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { pendingDeleteKeys = arrayListOf() },
-            title = { Text("刪除 ${deleteTargets.size} 則貼文備份？") },
-            text = { Text("會一併刪除這些備份的 Markdown、圖片與影片檔案。") },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteKeys = arrayListOf() }) { Text("取消") }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    model.delete(deleteTargets.map { it.location })
-                    pendingDeleteKeys = arrayListOf()
-                    clearSelection()
-                }) { Text("刪除檔案") }
+        ArchiveRemovalDialog(
+            deleteTargets, removal, selectionMode,
+            onScopeChange = { removal = it },
+            onDismiss = { pendingDeleteKeys = arrayListOf() },
+            onConfirm = { locations ->
+                model.delete(locations, removal)
+                pendingDeleteKeys = arrayListOf()
+                clearSelection()
             },
         )
     }
+}
+
+@Composable
+private fun ArchiveRemovalDialog(
+    rows: List<ArchiveListItem>,
+    scope: ArchiveRemoval,
+    selectionMode: Boolean,
+    onScopeChange: (ArchiveRemoval) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (List<ArchiveLocation>) -> Unit,
+) {
+    val locations = rows.map(ArchiveListItem::location)
+    val local = locations.filterIsInstance<ArchiveLocation.Managed>().filter(ArchiveLocation::canRemoveLocal)
+    val targets = if (scope == ArchiveRemoval.LOCAL) local else locations
+    val paths = targets.mapNotNull(ArchiveLocation::path).groupingBy { it }.eachCount()
+    val appCount = targets.count { it is ArchiveLocation.Managed }
+    val chooseScope = selectionMode && local.isNotEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (chooseScope) "已選取 ${rows.size} 則備份" else "${scope.label}？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.singleOrNull()?.let { Text(it.title, style = MaterialTheme.typography.titleMedium) }
+                if (chooseScope) {
+                    Column(Modifier.selectableGroup()) {
+                        ArchiveRemoval.entries.forEach { action ->
+                            Row(
+                                Modifier.fillMaxWidth().selectable(
+                                    selected = action == scope, onClick = { onScopeChange(action) }, role = Role.RadioButton,
+                                ).padding(vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                RadioButton(selected = action == scope, onClick = null)
+                                Text(action.label)
+                            }
+                        }
+                    }
+                }
+                if (scope == ArchiveRemoval.LOCAL) {
+                    Text("只移除 App 內的 $appCount 則副本。外部 Markdown、圖片與影片都會保留。")
+                    val repairable = local.count { it.archive.canRepair }
+                    if (repairable > 0) {
+                        Text("其中 $repairable 則仍有缺件，移除後將無法補齊。", color = MaterialTheme.colorScheme.error)
+                    }
+                    if (local.size < rows.size) Text("另 ${rows.size - local.size} 則沒有可安全移除的副本，維持原狀。")
+                } else {
+                    Text("將永久刪除所選備份的 Markdown、圖片與影片。", color = MaterialTheme.colorScheme.error)
+                    Text("App 內 $appCount 則，外部 ${paths.values.sum()} 則")
+                }
+                paths.forEach { (path, count) -> Text("$path（$count 則）") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(targets) }, enabled = targets.isNotEmpty()) {
+                Text(scope.label, color = MaterialTheme.colorScheme.error)
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -336,8 +421,9 @@ private fun PostArchiveRow(
     onOpen: () -> Unit,
     onPlayVideo: ((Int) -> Unit)?,
     onChooseMedia: (() -> Unit)?,
+    onRepair: (() -> Unit)?,
     onSelect: (() -> Unit)?,
-    onDelete: (() -> Unit)?,
+    onDelete: ((ArchiveRemoval) -> Unit)?,
     onCopySource: (() -> Unit)?,
     onOpenSource: (() -> Unit)?,
     onShareSource: (() -> Unit)?,
@@ -348,7 +434,8 @@ private fun PostArchiveRow(
         onOpenSource?.let { "開啟原始網頁" to it },
         onShareSource?.let { "分享原始連結" to it },
         onSelect?.let { "選取貼文" to it },
-        onDelete?.let { "刪除貼文備份" to it },
+        onDelete?.takeIf { archive.location.canRemoveLocal }?.let { ArchiveRemoval.LOCAL.label to { it(ArchiveRemoval.LOCAL) } },
+        onDelete?.let { ArchiveRemoval.ALL.label to { it(ArchiveRemoval.ALL) } },
     )
     val author = archive.author?.takeIf(String::isNotBlank)
     val metadata = listOfNotNull(
@@ -378,6 +465,11 @@ private fun PostArchiveRow(
                 if (metadata.isNotEmpty()) {
                     Text(metadata, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
+                Text(
+                    archive.storageLabel,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (archive.text.isNotBlank()) {
                     Text(
                         archive.text,
@@ -396,7 +488,10 @@ private fun PostArchiveRow(
                     }
                 }
                 archive.mediaWarning?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
+                if (!selectionMode && onRepair != null) {
+                    TextButton(onClick = onRepair) { Text("補齊缺件") }
                 }
                 if (!selectionMode && onPlayVideo != null) {
                     val count = archive.videos.size
@@ -441,19 +536,27 @@ private data class ArchiveListItem(
     val searchFileName: String? = null,
 ) {
     val title: String get() = articleTitle ?: author?.takeIf(String::isNotBlank) ?: platform ?: "貼文"
+    val storageLabel: String get() = when (location) {
+        is ArchiveLocation.Managed -> when {
+            location.backup == null -> "僅存於 App"
+            location.backup.published -> "App 內及 ${location.backup.path}"
+            else -> "App 內 · 外部寫入未完成　${location.backup.path}"
+        }
+        else -> if (location.canDelete) "僅外部　${location.path}" else "外部唯讀　${location.path}"
+    }
 
     fun matches(terms: List<String>): Boolean =
         matchesSearch(terms, text, articleTitle, author, note, sourceUrl, platform, searchFileName)
 }
 
-private fun PostArchive.toListItem(): ArchiveListItem = ArchiveListItem(
-    ArchiveLocation.Managed(id), text, author, note, sourceUrl,
+private fun PostArchive.toListItem(backup: PostBackupLocation?): ArchiveListItem = ArchiveListItem(
+    ArchiveLocation.Managed(this, backup), text, author, note, sourceUrl,
     SocialPostPlatform.fromUrl(sourceUrl)?.label, createdAt, article?.title, mediaWarning,
     videos = media.filter(PostArchiveMedia::isVideo),
 )
 
-private fun IndexedPostArchive.toListItem(treeUri: Uri): ArchiveListItem = ArchiveListItem(
-    ArchiveLocation.Library(treeUri, this), text, author, note, sourceUrl,
+private fun IndexedPostArchive.toListItem(location: ArchiveLocation): ArchiveListItem = ArchiveListItem(
+    location, text, author, note, sourceUrl,
     sourceUrl?.let { SocialPostPlatform.fromUrl(it)?.label }, modifiedAt, articleTitle, mediaWarning, searchFileName = title,
 )
 
@@ -462,13 +565,16 @@ private fun PostBackupStatus(job: WorkInfo, onRetry: () -> Unit) {
     val failed = job.state == WorkInfo.State.FAILED
     val details = if (failed) job.outputData else job.progress
     val platform = details.getString(PostBackupWorker.PLATFORM)?.let { "$it " }.orEmpty()
+    val repairing = details.getBoolean(PostBackupWorker.REPAIR, false)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (job.state) {
                 WorkInfo.State.FAILED -> {
-                    val title = if (details.getString(PostBackupWorker.ARCHIVE_ID) != null) {
-                        "已存於 App，無法寫入備份資料夾"
-                    } else "${platform}貼文備份失敗"
+                    val title = when {
+                        repairing -> "${platform}貼文補件失敗"
+                        details.getString(PostBackupWorker.ARCHIVE_ID) != null -> "已存於 App，無法寫入外部備份"
+                        else -> "${platform}貼文備份失敗"
+                    }
                     Text(title, style = MaterialTheme.typography.titleMedium)
                     val url = details.getString(PostBackupWorker.URL)
                     if (url != null) {
@@ -476,13 +582,15 @@ private fun PostBackupStatus(job: WorkInfo, onRetry: () -> Unit) {
                     }
                     details.getString(PostBackupWorker.FAILURE)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (url != null) {
-                        TextButton(onClick = onRetry) { Text("重試") }
+                        TextButton(onClick = onRetry) { Text(if (repairing) "重試補件" else "重試") }
                     }
                 }
                 WorkInfo.State.RUNNING -> {
-                    val title = if (details.getBoolean(PostBackupWorker.PUBLISHING, false)) {
-                        "正在寫入備份資料夾"
-                    } else "正在備份 ${platform}貼文"
+                    val title = when {
+                        repairing -> "正在補齊 ${platform}貼文缺件"
+                        details.getBoolean(PostBackupWorker.PUBLISHING, false) -> "正在寫入外部備份"
+                        else -> "正在備份 ${platform}貼文"
+                    }
                     Text(title, style = MaterialTheme.typography.titleMedium)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }

@@ -94,7 +94,7 @@ class AppContainer(private val application: Application, isAppForeground: () -> 
     private val postArchiveRoot = File(application.filesDir, "post-archives").canonicalFile
     val postArchives = PostArchiveStore(postArchiveRoot, engine)
     internal val postArchivePublisher = PostArchivePublisher(
-        settingsRepository, mediaStoreStorage, safStorage, postArchiveRoot, postArchives,
+        application, settingsRepository, mediaStoreStorage, safStorage, postArchiveRoot, postArchives,
     )
     internal val postExtractors = mapOf(
         SocialPostPlatform.THREADS to ThreadsPostExtractor(threads = threads),

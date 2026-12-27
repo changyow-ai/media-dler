@@ -5,6 +5,7 @@ import com.changyow.mediadler.data.ytdlp.EngineInitializer
 import java.io.File
 import java.io.OutputStream
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
@@ -29,6 +30,16 @@ data class PostArchiveMedia(val relativePath: String, val mimeType: String) {
 data class PostArchiveArticle(val title: String, val mediaPaths: List<String>)
 
 @Serializable
+data class PostAttachment(
+    val key: String,
+    val kind: PostMediaKind,
+    val selected: Boolean,
+    val file: PostArchiveMedia? = null,
+) {
+    val missing: Boolean get() = selected && file == null
+}
+
+@Serializable
 data class PostArchive(
     val id: String,
     val sourceUrl: String,
@@ -40,20 +51,39 @@ data class PostArchive(
     val missingImages: Int = 0,
     val missingVideos: Int = 0,
     val article: PostArchiveArticle? = null,
+    val attachments: List<PostAttachment> = emptyList(),
+    val fingerprint: String? = null,
+    val videoQuality: VideoQuality = VideoQuality.BEST,
+    val sourceChanged: Boolean = false,
+    val repairJobId: String? = null,
 ) {
     val mainMedia: List<PostArchiveMedia>
         get() = if (article == null) media else media.filter { it.relativePath !in article.mediaPaths }
 
+    val canRepair: Boolean get() = fingerprint != null && attachments.any(PostAttachment::missing)
+
     val mediaWarning: String?
-        get() = listOfNotNull(
-            "${missingImages} 張圖片".takeIf { missingImages > 0 },
-            "${missingVideos} 部影片".takeIf { missingVideos > 0 },
-        ).takeIf(List<String>::isNotEmpty)?.joinToString("、", postfix = "未能儲存，請重新分享貼文以重試。")
+        get() {
+            val excluded = attachments.count { !it.selected }
+            val missing = listOfNotNull(
+                "${missingImages} 張圖片".takeIf { missingImages > 0 },
+                "${missingVideos} 部影片".takeIf { missingVideos > 0 },
+            ).joinToString("、")
+            return listOfNotNull(
+                "$excluded 個附件未勾選。".takeIf { excluded > 0 },
+                if (missing.isBlank()) null else if (canRepair) "${missing}未能儲存。"
+                    else "${missing}未能儲存，請重新分享貼文以重試。",
+                "原文附件已變更，未補齊缺件。".takeIf { sourceChanged },
+            ).joinToString(" ").takeIf(String::isNotEmpty)
+        }
 }
 
-/** Publishes each archive as a directory once its Markdown and media are complete. */
-class PostArchiveStore(private val root: File, engine: EngineInitializer) {
-    private val downloader = PostArchiveMediaDownloader(engine)
+class PostArchiveStore internal constructor(
+    private val root: File,
+    private val saveMedia: suspend (PostMedia, File, String, VideoQuality) -> PostArchiveMedia,
+) {
+    constructor(root: File, engine: EngineInitializer) : this(root, PostArchiveMediaDownloader(engine)::save)
+
     private val mutations = Mutex()
     private var index: List<PostArchive>? = null
     private val json = Json { ignoreUnknownKeys = true }
@@ -63,79 +93,131 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
         note: String? = null,
         id: String = UUID.randomUUID().toString(),
         videoQuality: VideoQuality = VideoQuality.BEST,
-    ): PostArchive =
+        selection: String? = null,
+    ): PostArchive = withContext(Dispatchers.IO) {
+        require(ID.matches(id))
+        val destination = File(root, id)
+        load(id)?.let { return@withContext it }
+        val selected = post.selectedAttachments(selection)
+        check(post.text.isNotBlank() || selected.any { it } || post.article != null) { "找不到可備份的貼文內容" }
+        val original = PostArchive(
+            id, post.sourceUrl, post.text, post.author, note?.trim()?.ifEmpty { null },
+            System.currentTimeMillis(), emptyList(), videoQuality = videoQuality, fingerprint = post.postFingerprint(),
+            attachments = post.media.mapIndexed { index, item -> PostAttachment(item.assetKey(), item.kind, selected[index]) },
+        )
+        check(root.mkdirs() || root.isDirectory) { "無法建立貼文備份資料夾" }
+        val staged = Files.createTempDirectory(root.toPath(), ".pending-").toFile()
+        try {
+            val archive = saveMissing(original, post, staged, staged)
+            writeArchive(archive, staged, staged)
+            mutations.withLock {
+                ensureActive()
+                readArchive(destination)?.let { return@withLock it }
+                check(!destination.exists() && staged.renameTo(destination)) { "無法儲存貼文備份" }
+                index = index?.let { listOf(archive) + it }
+                archive
+            }
+        } finally {
+            staged.deleteRecursively()
+        }
+    }
+
+    internal suspend fun repair(id: String, post: SocialPost, repairJobId: String? = null): PostArchive =
         withContext(Dispatchers.IO) {
             require(ID.matches(id))
-            val destination = File(root, id)
-            readArchive(destination)?.let { return@withContext it }
-            check(post.text.isNotBlank() || post.media.isNotEmpty() || post.article != null) { "找不到可備份的貼文內容" }
-            check(root.mkdirs() || root.isDirectory) { "無法建立貼文備份資料夾" }
-            val staged = Files.createTempDirectory(root.toPath(), ".pending-").toFile()
-            try {
-                val mediaDir = File(staged, "media")
-                if (post.media.isNotEmpty()) check(mediaDir.mkdir()) { "無法建立媒體資料夾" }
-                var imageCount = 0
-                var videoCount = 0
-                var missingImages = 0
-                var missingVideos = 0
-                var mediaError: Exception? = null
-                val attachments = post.media.mapNotNull { media ->
+            mutations.withLock {
+                val directory = File(root, id)
+                val existing = checkNotNull(readArchive(directory)) { "找不到貼文備份" }
+                if (!existing.canRepair || repairJobId != null && existing.repairJobId == repairJobId) return@withLock existing
+                val staged = Files.createTempDirectory(root.toPath(), ".pending-").toFile()
+                try {
+                    val changed = existing.fingerprint != post.postFingerprint()
+                    val updated = existing.copy(sourceChanged = changed, repairJobId = repairJobId)
+                    val result = if (changed) updated else saveMissing(updated, post, directory, staged)
+                    writeArchive(result, directory, staged)
                     ensureActive()
-                    val name = when (media.kind) {
-                        PostMediaKind.IMAGE -> "image-${(++imageCount).toString().padStart(2, '0')}"
-                        PostMediaKind.VIDEO -> "video-${(++videoCount).toString().padStart(2, '0')}"
-                    }
-                    try {
-                        media.url to downloader.save(media, mediaDir, name, videoQuality)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        mediaError = mediaError ?: error
-                        when (media.kind) {
-                            PostMediaKind.IMAGE -> missingImages++
-                            PostMediaKind.VIDEO -> missingVideos++
-                        }
-                        null
-                    }
+                    check(staged.renameTo(File(directory, ".repair"))) { "無法更新貼文備份" }
+                    finishRepair(directory)
+                    result
+                } finally {
+                    staged.deleteRecursively()
                 }
-                val article = post.article
-                if (post.text.isBlank() && attachments.isEmpty() && article == null) {
-                    throw mediaError ?: error("找不到可備份的貼文內容")
-                }
-                val articleUrls = article?.blocks.orEmpty().filterIsInstance<PostArticleBlock.Media>()
-                    .mapTo(mutableSetOf(), PostArticleBlock.Media::url)
-                val (articleMedia, mainMedia) = attachments.partition { (url, _) -> url in articleUrls }
-                val articleVideos = articleMedia.map { it.second }.filter(PostArchiveMedia::isVideo)
-                val archiveArticle = article?.let { PostArchiveArticle(it.title, articleVideos.map(PostArchiveMedia::relativePath)) }
-                val archive = PostArchive(id, post.sourceUrl, post.text, post.author, note?.trim()?.ifEmpty { null },
-                    System.currentTimeMillis(), mainMedia.map { it.second } + articleVideos, missingImages, missingVideos, archiveArticle)
-                if (article != null) {
-                    File(staged, POST_ARTICLE_MARKDOWN_NAME).writeMarkdown { output ->
-                        PostArchiveMarkdown.writeArticle(article, articleMedia.toMap(), staged, output)
-                    }
-                    articleMedia.map { it.second }.filterNot(PostArchiveMedia::isVideo).forEach { image ->
-                        check(File(staged, image.relativePath).delete()) { "無法清除文章圖片暫存" }
-                    }
-                    if (archive.media.isEmpty() && mediaDir.isDirectory) {
-                        check(mediaDir.delete()) { "無法清除空的媒體資料夾" }
-                    }
-                }
-                File(staged, MARKDOWN_NAME).writeMarkdown { output -> PostArchiveMarkdown.write(archive, staged, output) }
-                File(staged, METADATA_NAME).outputStream().use { output ->
-                    output.write(json.encodeToString(archive).toByteArray(Charsets.UTF_8))
-                    output.fd.sync()
-                }
-                mutations.withLock {
-                    ensureActive()
-                    readArchive(destination)?.let { return@withLock it }
-                    check(!destination.exists() && staged.renameTo(destination)) { "無法儲存貼文備份" }
-                    index = index?.let { listOf(archive) + it }
-                    archive
-                }
-            } finally {
-                staged.deleteRecursively()
             }
         }
+
+    private suspend fun saveMissing(
+        archive: PostArchive, post: SocialPost, directory: File, staged: File,
+    ): PostArchive {
+        val mediaDir = File(directory, "media")
+        if (archive.attachments.any(PostAttachment::missing)) {
+            check(mediaDir.isDirectory || mediaDir.mkdir()) { "無法建立媒體資料夾" }
+        }
+        var images = 0
+        var videos = 0
+        val slots = archive.attachments.mapIndexed { index, slot ->
+            currentCoroutineContext().ensureActive()
+            if (!slot.selected) return@mapIndexed slot
+            val name = when (slot.kind) {
+                PostMediaKind.IMAGE -> "image-${(++images).toString().padStart(2, '0')}"
+                PostMediaKind.VIDEO -> "video-${(++videos).toString().padStart(2, '0')}"
+            }
+            if (!slot.missing) return@mapIndexed slot
+            try {
+                slot.copy(file = saveMedia(post.media[index], mediaDir, name, archive.videoQuality))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                slot
+            }
+        }
+        val article = post.article
+        val articleUrls = article?.blocks.orEmpty().filterIsInstance<PostArticleBlock.Media>()
+            .mapTo(mutableSetOf(), PostArticleBlock.Media::url)
+        val inline = mutableMapOf<String, PostArchiveMedia>()
+        val media = slots.mapIndexedNotNull { index, slot ->
+            val file = slot.file ?: return@mapIndexedNotNull null
+            val url = post.media[index].url
+            if (url in articleUrls) {
+                inline[url] = file
+                if (!file.isVideo) return@mapIndexedNotNull null
+            }
+            file
+        }
+        if (article != null) {
+            File(staged, POST_ARTICLE_MARKDOWN_NAME).writeMarkdown { output ->
+                PostArchiveMarkdown.writeArticle(article, inline, directory, output)
+            }
+        }
+        return archive.copy(
+            attachments = slots,
+            media = media,
+            missingImages = slots.count { it.missing && it.kind == PostMediaKind.IMAGE },
+            missingVideos = slots.count { it.missing && it.kind == PostMediaKind.VIDEO },
+            article = article?.let {
+                PostArchiveArticle(it.title, inline.values.filter(PostArchiveMedia::isVideo).map(PostArchiveMedia::relativePath))
+            },
+        )
+    }
+
+    private suspend fun writeArchive(archive: PostArchive, directory: File, staged: File) {
+        File(staged, MARKDOWN_NAME).writeMarkdown { PostArchiveMarkdown.write(archive, directory, it) }
+        File(staged, METADATA_NAME).outputStream().use { output ->
+            output.write(json.encodeToString(archive).toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+        }
+    }
+
+    private fun finishRepair(directory: File) {
+        val pending = File(directory, ".repair")
+        if (!pending.isDirectory) return
+        index = null
+        for (name in listOf(POST_ARTICLE_MARKDOWN_NAME, MARKDOWN_NAME, METADATA_NAME)) {
+            val file = File(pending, name)
+            if (file.exists()) Files.move(file.toPath(), File(directory, name).toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+        check(pending.delete()) { "無法完成貼文備份更新" }
+    }
 
     suspend fun list(refresh: Boolean = false): List<PostArchive> = withContext(Dispatchers.IO) {
         mutations.withLock {
@@ -149,7 +231,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     }
 
     suspend fun load(id: String): PostArchive? = withContext(Dispatchers.IO) {
-        if (ID.matches(id)) readArchive(File(root, id)) else null
+        mutations.withLock { if (ID.matches(id)) readArchive(File(root, id)) else null }
     }
 
     fun markdownFile(id: String): File? =
@@ -184,6 +266,17 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
         }
     }
 
+    internal suspend fun removeLocal(id: String): Boolean = withContext(Dispatchers.IO) {
+        mutations.withLock {
+            require(ID.matches(id))
+            val directory = File(root, id)
+            if (readArchive(directory) == null) return@withLock false
+            index = null
+            val content = listOf("media", POST_ARTICLE_MARKDOWN_NAME, MARKDOWN_NAME, METADATA_NAME)
+            content.map { File(directory, it) }.all { !it.exists() || it.deleteRecursively() }
+        }
+    }
+
     suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
         mutations.withLock {
             if (!ID.matches(id)) return@withLock false
@@ -196,7 +289,12 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
         }
     }
 
-    private fun readArchive(directory: File): PostArchive? = runCatching {
+    private fun readArchive(directory: File): PostArchive? {
+        finishRepair(directory)
+        return decodeArchive(directory)
+    }
+
+    private fun decodeArchive(directory: File): PostArchive? = runCatching {
         if (!File(directory, MARKDOWN_NAME).isFile) return@runCatching null
         json.decodeFromString<PostArchive>(File(directory, METADATA_NAME).readText())
             .takeIf { it.id == directory.name && (it.article == null || File(directory, POST_ARTICLE_MARKDOWN_NAME).isFile) }

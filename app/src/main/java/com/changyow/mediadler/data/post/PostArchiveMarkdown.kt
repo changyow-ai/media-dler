@@ -29,12 +29,11 @@ internal object PostArchiveMarkdown {
         }
         output.writeSource(archive.sourceUrl)
         archive.mediaWarning?.let { output.text("> ${plain(it)}\n\n") }
-        val (videos, images) = archive.mainMedia.partition(PostArchiveMedia::isVideo)
-        images.forEachIndexed { index, image ->
-            output.writeMedia(image, directory, index + 1)
-        }
-        videos.forEachIndexed { index, video ->
-            output.writeMedia(video, directory, index + 1)
+        var images = 0
+        var videos = 0
+        for (item in archive.mainMedia) {
+            val index = if (item.isVideo) ++videos else ++images
+            output.writeMedia(item, directory, index)
         }
     }
 

@@ -30,6 +30,8 @@ internal data class CompletedArtifact(
     val copied: Boolean = false,
     val published: Boolean = false,
     val partDurationsMs: List<Long> = emptyList(),
+    val postDigest: String? = null,
+    val replacingDigest: String? = null,
 )
 
 /** Android adapters implement creation, copying and idempotent finalization separately. */
