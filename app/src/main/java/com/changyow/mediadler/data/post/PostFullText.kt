@@ -32,6 +32,7 @@ internal class PostFullText(private val db: SQLiteDatabase) {
                 section.text.articleText().lineSequence().forEach { line -> field(ARTICLE, line) }
             }
             field("備註", main.note)
+            field("分類", main.category)
             field("文章標題", main.articleTitle)
             field("作者", main.author)
             field("連結", main.sourceUrl)

@@ -28,6 +28,7 @@ internal object PostArchiveMarkdown {
             output.text("作者：${plain(author.lineSequence().joinToString(" "))}  \n")
         }
         output.writeSource(archive.sourceUrl)
+        output.text("$ARCHIVE_VERSION_PREFIX${archive.id}/${archive.createdAt}\n\n")
         archive.mediaWarning?.let { output.text("> ${plain(it)}\n\n") }
         val (videos, images) = archive.mainMedia.partition(PostArchiveMedia::isVideo)
         images.forEachIndexed { index, image ->

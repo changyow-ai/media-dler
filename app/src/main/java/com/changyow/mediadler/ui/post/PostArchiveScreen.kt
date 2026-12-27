@@ -67,12 +67,12 @@ import androidx.work.WorkInfo
 import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.ShareReceiverActivity
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.data.post.ExternalPostStatus
 import com.changyow.mediadler.data.post.IndexedPostArchive
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArchiveMedia
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.isWebLink
-import com.changyow.mediadler.data.post.postSourceKey
 import com.changyow.mediadler.download.PostBackupWorker
 import com.changyow.mediadler.ui.common.LibraryHeader
 import com.changyow.mediadler.ui.common.LibraryMenu
@@ -106,6 +106,7 @@ internal fun PostArchiveScreen() {
     }
 
     var query by rememberSaveable { mutableStateOf("") }
+    var filters by rememberSaveable { mutableStateOf(PostFilters()) }
     var postList by rememberSaveable { mutableStateOf(PostList.SAVED) }
     var previewUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var previewTitle by rememberSaveable { mutableStateOf("") }
@@ -121,11 +122,10 @@ internal fun PostArchiveScreen() {
         if (uri != null) model.importZip(uri)
     }
     val library = state.libraryIndex?.takeIf { it.treeUri == state.folder }
-    val archiveRows = remember(state.archives, library) {
+    val archiveRows = remember(state.archives, library, state.externalStatus) {
         val managed = state.archives.orEmpty()
-        val managedIds = managed.map(PostArchive::id).toSet()
         val indexed = library?.let { index ->
-            index.archives.filterNot { it.managedId in managedIds }.map { it.toListItem(index.treeUri) }
+            index.archives.mapNotNull { it.toListItem(index.treeUri, state.externalStatus[it.markdownUri]) }
         }.orEmpty()
         (managed.map(PostArchive::toListItem) + indexed)
             .sortedWith(compareByDescending(ArchiveListItem::createdAt).thenBy { it.location.key })
@@ -145,20 +145,15 @@ internal fun PostArchiveScreen() {
     }.collectAsStateWithLifecycle(initialValue = null)
     val hits = indexed?.takeIf { it.first == searchTerms }?.second
     val semantic by model.semantic.state.collectAsStateWithLifecycle()
-    val visibleArchives = remember(archiveRows, searchTerms, hits, semantic.hits) {
-        if (searchTerms.isEmpty()) archiveRows
+    val filtered = remember(archiveRows, filters) { archiveRows.filter(filters::includes) }
+    val visibleArchives = remember(filtered, searchTerms, hits, semantic.hits) {
+        if (searchTerms.isEmpty()) filtered
         else {
-            val local = archiveRows.filter { hits?.containsKey(it.location.key) == true || it.matches(searchTerms) }
+            val local = filtered.filter { hits?.containsKey(it.location.key) == true || it.matches(searchTerms) }
             if (semantic.hits.isEmpty()) local else {
-                val byKey = archiveRows.associateBy { it.location.key }
-                val localKeys = local.mapTo(mutableSetOf()) { it.location.key }
-                val related = semantic.hits.filterNot { it.key in localKeys }.relatedPassages()
-                val sources = local.mapNotNullTo(mutableSetOf()) { it.sourceUrl?.let(::postSourceKey) }
-                local + related.mapNotNull { hit ->
-                    val row = byKey[hit.key] ?: return@mapNotNull null
-                    if (row.sourceUrl != null && !sources.add(postSourceKey(row.sourceUrl))) null
-                    else row.copy(passage = hit.text)
-                }
+                val remaining = filtered.associateBy { it.location.key } - local.map { it.location.key }.toSet()
+                local + semantic.hits.filter { it.key in remaining }.relatedPassages()
+                    .map { hit -> remaining.getValue(hit.key).copy(passage = hit.text) }
             }
         }
     }
@@ -173,7 +168,12 @@ internal fun PostArchiveScreen() {
     }
     val hasReadOnlyArchives = archiveRows.any { !it.location.canDelete }
     val loading = state.archives == null || state.scanning || state.folder != null && library == null ||
-        (state.indexing || hits == null) && searchTerms.isNotEmpty()
+        (state.indexing || hits == null) && searchTerms.isNotEmpty() || state.indexing && filters.video != null
+
+    fun applyFilters(updated: PostFilters) {
+        filters = updated
+        listState.requestScrollToItem(0)
+    }
 
     fun clearSelection() {
         selectedKeys = arrayListOf()
@@ -224,17 +224,32 @@ internal fun PostArchiveScreen() {
                             postList = it
                         }
                     }
-                    if (postList == PostList.SAVED) LibrarySearch(query, "搜尋貼文、媒體文字或備註", onSubmit = {
-                        model.semantic.submit(
-                            query, archiveRows.map { it.location }, state.archives.orEmpty(),
-                            complete = state.archives != null && !state.scanning &&
-                                (state.folder == null || library?.let { !it.unavailable && !it.incomplete } == true),
-                        )
-                        listState.requestScrollToItem(0)
-                    }) {
-                        model.semantic.clear()
-                        query = it
-                        listState.requestScrollToItem(0)
+                    if (postList == PostList.SAVED) {
+                        Row(
+                            Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                LibrarySearch(query, "搜尋貼文、媒體文字或備註", onSubmit = {
+                                    val locations = buildList {
+                                        state.archives.orEmpty().forEach { add(ArchiveLocation.Managed(it.id)) }
+                                        library?.archives?.forEach { add(ArchiveLocation.Library(library.treeUri, it)) }
+                                    }
+                                    model.semantic.submit(
+                                        query, locations, state.archives.orEmpty(),
+                                        complete = state.archives != null && !state.scanning &&
+                                            (state.folder == null || library?.let { !it.unavailable && !it.incomplete } == true),
+                                    )
+                                    listState.requestScrollToItem(0)
+                                }) {
+                                    model.semantic.clear()
+                                    query = it
+                                    listState.requestScrollToItem(0)
+                                }
+                            }
+                            PostFilterButton(filters, ::applyFilters)
+                        }
+                        ActivePostFilters(filters, ::applyFilters)
                     }
                 }
             }
@@ -285,7 +300,7 @@ internal fun PostArchiveScreen() {
                     }
                     semantic.progress?.let { progress -> item(key = "semantic-progress") { Text(progress) } }
                     if (!loading && !semantic.loading && results.isEmpty() && library?.unavailable != true && library?.incomplete != true) {
-                        if (query.isNotBlank()) item(key = "no-results") { Text("找不到符合搜尋的備份") }
+                        if (query.isNotBlank() || filters != PostFilters()) item(key = "no-results") { Text("找不到符合搜尋的備份") }
                         else if (visibleJobs.isEmpty()) item(key = "no-archives") {
                             Text("從 Threads、Instagram、X 或 Reddit 分享到 media-dler，即可備份貼文。")
                         }
@@ -412,6 +427,8 @@ private fun PostArchiveRow(
     val metadata = listOfNotNull(
         author.takeIf { archive.articleTitle != null },
         archive.platform.takeIf { archive.articleTitle != null || author != null },
+        archive.category,
+        if (archive.location is ArchiveLocation.Library) "外部" else null,
         dateLabel,
     ).joinToString(" · ")
     val selection = if (selectionMode && onSelect != null) Modifier.semantics { this.selected = selected } else Modifier
@@ -490,7 +507,7 @@ private fun PostArchiveRow(
     }
 }
 
-private data class ArchiveListItem(
+internal data class ArchiveListItem(
     val location: ArchiveLocation,
     val text: String,
     val author: String?,
@@ -500,26 +517,32 @@ private data class ArchiveListItem(
     val createdAt: Long,
     val articleTitle: String?,
     val mediaWarning: String?,
+    val category: String?,
     val videos: List<PostArchiveMedia> = emptyList(),
+    val hasVideo: Boolean? = videos.isNotEmpty(),
     val searchFileName: String? = null,
     val passage: String? = null,
 ) {
     val title: String get() = articleTitle ?: author?.takeIf(String::isNotBlank) ?: platform ?: "貼文"
 
     fun matches(terms: List<String>): Boolean =
-        matchesSearch(terms, text, articleTitle, author, note, sourceUrl, platform, searchFileName)
+        matchesSearch(terms, text, articleTitle, author, note, category, sourceUrl, platform, searchFileName)
 }
 
-private fun PostArchive.toListItem(): ArchiveListItem = ArchiveListItem(
+internal fun PostArchive.toListItem(): ArchiveListItem = ArchiveListItem(
     ArchiveLocation.Managed(id), text, author, note, sourceUrl,
-    SocialPostPlatform.fromUrl(sourceUrl)?.label, createdAt, article?.title, mediaWarning,
+    SocialPostPlatform.fromUrl(sourceUrl)?.label, createdAt, article?.title, mediaWarning, category,
     videos = media.filter(PostArchiveMedia::isVideo),
 )
 
-private fun IndexedPostArchive.toListItem(treeUri: Uri): ArchiveListItem = ArchiveListItem(
-    ArchiveLocation.Library(treeUri, this), text, author, note, sourceUrl,
-    sourceUrl?.let { SocialPostPlatform.fromUrl(it)?.label }, modifiedAt, articleTitle, mediaWarning, searchFileName = title,
-)
+internal fun IndexedPostArchive.toListItem(treeUri: Uri, status: ExternalPostStatus?): ArchiveListItem? {
+    if (status == ExternalPostStatus.MANAGED_COPY) return null
+    return ArchiveListItem(
+        ArchiveLocation.Library(treeUri, this), text, author, note, sourceUrl,
+        sourceUrl?.let { SocialPostPlatform.fromUrl(it)?.label }, modifiedAt, articleTitle, mediaWarning, category,
+        hasVideo = status?.let { it == ExternalPostStatus.WITH_VIDEO }, searchFileName = title,
+    )
+}
 
 @Composable
 private fun PostBackupStatus(job: WorkInfo, onRetry: () -> Unit) {

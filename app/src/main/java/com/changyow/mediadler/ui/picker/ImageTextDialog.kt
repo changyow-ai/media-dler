@@ -1,5 +1,7 @@
 package com.changyow.mediadler.ui.picker
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
@@ -56,6 +58,27 @@ internal fun PostImageTextButton(media: PostMedia, name: String, enabled: Boolea
     if (open) ImageTextDialog(Uri.parse(media.url), "$name 取字", media.headers) { open = false }
 }
 
+internal suspend fun Context.loadTextImage(uri: Uri, headers: Map<String, String>): ImageResult {
+    val request = ImageRequest.Builder(this)
+        .data(uri)
+        .size(2048, 8192)
+        .scale(Scale.FIT)
+        .precision(Precision.INEXACT)
+        .allowHardware(false)
+        .memoryCachePolicy(CachePolicy.DISABLED)
+        .apply { headers.forEach { (key, value) -> setHeader(key, value) } }
+        .build()
+    return imageLoader.execute(request)
+}
+
+internal suspend fun Bitmap.readImageLines(): Result<List<ImageTextLine>> = try {
+    Result.success(recognizeImageText(this))
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (error: Exception) {
+    Result.failure(error)
+}
+
 @Composable
 internal fun ImageTextDialog(
     uri: Uri,
@@ -66,28 +89,11 @@ internal fun ImageTextDialog(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val image by produceState<ImageResult?>(null, uri, headers) {
-        val request = ImageRequest.Builder(context)
-            .data(uri)
-            .size(2048, 8192)
-            .scale(Scale.FIT)
-            .precision(Precision.INEXACT)
-            .allowHardware(false)
-            .memoryCachePolicy(CachePolicy.DISABLED)
-            .apply { headers.forEach { (key, value) -> setHeader(key, value) } }
-            .build()
-        value = context.imageLoader.execute(request)
+        value = context.loadTextImage(uri, headers)
     }
     val bitmap = (image?.drawable as? BitmapDrawable)?.bitmap
     val result by produceState<Result<List<ImageTextLine>>?>(null, bitmap) {
-        if (bitmap != null) {
-            value = try {
-                Result.success(recognizeImageText(bitmap))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Result.failure(error)
-            }
-        }
+        if (bitmap != null) value = bitmap.readImageLines()
     }
     val lines = result?.getOrNull()
     val text = remember(lines) { lines?.joinToString("\n") { it.text } }

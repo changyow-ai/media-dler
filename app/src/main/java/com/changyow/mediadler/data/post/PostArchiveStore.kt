@@ -38,6 +38,7 @@ data class PostArchive(
     val missingVideos: Int = 0,
     val article: PostArchiveArticle? = null,
     val sourceVideoCount: Int? = null,
+    val category: String? = null,
 ) {
     val mainMedia: List<PostArchiveMedia>
         get() = if (article == null) media else media.filter { it.relativePath !in article.mediaPaths }
@@ -66,7 +67,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
         withContext(Dispatchers.IO) {
             require(ID.matches(id))
             val destination = File(root, id)
-            readArchive(destination)?.let { return@withContext it }
+            load(id)?.let { return@withContext it }
             check(post.text.isNotBlank() || post.media.isNotEmpty() || post.article != null) { "找不到可備份的貼文內容" }
             check(root.mkdirs() || root.isDirectory) { "無法建立貼文備份資料夾" }
             val staged = Files.createTempDirectory(root.toPath(), ".pending-").toFile()
@@ -121,10 +122,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
                     }
                 }
                 File(staged, MARKDOWN_NAME).writeMarkdown { output -> PostArchiveMarkdown.write(archive, staged, output) }
-                File(staged, METADATA_NAME).outputStream().use { output ->
-                    output.write(json.encodeToString(archive).toByteArray(Charsets.UTF_8))
-                    output.fd.sync()
-                }
+                writeMetadata(staged, archive)
                 mutations.withLock {
                     ensureActive()
                     readArchive(destination)?.let { return@withLock it }
@@ -149,8 +147,62 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     }
 
     suspend fun load(id: String): PostArchive? = withContext(Dispatchers.IO) {
-        if (ID.matches(id)) readArchive(File(root, id)) else null
+        if (ID.matches(id)) mutations.withLock { readArchive(File(root, id)) } else null
     }
+
+    internal suspend fun edit(id: String, metadata: PostMetadata) = withContext(Dispatchers.IO) {
+        require(ID.matches(id))
+        mutations.withLock {
+            val directory = File(root, id)
+            val current = checkNotNull(readArchive(directory)) { "找不到貼文備份" }
+            val updated = current.copy(note = metadata.note, category = metadata.category)
+            if (updated == current) return@withLock
+            val staged = Files.createTempDirectory(directory.toPath(), ".editing-").toFile()
+            try {
+                if (updated.note != current.note) {
+                    File(staged, MARKDOWN_NAME).writeMarkdown { PostArchiveMarkdown.write(updated, directory, it) }
+                }
+                writeMetadata(staged, updated)
+                ensureActive()
+                check(staged.renameTo(File(directory, EDIT_DIRECTORY))) { "無法儲存編輯" }
+                index = null
+                finishEdit(directory)
+            } finally {
+                staged.deleteRecursively()
+            }
+        }
+    }
+
+    private fun finishEdit(directory: File) {
+        val pending = File(directory, EDIT_DIRECTORY)
+        if (!pending.isDirectory) return
+        for (name in listOf(MARKDOWN_NAME, METADATA_NAME)) {
+            val file = File(pending, name)
+            if (file.exists()) check(file.renameTo(File(directory, name))) { "無法更新 $name" }
+        }
+        check(pending.delete()) { "無法移除編輯暫存" }
+    }
+
+    private fun writeMetadata(directory: File, archive: PostArchive) {
+        File(directory, METADATA_NAME).outputStream().use { output ->
+            output.write(json.encodeToString(archive).toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+        }
+    }
+
+    internal suspend fun <T> withPublicationMarkdown(archive: PostArchive, publish: suspend (File) -> T): T =
+        mutations.withLock {
+            val directory = File(root, archive.id)
+            val local = checkNotNull(readArchive(directory)) { "找不到貼文備份" }
+            if (local.note == archive.note) return@withLock publish(File(directory, MARKDOWN_NAME))
+            val queued = File(directory, ".queued.md")
+            try {
+                queued.writeMarkdown { PostArchiveMarkdown.write(archive, directory, it) }
+                publish(queued)
+            } finally {
+                queued.delete()
+            }
+        }
 
     fun markdownFile(id: String): File? =
         if (ID.matches(id)) File(File(root, id), MARKDOWN_NAME).takeIf(File::isFile) else null
@@ -176,7 +228,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
         val staged = Files.createTempDirectory(cache.toPath(), "post-import-").toFile()
         try {
             val archive = PostArchiveZip.restore(input, staged)
-            File(staged, METADATA_NAME).writeText(json.encodeToString(archive))
+            writeMetadata(staged, archive)
             mutations.withLock {
                 ensureActive()
                 val destination = File(root, archive.id)
@@ -207,6 +259,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     }
 
     private fun readArchive(directory: File): PostArchive? = runCatching {
+        finishEdit(directory)
         if (!File(directory, MARKDOWN_NAME).isFile) return@runCatching null
         json.decodeFromString<PostArchive>(File(directory, METADATA_NAME).readText())
             .takeIf { it.id == directory.name && (it.article == null || File(directory, POST_ARTICLE_MARKDOWN_NAME).isFile) }
@@ -220,6 +273,7 @@ class PostArchiveStore(private val root: File, engine: EngineInitializer) {
     }
 
     internal companion object {
+        private const val EDIT_DIRECTORY = ".pending-edit"
         const val MARKDOWN_NAME = "post.md"
         const val METADATA_NAME = "archive.json"
         val ID = Regex("[A-Za-z0-9_-]{1,128}")

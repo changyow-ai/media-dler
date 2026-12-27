@@ -84,7 +84,7 @@ import kotlinx.coroutines.launch
 
 private enum class PostAction { BACKUP, DOWNLOAD, SAVE_LATER }
 private enum class ReadingAction(val label: String) {
-    TRANSLATE("翻譯整篇"), ASK("直接提問"), SUMMARY("用 OpenAI 整理貼文")
+    TRANSLATE("翻譯整篇"), ASK("直接提問"), HIGHLIGHTS("貼文重點"), SUMMARY("用 OpenAI 整理貼文")
 }
 
 @Composable
@@ -170,6 +170,7 @@ internal fun SocialPostShareSheet(
             ReadingAction.SUMMARY -> PostSummaryDialog(post, profile, settings.postAi, close)
             ReadingAction.TRANSLATE -> PostTranslationDialog(post, profile, settings.postAi, generateText, close)
             ReadingAction.ASK -> PostQuestionDialog(post, profile, settings.postAi, generateText, close)
+            ReadingAction.HIGHLIGHTS -> PostHighlightsDialog(post, profile, settings.postAi, generateText, close)
         }
     }
     PickerDialog(onClose = { if (!busy) onClose() }) {
@@ -319,10 +320,14 @@ internal fun SocialPostShareSheet(
                                 submit(PostAction.SAVE_LATER) { onSaveLater(post, lifetime) }
                             })
                         }
-                        if (post.text.isNotBlank() || post.article != null) {
-                            for (action in ReadingAction.entries) {
-                                if (action != ReadingAction.SUMMARY || profile != null) add(action.label to { reading = action })
+                        val hasText = post.text.isNotBlank() || post.article != null
+                        for (action in ReadingAction.entries) {
+                            val available = when (action) {
+                                ReadingAction.TRANSLATE -> hasText || post.media.any { it.kind == PostMediaKind.IMAGE }
+                                ReadingAction.SUMMARY -> hasText && profile != null
+                                ReadingAction.ASK, ReadingAction.HIGHLIGHTS -> hasText
                             }
+                            if (available) add(action.label to { reading = action })
                         }
                         add("選擇其他下載格式" to onDownload)
                         if (post.media.none { it.kind == PostMediaKind.VIDEO }) add("轉文字" to onTranscribe)

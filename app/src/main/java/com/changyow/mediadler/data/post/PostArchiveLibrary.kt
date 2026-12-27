@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.data.storage.SafChildDocument
 import com.changyow.mediadler.data.storage.requireSafChildren
 import java.io.InputStream
@@ -32,6 +33,7 @@ internal data class IndexedPostArchive(
     val managedId: String?,
     val articleUri: Uri? = null,
     val textTruncated: Boolean = false,
+    val category: String? = null,
 )
 
 internal data class PostArchiveLibraryIndex(
@@ -43,6 +45,7 @@ internal data class PostArchiveLibraryIndex(
 
 internal class PostArchiveLibrary(context: Context, private val maxDocuments: Int = 5_000) {
     private val resolver = context.applicationContext.contentResolver
+    private val edits = context.applicationContext.appContainer.postEdits
     private val preferences = context.applicationContext.getSharedPreferences("post_archive_library", Context.MODE_PRIVATE)
 
     fun selectedFolder(): Uri? = preferences.getString(FOLDER, null)?.let(Uri::parse)
@@ -157,7 +160,9 @@ internal class PostArchiveLibrary(context: Context, private val maxDocuments: In
                 articleTitle = header.articleTitle, note = header.note, mediaWarning = header.mediaWarning, canDelete = false,
             )
         }
-        val indexed = archives.map { archive ->
+        val indexed = archives.map { scanned ->
+            val edit = edits.external(scanned.markdownUri)
+            val archive = if (edit == null) scanned else scanned.copy(note = edit.note, category = edit.category)
             val title = archive.articleTitle
             if (title == null) return@map archive.copy(articleUri = null)
             val siblings = articles[archive.parentUri]
@@ -337,6 +342,7 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
 
     fun readLine(value: String) {
         when {
+            value.startsWith(ARCHIVE_VERSION_PREFIX) -> Unit
             value == "> **我的備註**" -> inNote = true
             inNote && value.startsWith('>') -> {
                 if (note.length < limit) note.appendLine(value.removePrefix(">").removePrefix(" ").trimEnd())

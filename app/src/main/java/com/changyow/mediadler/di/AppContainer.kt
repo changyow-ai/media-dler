@@ -9,6 +9,7 @@ import com.changyow.mediadler.data.history.HistoryStore
 import com.changyow.mediadler.data.post.InstagramPostExtractor
 import com.changyow.mediadler.data.post.PostArchivePublisher
 import com.changyow.mediadler.data.post.PostArchiveStore
+import com.changyow.mediadler.data.post.PostEdits
 import com.changyow.mediadler.data.post.RedditPostExtractor
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.ThreadsPostExtractor
@@ -90,6 +91,7 @@ class AppContainer(private val application: Application, isAppForeground: () -> 
     )
     private val postArchiveRoot = File(application.filesDir, "post-archives").canonicalFile
     val postArchives = PostArchiveStore(postArchiveRoot, engine)
+    internal val postEdits = PostEdits(application, postArchives)
     internal val postArchivePublisher = PostArchivePublisher(
         settingsRepository, mediaStoreStorage, safStorage, postArchiveRoot, postArchives,
     )

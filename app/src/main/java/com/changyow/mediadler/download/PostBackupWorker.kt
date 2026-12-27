@@ -81,7 +81,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             }
             saved = true
             setProgress(workDataOf(PLATFORM to platform.label, PUBLISHING to true))
-            container.postArchivePublisher.publish(archive)
+            container.postArchivePublisher.publish(archive.copy(note = backup.note?.trim()?.ifEmpty { null }))
             report(notificationId, "${platform.label} 貼文已備份", PostMarkdownActivity.intent(applicationContext, archiveId),
                 archive.mediaWarning)
             return Result.success()

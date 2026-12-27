@@ -135,17 +135,6 @@ class SafStorage(private val context: Context) {
     private fun stagingName(artifact: CompletedArtifact): String =
         "media-dler-${artifact.token}.partial.${artifact.displayName.substringAfterLast('.', "bin")}"
 
-    private suspend fun InputStream.sha256(): ByteArray {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val count = read(buffer)
-            if (count < 0) return digest.digest()
-            digest.update(buffer, 0, count)
-        }
-    }
-
     internal fun requireWritableTree(treeUri: String?): DocumentFile {
         val tree = treeUri?.let(Uri::parse) ?: error("請先到設定選擇儲存資料夾後重試")
         val directory = DocumentFile.fromTreeUri(context, tree) ?: error("儲存資料夾無效，請到設定重新選擇")
@@ -182,4 +171,16 @@ class SafStorage(private val context: Context) {
             }
             doc.uri
         }
+}
+
+internal suspend fun InputStream.sha256(): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    val context = currentCoroutineContext()
+    while (true) {
+        context.ensureActive()
+        val count = read(buffer)
+        if (count < 0) return digest.digest()
+        digest.update(buffer, 0, count)
+    }
 }

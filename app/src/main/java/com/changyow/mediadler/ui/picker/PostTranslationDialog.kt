@@ -22,18 +22,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.PostAiConfig
+import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
 import java.io.IOException
+
+private sealed interface TranslationRow {
+    data class Picture(val number: Int, val image: TranslationImage) : TranslationRow
+    data class Text(val paragraph: PostParagraph, val label: String? = null) : TranslationRow
+}
 
 @Composable
 internal fun PostTranslationDialog(
@@ -43,7 +53,33 @@ internal fun PostTranslationDialog(
     generate: suspend (ApiProfile, PostAiConfig, String, String) -> String,
     close: () -> Unit,
 ) {
-    val paragraphs = remember(post) { post.readingParagraphs() }
+    val context = LocalContext.current
+    val text = remember(post) { post.readingParagraphs() }
+    val images = remember(post) { post.media.filter { it.kind == PostMediaKind.IMAGE } }
+    var includeImages by remember { mutableStateOf(text.isEmpty()) }
+    val results = remember { mutableStateListOf<TranslationImage>() }
+    val readingImages = includeImages && results.size < images.size
+    LaunchedEffect(includeImages) {
+        if (!includeImages) return@LaunchedEffect
+        var firstId = text.size + 1
+        for (media in images) {
+            val image = context.readTranslationImage(media, firstId)
+            results.add(image)
+            firstId += image.paragraphs.size
+        }
+    }
+    val rows = remember(results.size) {
+        buildList {
+            for (paragraph in text) add(TranslationRow.Text(paragraph))
+            results.forEachIndexed { index, image ->
+                add(TranslationRow.Picture(index + 1, image))
+                image.paragraphs.forEachIndexed { line, paragraph ->
+                    add(TranslationRow.Text(paragraph, "圖片 ${index + 1} · 第 ${line + 1} 框"))
+                }
+            }
+        }
+    }
+    val paragraphs = remember(rows) { rows.filterIsInstance<TranslationRow.Text>().map { it.paragraph } }
     var excluded by remember { mutableStateOf(emptySet<Int>()) }
     val selected = remember(paragraphs, excluded) { paragraphs.filterNot { it.id in excluded } }
     val translated = remember { mutableStateMapOf<Int, String>() }
@@ -52,6 +88,20 @@ internal fun PostTranslationDialog(
     var compare by remember { mutableStateOf(true) }
     val list = rememberLazyListState()
     val lastSourceLine = remember { mutableMapOf<Int, Int>() }
+    var originalAnchor by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var bottomPadding by remember { mutableStateOf(12.dp) }
+    val density = LocalDensity.current
+    LaunchedEffect(originalAnchor) {
+        val (index, offset) = originalAnchor ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (list.canScrollForward) return@LaunchedEffect
+        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return@LaunchedEffect
+        val shift = item.offset + offset
+        if (shift > 0) {
+            bottomPadding = with(density) { 12.dp + shift.toDp() }
+            list.requestScrollToItem(index, offset)
+        }
+    }
     val selecting = attempt == 0
     val loading = !selecting && error == null && translated.size < selected.size
     LaunchedEffect(attempt) {
@@ -70,10 +120,16 @@ internal fun PostTranslationDialog(
         LazyColumn(
             modifier = Modifier.weight(1f, fill = false),
             state = list,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(start = 20.dp, top = 12.dp, end = 20.dp, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(paragraphs, key = { it.id }) { paragraph ->
+            items(rows) { row ->
+                if (row is TranslationRow.Picture) {
+                    TranslationImageHeader(row.number, row.image)
+                    return@items
+                }
+                val (paragraph, label) = row as TranslationRow.Text
+                if (label != null) Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 val style = if (paragraph.isTitle) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge
                 if (selecting) {
                     val included = paragraph.id !in excluded
@@ -102,9 +158,13 @@ internal fun PostTranslationDialog(
                 }
             }
         }
-        if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else HorizontalDivider()
+        if (loading || readingImages) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else HorizontalDivider()
         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
             if (selecting) {
+                if (images.isNotEmpty() && !includeImages) {
+                    TextButton(onClick = { includeImages = true }) { Text("加入圖片文字") }
+                }
+                if (readingImages) Text("正在讀取圖片 ${results.size + 1} / ${images.size}")
                 Text("只傳送所選文字到 ${profile.name}（${config.model}），可能產生費用。", style = MaterialTheme.typography.bodyMedium)
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -112,14 +172,19 @@ internal fun PostTranslationDialog(
                 if (selecting) {
                     Text("已選 ${selected.size} / ${paragraphs.size} 段", Modifier.weight(1f))
                     TextButton(onClick = close) { Text("取消") }
-                    Button(onClick = { attempt++ }, enabled = selected.isNotEmpty()) { Text("送出") }
+                    Button(onClick = { attempt++ }, enabled = selected.isNotEmpty() && !readingImages) { Text("送出") }
                 } else {
                     Text("${translated.size} / ${selected.size} 段", Modifier.weight(1f))
                     if (translated.isNotEmpty()) TextButton(onClick = {
                         val index = list.firstVisibleItemIndex
                         val offset = list.firstVisibleItemScrollOffset
-                        val lastLine = lastSourceLine.getValue(paragraphs[index].id)
-                        list.requestScrollToItem(index, if (compare) minOf(offset, lastLine) else offset)
+                        val row = rows[index]
+                        val position = if (compare && row is TranslationRow.Text) {
+                            minOf(offset, lastSourceLine.getValue(row.paragraph.id))
+                        } else offset
+                        bottomPadding = 12.dp
+                        originalAnchor = if (compare) index to position else null
+                        list.requestScrollToItem(index, position)
                         compare = !compare
                     }) { Text(if (compare) "只看原文" else "顯示對照") }
                     if (loading) TextButton(onClick = close) { Text("取消") }

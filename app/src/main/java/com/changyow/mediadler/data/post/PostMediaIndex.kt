@@ -7,6 +7,7 @@ import android.net.Uri
 import android.text.format.DateUtils
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.data.storage.requireSafChildren
+import com.changyow.mediadler.data.storage.sha256
 import com.changyow.mediadler.transcribe.TranscriptJob
 import com.changyow.mediadler.transcribe.TranscriptStatus
 import java.io.File
@@ -35,6 +36,8 @@ internal data class PostMediaHit(
     val startMs: Long?,
 )
 
+internal enum class ExternalPostStatus { MANAGED_COPY, WITH_VIDEO, WITHOUT_VIDEO }
+
 internal class PostMediaIndex(
     private val context: Context,
     scope: CoroutineScope,
@@ -43,6 +46,7 @@ internal class PostMediaIndex(
 ) {
     private val store = context.appContainer.postArchives
     private val publisher = context.appContainer.postArchivePublisher
+    private val edits = context.appContainer.postEdits
     private val resolver = context.contentResolver
     private val posts = MutableStateFlow<Map<String, IndexedMedia>>(emptyMap())
     private val transcripts = jobs.map { list -> list.filter { it.status == TranscriptStatus.COMPLETED } }
@@ -76,9 +80,10 @@ internal class PostMediaIndex(
         library: PostArchiveLibraryIndex?,
         text: PostFullText,
         ocr: PostImageText,
-    ) {
+    ): Map<Uri, ExternalPostStatus> {
         val active = mutableMapOf<String, IndexedMedia>()
-        val ids = archives.mapTo(mutableSetOf(), PostArchive::id)
+        val managed = archives.associateBy(PostArchive::id)
+        val external = mutableMapOf<Uri, ExternalPostStatus>()
         val context = currentCoroutineContext()
         suspend fun collect(key: String, name: String, main: PostMarkdownDocument, article: PostMarkdownDocument?) {
             val entries = mutableListOf<IndexedAttachment>()
@@ -105,7 +110,7 @@ internal class PostMediaIndex(
             }
             for (document in library?.archives.orEmpty()) {
                 context.ensureActive()
-                if (document.managedId in ids || document.title == "article") continue
+                if (document.title == "article") continue
                 val videos by lazy {
                     readable {
                         resolver.requireSafChildren(document.parentUri).singleOrNull { it.isDirectory && it.name == "media" }
@@ -125,7 +130,16 @@ internal class PostMediaIndex(
                         parse(document.articleUri, POST_ARTICLE_MARKDOWN_NAME, directory)
                     }?.takeIf { it.title == main.articleTitle && it.sourceUrl?.let(SocialPostPlatform::fromUrl) == platform }
                 } else null
-                collect("document-${document.markdownUri}", name, main, article)
+                val edit = edits.external(document.markdownUri)
+                val archive = managed[document.managedId]
+                if (edit == null && archive != null && readable { identical(archive, document, main, article) } == true) {
+                    external[document.markdownUri] = ExternalPostStatus.MANAGED_COPY
+                    continue
+                }
+                val hasVideo = main.attachments.any { it.isVideo } || article?.attachments?.any { it.isVideo } == true
+                external[document.markdownUri] = if (hasVideo) ExternalPostStatus.WITH_VIDEO else ExternalPostStatus.WITHOUT_VIDEO
+                val edited = if (edit == null) main else main.copy(note = edit.note, category = edit.category)
+                collect("document-${document.markdownUri}", name, edited, article)
             }
             context.ensureActive()
             posts.value = active
@@ -133,9 +147,36 @@ internal class PostMediaIndex(
                 text.prune()
                 ocr.prune()
             }
+            return external
         } finally {
             staging.deleteRecursively()
         }
+    }
+
+    private suspend fun identical(
+        archive: PostArchive,
+        document: IndexedPostArchive,
+        main: PostMarkdownDocument,
+        article: PostMarkdownDocument?,
+    ): Boolean {
+        if (main.archiveVersion != "${archive.id}/${archive.createdAt}" || archive.category != null) return false
+        suspend fun same(file: File?, uri: Uri?): Boolean {
+            if (file == null || uri == null) return false
+            val hash = resolver.openInputStream(uri)?.use { it.sha256() } ?: return false
+            return hash.contentEquals(file.inputStream().use { it.sha256() })
+        }
+        if (!same(store.markdownFile(archive.id), document.markdownUri)) return false
+        if (archive.article != null && (article == null || !same(store.articleMarkdownFile(archive.id), document.articleUri))) {
+            return false
+        }
+        val images = main.attachments.filterNot { it.isVideo }.iterator()
+        val videos = (main.attachments + article?.attachments.orEmpty()).filter { it.isVideo }.associateBy { it.videoName }
+        for (media in archive.media) {
+            val uri = if (media.isVideo) videos[media.relativePath.substringAfterLast('/')]?.uri
+                else if (images.hasNext()) images.next().uri else return false
+            if (!same(store.mediaFile(archive.id, media.relativePath), uri)) return false
+        }
+        return !images.hasNext() && videos.size == archive.media.count(PostArchiveMedia::isVideo)
     }
 
     private inline fun <T> readable(block: () -> T): T? = try {

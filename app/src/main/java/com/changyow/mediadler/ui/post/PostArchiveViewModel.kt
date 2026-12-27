@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.data.post.ExternalPostStatus
 import com.changyow.mediadler.data.post.IndexedPostArchive
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArchiveLibrary
@@ -50,6 +51,7 @@ internal data class PostArchiveState(
     val folder: Uri?,
     val archives: List<PostArchive>? = null,
     val libraryIndex: PostArchiveLibraryIndex? = null,
+    val externalStatus: Map<Uri, ExternalPostStatus> = emptyMap(),
     val jobs: List<WorkInfo> = emptyList(),
     val scanning: Boolean = false,
     val indexing: Boolean = false,
@@ -77,6 +79,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
 
     init {
         viewModelScope.launch { indexRequests.collectLatest(::updateIndex) }
+        viewModelScope.launch { container.postEdits.changes.collect { refresh() } }
         viewModelScope.launch {
             var knownTerminal: Set<Pair<UUID, WorkInfo.State>>? = null
             WorkManager.getInstance(context.applicationContext).getWorkInfosByTagFlow(PostBackupWorker.TAG).collect { jobs ->
@@ -99,7 +102,9 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         val folder = mutableState.value.folder ?: return
         if (!library.canRead(folder)) {
             libraryLoad?.cancel()
-            mutableState.update { it.copy(libraryIndex = PostArchiveLibraryIndex(folder, unavailable = true), scanning = false) }
+            mutableState.update {
+                it.copy(libraryIndex = PostArchiveLibraryIndex(folder, unavailable = true), scanning = false, externalStatus = emptyMap())
+            }
             indexRequests.tryEmit(mutableState.value)
         }
     }
@@ -147,7 +152,11 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
     }
 
     fun delete(locations: List<ArchiveLocation>) {
-        if (mutableState.value.deleting || locations.isEmpty()) return
+        val current = mutableState.value
+        if (current.deleting || locations.isEmpty()) return
+        val separateCopies = current.libraryIndex?.archives.orEmpty().filter {
+            current.externalStatus[it.markdownUri] != ExternalPostStatus.MANAGED_COPY
+        }
         mutableState.update { it.copy(deleting = true) }
         viewModelScope.launch {
             val deleted = mutableSetOf<ArchiveLocation>()
@@ -155,8 +164,10 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
                 for (location in locations) {
                     val removed = try {
                         when (location) {
-                            is ArchiveLocation.Managed -> container.postArchivePublisher.delete(location.id)
-                            is ArchiveLocation.Library -> library.delete(location.treeUri, location.document)
+                            is ArchiveLocation.Managed -> container.postArchivePublisher.delete(location.id, separateCopies)
+                            is ArchiveLocation.Library -> library.delete(location.treeUri, location.document).also { removed ->
+                                if (removed) container.postEdits.forget(location.document.markdownUri)
+                            }
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -186,7 +197,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
             current.copy(
                 archives = current.archives?.filterNot { it.id in ids },
                 libraryIndex = current.libraryIndex?.let { index ->
-                    index.copy(archives = index.archives.filterNot { it.markdownUri in documents || it.managedId in ids })
+                    index.copy(archives = index.archives.filterNot { it.markdownUri in documents })
                 },
             )
         }
@@ -196,7 +207,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         managedLoad?.cancel()
         managedLoad = viewModelScope.launch {
             val archives = container.postArchives.list(refresh)
-            mutableState.update { it.copy(archives = archives) }
+            mutableState.update { it.copy(archives = archives, externalStatus = emptyMap()) }
             indexRequests.emit(mutableState.value)
         }
     }
@@ -207,7 +218,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         mutableState.update { it.copy(scanning = true) }
         libraryLoad = viewModelScope.launch {
             val index = library.scan(folder, mutableState.value.libraryIndex)
-            mutableState.update { it.copy(libraryIndex = index, scanning = false) }
+            mutableState.update { it.copy(libraryIndex = index, scanning = false, externalStatus = emptyMap()) }
             indexRequests.emit(mutableState.value)
         }
     }
@@ -216,9 +227,10 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         semantic.clear(invalidate = true)
         val archives = current.archives ?: return
         if (current.scanning || current.folder != current.libraryIndex?.treeUri) return
-        mutableState.update { it.copy(indexing = true) }
+        mutableState.update { it.copy(indexing = true, externalStatus = emptyMap()) }
         try {
-            mediaIndex.refresh(archives, current.libraryIndex)
+            val status = mediaIndex.refresh(archives, current.libraryIndex)
+            mutableState.update { it.copy(externalStatus = status) }
         } catch (_: SQLiteException) {
             mutableMessages.emit("無法更新媒體搜尋索引，仍可搜尋貼文")
         } catch (_: IOException) {

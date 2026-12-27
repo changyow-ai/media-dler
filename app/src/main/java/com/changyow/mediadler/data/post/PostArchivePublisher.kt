@@ -2,6 +2,7 @@ package com.changyow.mediadler.data.post
 
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import com.changyow.mediadler.core.model.StorageMode
 import com.changyow.mediadler.core.repo.DownloadOutput
 import com.changyow.mediadler.core.repo.SettingsRepository
@@ -62,24 +63,29 @@ internal class PostArchivePublisher(
                 selected.storageMode to selected.safTreeUri
             } else first.mode to first.treeUri
 
-            var markdownOutput: DownloadOutput? = null
-            for ((index, item) in files.withIndex()) {
+            suspend fun publishFile(index: Int, item: Artifact): DownloadOutput {
                 val record = journal(index)
-                if (!record.hasRecord(id)) {
+                val previous = record.read(id)
+                if (previous == null) {
                     require(item.source.isFile && item.source.length() > 0) { "貼文備份檔案無效" }
                     val token = "${id.replace("-", "")}-${index + 1}"
                     record.write(id, CompletedArtifact(
                         item.source.canonicalPath, item.source.length(), mode, tree,
                         item.folders, item.name, item.mimeType, token,
                     ))
+                } else if (!previous.copied && index == files.lastIndex && previous.sourcePath != item.source.canonicalPath) {
+                    record.write(id, previous.copy(sourcePath = item.source.canonicalPath, size = item.source.length()))
                 }
-                markdownOutput = requireNotNull(record.recover(id, ::target))
+                return requireNotNull(record.recover(id, ::target))
             }
-            requireNotNull(markdownOutput)
+            for (index in 0 until files.lastIndex) publishFile(index, files[index])
+            archives.withPublicationMarkdown(archive) { source ->
+                publishFile(files.lastIndex, files.last().copy(source = source))
+            }
         }
     }
 
-    suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun delete(id: String, separateCopies: List<IndexedPostArchive>): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!ARCHIVE_ID.matches(id)) return@withLock false
             val directory = File(archiveRoot, id).canonicalFile
@@ -88,8 +94,16 @@ internal class PostArchivePublisher(
 
             try {
                 val fileCount = archive.media.count(PostArchiveMedia::isVideo) + if (archive.article == null) 1 else 2
-                for (index in 0 until fileCount) {
-                    val artifact = journal(index).read(id) ?: continue
+                val artifacts = List(fileCount) { journal(it).read(id) }
+                val publication = artifacts.last()?.uri?.let(Uri::parse)
+                val separate = if (publication != null && DocumentsContract.isTreeUri(publication)) {
+                    separateCopies.any {
+                        it.markdownUri.authority == publication.authority &&
+                            DocumentsContract.getDocumentId(it.markdownUri) == DocumentsContract.getDocumentId(publication)
+                    }
+                } else separateCopies.any { it.managedId == id }
+                if (separate) return@withLock archives.delete(id)
+                for (artifact in artifacts.filterNotNull()) {
                     val removed = when (artifact.mode) {
                         StorageMode.DOWNLOADS -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                             mediaStore.removeArchiveArtifact(artifact)

@@ -18,6 +18,8 @@ internal data class PostMarkdownDocument(
     val mediaWarning: String? = null,
     val articleTitle: String? = null,
     val uniqueVideo: Boolean,
+    val category: String? = null,
+    val archiveVersion: String? = null,
 ) {
     val attachments: List<PostMarkdownAttachment> get() = sections.filterIsInstance<PostMarkdownAttachment>()
 }
@@ -45,6 +47,7 @@ internal fun PostArchive.toDocument(store: PostArchiveStore, publisher: PostArch
         sourceUrl = sourceUrl,
         author = author,
         note = note,
+        category = category,
         mediaWarning = mediaWarning,
         articleTitle = article?.title,
         uniqueVideo = sourceVideoCount == 1 && media.count(PostArchiveMedia::isVideo) == 1,
@@ -97,6 +100,7 @@ internal suspend fun readPostMarkdown(
     var warning: String? = null
     var articleTitle: String? = null
     var sourceVideoCount: Int? = null
+    var archiveVersion: String? = null
 
     input.bufferedReader().use { reader ->
         reader.lineSequence().forEach { line ->
@@ -118,6 +122,8 @@ internal suspend fun readPostMarkdown(
                     if (isArticle) body.add(mutableListOf())
                 }
                 article != null -> articleTitle = article.groupValues[1].unescapePostMarkdown()
+                !isArticle && line.startsWith(ARCHIVE_VERSION_PREFIX) ->
+                    archiveVersion = line.removePrefix(ARCHIVE_VERSION_PREFIX)
                 !isArticle && line.startsWith("[media-dler-video-count]: ") ->
                     sourceVideoCount = line.substringAfter(": ").toIntOrNull()
                 line == "> **我的備註**" -> inNote = true
@@ -144,6 +150,7 @@ internal suspend fun readPostMarkdown(
         sourceUrl = source,
         author = author,
         note = note.joinToString("\n").trim().takeIf(String::isNotEmpty)?.unescapePostMarkdown(),
+        archiveVersion = archiveVersion,
         sections = if (isArticle) buildList {
             textBlocks.forEachIndexed { index, text ->
                 if (text.isNotEmpty()) add(PostMarkdownSection.Paragraph(text))
@@ -199,6 +206,7 @@ private fun decodeInlineImage(line: String, start: Int, file: File): File? {
 internal fun String.unescapePostMarkdown() = replace("&lt;", "<").replace("&gt;", ">")
     .replace("&amp;", "&").replace(MARKDOWN_ESCAPE) { it.groupValues[1] }
 
+internal const val ARCHIVE_VERSION_PREFIX = "[media-dler-archive]: "
 internal val POST_VIDEO_LINK = Regex("""^\[(影片 \d+)\]\(media/(video-\d{2,}\.mp4)\)$""")
 internal val POST_INLINE_IMAGE = Regex("""^!\[(圖片 \d+)\]\(data:image/[a-zA-Z0-9.+-]+;base64,""")
 private val MARKDOWN_ESCAPE = Regex("""\\([\\`*_{}\[\]()#+.!|>~\-])""")

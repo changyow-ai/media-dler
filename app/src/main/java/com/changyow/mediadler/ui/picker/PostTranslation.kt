@@ -41,7 +41,7 @@ internal fun SocialPost.readingParagraphs(): List<PostParagraph> = buildList {
 }
 
 @Serializable
-private data class Translation(val id: Int, val text: String)
+private data class Translation(val id: Int? = null, val text: String? = null)
 
 internal suspend fun translatePost(
     paragraphs: List<PostParagraph>,
@@ -62,11 +62,10 @@ internal suspend fun translatePost(
             throw IOException("無法辨識翻譯結果", error)
         }
         for ((id, matches) in replies.groupBy(Translation::id)) {
-            if (id !in batch) continue
+            if (id == null || id !in batch) continue
             val text = matches.singleOrNull()?.text?.trim() ?: continue
             if (text.isNotEmpty()) translated[id] = text
         }
-        if (!translated.keys.containsAll(batch.keys)) throw IOException("部分段落沒有對應的譯文")
         batch.clear()
     }
 
@@ -81,4 +80,5 @@ internal suspend fun translatePost(
         length += paragraph.text.length
     }
     if (batch.isNotEmpty()) send()
+    if (paragraphs.any { it.id !in translated }) throw IOException("部分段落沒有對應的譯文")
 }

@@ -91,6 +91,23 @@ class PostTranslationTest {
         translatePost(paragraphs, translations) { _, _ -> error("再次傳送已完成的段落") }
     }
 
+    @Test fun incompleteImageRepliesKeepValidSiblingsAndLaterBatches() = runBlocking {
+        val lines = SocialPost("url", "Hello\nMissing\nMissing\n" + "X".repeat(1800)).readingParagraphs()
+        val translated = mutableMapOf<Int, String>()
+        assertFailsWith<IOException> {
+            translatePost(lines, translated) { input, _ ->
+                if ("Hello" in input) """[{"id":1,"text":"你好"},{"id":2,"text":null},{"id":3}]"""
+                else """[{"id":4,"text":"末行"}]"""
+            }
+        }
+        assertEquals(mapOf(1 to "你好", 4 to "末行"), translated)
+        translatePost(lines, translated) { input, _ ->
+            assertEquals("""{"2":"Missing","3":"Missing"}""", input)
+            """[{"id":3,"text":"缺漏"},{"id":2,"text":"缺少"}]"""
+        }
+        assertEquals(4, translated.size)
+    }
+
     @Test fun aLongUnbrokenLineKeepsSupplementaryCharactersIntact() {
         val line = "A".repeat(1799) + "🐈" + "B".repeat(1700)
         val paragraphs = SocialPost("url", line).readingParagraphs()
