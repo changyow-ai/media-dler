@@ -25,6 +25,7 @@ import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.post.PostTrackingStore
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.SocialPostPlatform
+import com.changyow.mediadler.data.post.XPostExtractor
 import com.changyow.mediadler.download.DownloadService
 import com.changyow.mediadler.download.PostBackupWorker
 import com.changyow.mediadler.transcribe.AudioExtractionService
@@ -94,6 +95,11 @@ open class ShareReceiverActivity : ComponentActivity() {
         val url = extractUrl(intent)
         if (url == null) {
             Toast.makeText(this, "找不到可下載或轉錄的內容", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        if (XPostExtractor.hasInvalidStatusId(url)) {
+            Toast.makeText(this, "X 貼文連結無效，請重新複製完整連結", Toast.LENGTH_SHORT).show()
             finish()
             return
         }

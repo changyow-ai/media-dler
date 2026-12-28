@@ -1,5 +1,6 @@
 package com.changyow.mediadler.data.post
 
+import com.changyow.mediadler.core.extract.UrlExtractor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,48 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class XInstagramPostParserTest {
+    @Test fun xRejectsMissingOrMalformedStatusIdsInSharedText() {
+        for (url in listOf(
+            "https://x.com/SpaceTelescope/status/not-a-number",
+            "https://x.com/SpaceTelescope/status/[id]",
+            "https://twitter.com/i/status/%",
+            "https://www.x.com/user/status",
+            "https://mobile.x.com/i/status/?s=20",
+            "http://twitter.com/user/status/123abc/photo/1",
+            "https://www.twitter.com/i/web/status/123456789012345678901",
+            "https://mobile.twitter.com/user/status//video/1",
+            "https://M.TWITTER.COM/user/STATUS/bad#123",
+        )) {
+            val shared = requireNotNull(UrlExtractor.firstUrl("看看 ($url)."))
+            assertTrue(url, XPostExtractor.hasInvalidStatusId(shared))
+        }
+    }
+
+    @Test fun xKeepsPostAndArticleLinksAndLeavesUnrelatedUrlsAlone() {
+        for (url in listOf(
+            "https://x.com/user/status/123/photo/1",
+            "https://x.com/user/status/%31%32%33",
+            "https://twitter.com/i/web/status/123?ref=share",
+            "http://mobile.twitter.com/i/status/123/video/1/",
+            "https://x.com/user/article/123",
+            "https://x.com/i/article/123",
+        )) {
+            val shared = requireNotNull(UrlExtractor.firstUrl("看看 ($url)."))
+            assertFalse(url, XPostExtractor.hasInvalidStatusId(shared))
+            assertEquals(url, SocialPostPlatform.X, SocialPostPlatform.fromUrl(shared))
+        }
+        for (url in listOf(
+            "https://x.com/user",
+            "https://x.com/search?q=/user/status/bad",
+            "https://x.com/user/statuses",
+            "https://twitter.com/user/status/123/quotes",
+            "https://x.com.example.org/user/status/bad",
+            "https://example.org/user/status/bad",
+        )) {
+            assertFalse(url, XPostExtractor.hasInvalidStatusId(url))
+        }
+    }
+
     @Test fun instagramKeepsMixedCarouselOrderAndIgnoresOtherPosts() {
         val html = """
             <script type="application/json" data-sjs>{"items":[

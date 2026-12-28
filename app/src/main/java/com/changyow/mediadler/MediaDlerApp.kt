@@ -5,7 +5,6 @@ import android.app.Application
 import android.content.Context
 import android.os.Bundle
 import com.changyow.mediadler.data.post.PostTrackingStore
-import com.changyow.mediadler.data.ytdlp.EngineState
 import com.changyow.mediadler.di.AppContainer
 import com.changyow.mediadler.download.Notifications
 import java.io.IOException
@@ -41,13 +40,9 @@ class MediaDlerApp : Application() {
         Notifications.createChannels(this)
         container.downloadRecovery.start()
         PostTrackingStore(this).posts.catch { if (it !is IOException) throw it }.launchIn(appScope)
-        // Warm up yt-dlp/ffmpeg off the main thread. Only refresh yt-dlp on startup
-        // when the user has opted in — auto-update is off by default so launches stay
-        // fast and offline-friendly; users can update on demand from Settings.
         appScope.launch {
-            if (container.engine.ensureInit() is EngineState.Ready) {
-                val autoUpdate = container.settingsRepository.settings.first().autoUpdateYtDlpOnStartup
-                if (autoUpdate) container.engine.update()
+            if (container.settingsRepository.settings.first().autoUpdateYtDlpOnStartup) {
+                container.engine.update()
             }
         }
     }

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class XPostExtractor(
     private val pages: SitePageClient = SitePageClient(maxChars = 4 * 1024 * 1024),
@@ -110,13 +111,23 @@ internal class XPostExtractor(
     companion object {
         fun isSupported(url: String): Boolean =
             xPostId(url) != null || xArticlePostId(url) != null || xStandaloneArticleId(url) != null
+
+        fun hasInvalidStatusId(url: String): Boolean {
+            val page = url.toHttpUrlOrNull() ?: return false
+            if (page.host !in xHosts) return false
+            val path = page.pathSegments.joinToString("/", prefix = "/")
+            val id = xStatusPath.find(path)?.groupValues?.get(1) ?: return false
+            return !xId.matches(id)
+        }
     }
 }
 
 private const val X_PAGE_AGENT = "media-dler Android"
 private val xHandle = Regex("[a-zA-Z0-9_]{1,15}")
 internal val xId = Regex("[0-9]{1,20}")
-private val xPostPath = Regex("""^/(?:[a-z0-9_]+|i/web)/status/([0-9]{1,20})(?:/(?:photo|video)/[0-9]+)?/?$""", RegexOption.IGNORE_CASE)
+private const val X_STATUS_PREFIX = """^/(?:[a-z0-9_]+|i/web)/status"""
+private val xStatusPath = Regex("""$X_STATUS_PREFIX(?:/([^/]*)|$)""", RegexOption.IGNORE_CASE)
+private val xPostPath = Regex("""$X_STATUS_PREFIX/(${xId.pattern})(?:/(?:photo|video)/[0-9]+)?/?$""", RegexOption.IGNORE_CASE)
 private val xArticlePostPath = Regex("""^/(?!i/)[a-z0-9_]{1,15}/article/([0-9]{1,20})/?$""", RegexOption.IGNORE_CASE)
 private val xStandaloneArticlePath = Regex("""^/i/article/([0-9]{1,20})/?$""", RegexOption.IGNORE_CASE)
 private val xHosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com")
