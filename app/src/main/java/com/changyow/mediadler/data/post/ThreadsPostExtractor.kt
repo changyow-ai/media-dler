@@ -10,6 +10,7 @@ import com.changyow.mediadler.data.threads.threadsNavigationHeaders
 import com.changyow.mediadler.data.web.SitePageClient
 import java.net.URI
 import java.net.URLDecoder
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -33,7 +34,7 @@ class ThreadsPostExtractor(
         val permalink = "https://www.threads.com/@${ThreadsUrl.handle(resolved)}/post/$code"
         val page = read(permalink) { ThreadsUrl.postCode(it) == code }
         val main = page?.let { parseThreadsPost(it, permalink) }
-        if (main != null && main.post.media.size >= main.expectedMedia) return main.post
+        if (main?.complete == true) return main.post
 
         val embedUrl = checkNotNull(ThreadsUrl.embedUrlOrNull(permalink))
         val embed = read(embedUrl) { candidate ->
@@ -41,17 +42,14 @@ class ThreadsPostExtractor(
             candidate.substringBefore('?').removeSuffix("/").endsWith("/embed") &&
                 ThreadsUrl.postCode(unwrapped) == code
         }
-        val embedded = embed?.let { parseThreadsPost(it, permalink) ?: parseThreadsEmbed(it, permalink) }
-        val post = main?.post?.let { content ->
-            content.copy(
-                text = content.text.ifBlank { embedded?.post?.text.orEmpty() },
-                media = embedded?.post?.media?.takeIf { it.size > content.media.size } ?: content.media,
-            )
-        } ?: embedded?.post
-        checkNotNull(post) { "無法取得 Threads 貼文正文或附件，請確認貼文可公開瀏覽" }
-        val expected = maxOf(main?.expectedMedia ?: 0, embedded?.expectedMedia ?: 0)
-        check(post.media.size >= expected) { "Threads 僅取得 ${post.media.size} / $expected 個附件" }
-        return post
+        val embedded = embed?.let { parseThreadsEmbed(it, permalink) }
+        val result = checkNotNull(main?.withEmbed(embedded) ?: embedded) {
+            "無法取得 Threads 貼文正文或附件，請確認貼文可公開瀏覽"
+        }
+        check(result.complete) {
+            "Threads 僅取得 ${result.post.media.size} / ${result.expectedMedia} 個附件"
+        }
+        return result.post
     }
 
     private suspend fun read(url: String, allowed: (String) -> Boolean): String? = try {
@@ -66,10 +64,43 @@ class ThreadsPostExtractor(
     }
 }
 
-internal data class ParsedThreadsPost(val post: SocialPost, val expectedMedia: Int)
+internal data class ParsedThreadsEntry(val entry: PostEntry, val expectedMedia: Int) {
+    val hasContent = entry.text.isNotBlank() || entry.quote != null || expectedMedia > 0
+}
+
+internal class ParsedThreadsPost(private val entries: List<ParsedThreadsEntry>, interrupted: Boolean = false) {
+    val post = threadPost(entries.map { it.entry }, interrupted)
+    val expectedMedia = entries.sumOf { it.expectedMedia }
+    val complete = post.media.size >= expectedMedia
+
+    fun withEmbed(embed: ParsedThreadsPost?): ParsedThreadsPost {
+        if (embed == null || embed.post.sourceUrl != post.sourceUrl) return this
+        val code = ThreadsUrl.postCode(post.sourceUrl)
+        val rootId = entries.first().entry.id
+        val otherId = embed.entries.first().entry.id
+        if (rootId != otherId && rootId != code && otherId != code) return this
+        val replies = embed.entries.drop(1).associateByTo(linkedMapOf()) { it.entry.id }
+        val completed = entries.mapIndexed { index, main ->
+            val other = if (index == 0) embed.entries.first() else replies.remove(main.entry.id) ?: return@mapIndexed main
+            val entry = main.entry.copy(
+                id = if (index == 0 && rootId == code) otherId else main.entry.id,
+                sourceUrl = main.entry.sourceUrl ?: other.entry.sourceUrl,
+                text = main.entry.text.ifBlank { other.entry.text },
+                author = main.entry.author?.takeUnless { it.startsWith("@") }
+                    ?: other.entry.author?.takeUnless { it.startsWith("@") } ?: main.entry.author,
+                publishedAt = main.entry.publishedAt ?: other.entry.publishedAt,
+                replyTo = main.entry.replyTo ?: other.entry.replyTo,
+                quote = main.entry.quote ?: other.entry.quote,
+                media = other.entry.media.takeIf { it.size > main.entry.media.size } ?: main.entry.media,
+            )
+            ParsedThreadsEntry(entry, maxOf(main.expectedMedia, other.expectedMedia))
+        }
+        return ParsedThreadsPost(completed + replies.values, post.threadInterrupted || embed.post.threadInterrupted)
+    }
+}
 
 internal fun parseThreadsPost(html: String, permalink: String): ParsedThreadsPost? {
-    val code = ThreadsUrl.postCode(permalink) ?: return null
+    val code = ThreadsUrl.postCode(permalink)?.takeIf(threadsCode::matches) ?: return null
     val nodes = postJsonScripts(html).flatMap(::threadsObjects).filter { node ->
         node.obj("data")?.obj("media") != null || node.text("code") == code ||
             (node.obj("user") != null && node.postId() != null)
@@ -78,86 +109,143 @@ internal fun parseThreadsPost(html: String, permalink: String): ParsedThreadsPos
     val root = canonical.firstOrNull { it.text("code") == code }
         ?: nodes.filter { it.text("code") == code && it.obj("user") != null }.maxByOrNull { it.completeness() }
         ?: return null
-    if (root.info()?.flag("is_post_unavailable") == true) return null
-    val user = root.obj("user")
-    val author = postAuthor(user?.text("full_name"), user?.text("username") ?: ThreadsUrl.handle(permalink))
-    val posts = authorPosts(root, canonical, nodes)
-    val headers = mediaHeaders(permalink)
-    val media = mutableListOf<PostMedia>()
-    var expected = 0
-    val texts = posts.mapNotNull { post ->
+    if (root.unavailable()) return null
+    val handle = root.obj("user")?.text("username") ?: ThreadsUrl.handle(permalink)
+    fun parseEntry(post: JsonObject): ParsedThreadsEntry {
+        val user = post.obj("user")
+        val username = user?.text("username") ?: handle
+        val source = if (post === root) permalink else post.permalink(username)
+        val headers = mediaHeaders(source ?: permalink)
+        val media = mutableListOf<PostMedia>()
         val carousel = post.array("carousel_media")
-        if (carousel != null) {
-            expected += maxOf(carousel.size, post.number("carousel_media_count") ?: 0)
+        var expected = if (carousel != null) {
             media += carousel.mapNotNull { (it as? JsonObject)?.media(headers) }
+            maxOf(carousel.size, post.number("carousel_media_count") ?: 0)
         } else {
-            val item = post.media(headers)
-            if (item != null || post.number("media_type") in setOf(1, 2, 8)) expected++
-            item?.let(media::add)
+            post.media(headers)?.let(media::add)
+            if (media.isNotEmpty() || post.number("media_type") in setOf(1, 2, 8)) 1 else 0
         }
-        val caption = post.obj("caption")?.text("text")?.trim().orEmpty()
-        val info = post.info()
-        val snippet = info?.obj("snippet_attachment_info")
-        val snippetText = snippet?.obj("text_fragments")?.array("fragments")
-            ?.mapNotNull { (it as? JsonObject)?.text("plaintext") }?.joinToString("").orEmpty()
-        val link = info?.obj("link_preview_attachment")?.text("url")?.let(::threadsOutboundLink)
+        val link = post.link()
         if (link != null && threadsInstagramReel.matches(link)) {
             expected++
             media += PostMedia(link, PostMediaKind.VIDEO, downloadWithYtDlp = true)
         }
-        listOfNotNull(
-            caption, snippet?.text("title")?.trim(), snippetText,
-            link?.takeUnless { it in caption || it in snippetText },
-        ).filter(String::isNotBlank).joinToString("\n\n").takeIf(String::isNotBlank)
+        val quote = post.info()?.obj("share_info")?.obj("quoted_post")?.let { quoted ->
+            val account = quoted.obj("user")
+            PostQuote(
+                sourceUrl = quoted.permalink(account?.text("username")),
+                text = quoted.body(quoted.link()),
+                author = postAuthor(account?.text("full_name"), account?.text("username")),
+                publishedAt = quoted.publishedAt(),
+            )
+        }
+        val entry = PostEntry(
+            id = post.postId() ?: code,
+            sourceUrl = source,
+            text = post.body(link),
+            author = postAuthor(user?.text("full_name"), username),
+            publishedAt = post.publishedAt(),
+            replyTo = post.parentId(),
+            quote = quote,
+            media = media,
+        )
+        return ParsedThreadsEntry(entry, expected)
     }
-    val text = texts.joinToString("\n\n")
-    val unique = media.distinctBy { it.url.substringBefore('?') }
-    if (text.isBlank() && unique.isEmpty()) return null
-    return ParsedThreadsPost(SocialPost(permalink, text, author, unique), expected - (media.size - unique.size))
+
+    val first = parseEntry(root)
+    if (!first.hasContent) return null
+    val (replies, cut) = authorReplies(root, canonical, nodes)
+    var interrupted = cut
+    val entries = mutableListOf(first)
+    val seen = mutableSetOf(first.entry.id)
+    var index = 0
+    while (index < entries.size) {
+        for (reply in replies[entries[index++].entry.id].orEmpty()) {
+            if (!seen.add(checkNotNull(reply.postId()))) continue
+            val next = if (reply.unavailable()) null else parseEntry(reply)
+            if (next == null || !next.hasContent) interrupted = true else entries.add(next)
+        }
+    }
+    return ParsedThreadsPost(entries, interrupted)
 }
 
-private fun authorPosts(root: JsonObject, canonical: List<JsonObject>, fallback: List<JsonObject>): List<JsonObject> {
-    val rootId = root.postId() ?: return listOf(root)
-    val rootUser = root.obj("user") ?: return listOf(root)
+private fun JsonObject.permalink(username: String?): String? {
+    val code = text("code")?.takeIf(threadsCode::matches) ?: return null
+    return username?.let { "https://www.threads.com/@$it/post/$code" }?.takeIf(ThreadsUrl::isSupported)
+}
+
+private fun JsonObject.publishedAt(): String? = text("taken_at")?.toLongOrNull()
+    ?.takeIf { it in 1..Instant.MAX.epochSecond }?.let { Instant.ofEpochSecond(it).toString() }
+
+private fun JsonObject.link() = info()?.obj("link_preview_attachment")?.text("url")?.let(::threadsOutboundLink)
+
+private fun JsonObject.body(link: String?): String {
+    val caption = obj("caption")?.text("text")?.trim().orEmpty()
+    val snippet = info()?.obj("snippet_attachment_info")
+    val snippetText = snippet?.obj("text_fragments")?.array("fragments")
+        ?.mapNotNull { (it as? JsonObject)?.text("plaintext") }?.joinToString("").orEmpty()
+    return listOfNotNull(
+        caption, snippet?.text("title")?.trim(), snippetText,
+        link?.takeUnless { it in caption || it in snippetText },
+    ).filter(String::isNotBlank).joinToString("\n\n")
+}
+
+private data class AuthorReplies(
+    val byParent: Map<String?, List<JsonObject>> = emptyMap(),
+    val interrupted: Boolean = false,
+)
+
+private fun authorReplies(root: JsonObject, canonical: List<JsonObject>, fallback: List<JsonObject>): AuthorReplies {
+    val rootId = root.postId() ?: return AuthorReplies()
+    val rootUser = root.obj("user") ?: return AuthorReplies()
     val authorId = rootUser.text("id") ?: rootUser.text("pk")
     val authorHandle = rootUser.text("username")
     val records = listOf(root) + canonical.filter { it !== root && it.postId() == rootId }
     val infoRecords = records.mapNotNull(JsonObject::info)
-    val hasReplyConnections = infoRecords.any { it.obj("self_thread")?.obj("posts") != null || it.obj("direct_replies") != null }
-    val scoped = infoRecords.flatMap { info ->
-        val selfThread = info.obj("self_thread")?.obj("posts").edgeNodes()
-        val directReplies = info.obj("direct_replies").edgeNodes().flatMap { node ->
+    val selfThreads = infoRecords.mapNotNull { it.obj("self_thread")?.obj("posts") }
+    val directReplies = infoRecords.mapNotNull { it.obj("direct_replies") }
+    val continuations = selfThreads.flatMap { it.edgeNodes() }
+    val candidates = if (selfThreads.isEmpty() && directReplies.isEmpty()) fallback else {
+        continuations + directReplies.flatMap { it.edgeNodes() }.flatMap { node ->
             node.obj("posts")?.edgeNodes() ?: listOf(node.obj("post") ?: node)
         }
-        selfThread + directReplies
     }
-    val candidates = if (hasReplyConnections) scoped else fallback
-    val replies = candidates.filter { record ->
+    val byId = candidates.filter { record ->
         val user = record.obj("user") ?: return@filter false
         val sameAuthor = if (authorId != null) authorId == (user.text("id") ?: user.text("pk"))
         else authorHandle?.equals(user.text("username"), ignoreCase = true) == true
-        sameAuthor && record.info()?.flag("is_post_unavailable") != true && record.postId() != null
-    }.groupBy { it.postId() }.values.mapNotNull { candidates ->
-        candidates.maxByOrNull { it.completeness() }
-    }.groupBy { it.info()?.text("reply_to_post_id")?.substringBefore('_') }
-    return buildList {
-        add(root)
-        val seen = mutableSetOf(rootId)
-        var index = 0
-        while (index < size) {
-            for (reply in replies[get(index++).postId()].orEmpty()) {
-                val id = reply.postId() ?: continue
-                if (seen.add(id)) add(reply)
-            }
-        }
+        sameAuthor && record.postId() != null
+    }.groupBy { it.postId() }.mapValues { (_, versions) ->
+        versions.maxBy { if (it.unavailable()) -1 else it.completeness() }
     }
+    val ancestors = mutableSetOf(rootId)
+    var parent = root.parentId()
+    while (parent != null && ancestors.add(parent)) parent = byId[parent]?.parentId()
+    val known = fallback.mapNotNullTo(ancestors.toMutableSet()) { it.postId() }
+    val interrupted = selfThreads.any { it.obj("page_info")?.flag("has_next_page") == true } ||
+        continuations.any { record ->
+            val id = record.postId()
+            if (id in ancestors) return@any false
+            val replyTo = record.parentId()
+            (record.unavailable() && record.obj("user") == null) ||
+                (id in byId && replyTo != null && replyTo !in known)
+        }
+    return AuthorReplies(byId.values.groupBy { it.parentId() }, interrupted)
 }
 
 private fun JsonObject?.edgeNodes(): List<JsonObject> = this?.array("edges")?.mapNotNull { edge ->
     (edge as? JsonObject)?.obj("node")
 }.orEmpty()
 
-private fun parseThreadsEmbed(embed: String, permalink: String): ParsedThreadsPost? {
+internal fun parseThreadsEmbed(embed: String, permalink: String): ParsedThreadsPost? {
+    val data = parseThreadsPost(embed, permalink)
+    if (data?.complete == true) return data
+    val rendered = parseRenderedThreadsPost(embed, permalink)
+    return data?.withEmbed(rendered) ?: rendered
+}
+
+private fun parseRenderedThreadsPost(embed: String, permalink: String): ParsedThreadsPost? {
+    val code = ThreadsUrl.postCode(permalink)?.takeIf(threadsCode::matches) ?: return null
     val scope = ThreadsEmbedParser.sharedPostHtml(embed, permalink)
     if (scope.isBlank()) return null
     val opening = postHtmlElements(scope, "div").firstOrNull { tag ->
@@ -188,7 +276,14 @@ private fun parseThreadsEmbed(embed: String, permalink: String): ParsedThreadsPo
             )
         }
     if (text.isBlank() && media.isEmpty()) return null
-    return ParsedThreadsPost(SocialPost(permalink, text, ThreadsUrl.handle(permalink), media), media.size)
+    val entry = PostEntry(
+        id = code,
+        sourceUrl = permalink,
+        text = text,
+        author = postAuthor(null, ThreadsUrl.handle(permalink)),
+        media = media,
+    )
+    return ParsedThreadsPost(listOf(ParsedThreadsEntry(entry, media.size)))
 }
 
 private fun threadsObjects(root: JsonObject): Sequence<JsonObject> = sequence {
@@ -198,7 +293,9 @@ private fun threadsObjects(root: JsonObject): Sequence<JsonObject> = sequence {
         when (val node = queue.removeLast()) {
             is JsonObject -> {
                 yield(node)
-                for (child in node.values.reversed()) if (child is JsonObject || child is JsonArray) queue.add(child)
+                for ((field, child) in node.entries.reversed()) {
+                    if (field != "quoted_post" && (child is JsonObject || child is JsonArray)) queue.add(child)
+                }
             }
             is JsonArray -> for (child in node.asReversed()) if (child is JsonObject || child is JsonArray) queue.add(child)
             else -> Unit
@@ -241,7 +338,12 @@ private fun threadsWebUri(url: String): URI? = runCatching { URI(url) }.getOrNul
     it.scheme in setOf("https", "http") && it.host != null && it.userInfo == null
 }
 
-private fun JsonObject.postId() = (text("pk") ?: text("id"))?.substringBefore('_')
+private val threadsCode = Regex("[A-Za-z0-9_-]+")
+private val threadsNativeId = Regex("[0-9]+(?:_[0-9]+)?")
+private fun String.nativeId() = takeIf(threadsNativeId::matches)?.substringBefore('_')
+private fun JsonObject.postId() = text("pk")?.nativeId() ?: text("id")?.nativeId()
+private fun JsonObject.parentId() = info()?.text("reply_to_post_id")?.nativeId()
+private fun JsonObject.unavailable() = info()?.flag("is_post_unavailable") == true
 private fun JsonObject.completeness() = threadsContentFields.count { field -> this[field]?.let { it != JsonNull } == true }
 private fun JsonObject.info() = obj("text_post_app_info")
 private fun JsonObject.obj(key: String) = get(key) as? JsonObject

@@ -122,6 +122,7 @@ open class PostMarkdownActivity : ComponentActivity() {
         val store = appContainer.postArchives
         var showingArticle by rememberSaveable(id) { mutableStateOf(matchInArticle) }
         var articleRequested by rememberSaveable(id) { mutableStateOf(matchInArticle) }
+        var articleNumber by rememberSaveable(id) { mutableStateOf<Int?>(null) }
         var document by remember(id) { mutableStateOf<Result<PostMarkdownDocument>?>(null) }
         LaunchedEffect(id) {
             document = readDocument {
@@ -168,6 +169,7 @@ open class PostMarkdownActivity : ComponentActivity() {
             writeExport(it, false)
         }
         val opened = document?.getOrNull()
+        val page = if (showingArticle) article?.selectedArticle(articleNumber) else document
         val asZip = opened?.let { it.articleTitle != null || it.attachments.any { item -> item.isVideo } } == true
         val name = "social-post-$id"
         var choosingFormat by remember { mutableStateOf(false) }
@@ -175,7 +177,7 @@ open class PostMarkdownActivity : ComponentActivity() {
             topBar = {
                 TopAppBar(
                     title = {
-                        val title = if (showingArticle) article?.getOrNull()?.title ?: opened?.articleTitle else opened?.title
+                        val title = page?.getOrNull()?.title ?: opened?.articleTitle?.takeIf { showingArticle }
                         Text(title ?: "貼文備份", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
                     navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
@@ -218,8 +220,9 @@ open class PostMarkdownActivity : ComponentActivity() {
             snackbarHost = { SnackbarHost(messages) },
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
-                readerState.SaveableStateProvider(showingArticle) {
-                    DocumentContent(if (showingArticle) article else document, showingArticle) {
+                readerState.SaveableStateProvider(if (showingArticle) articleNumber ?: 0 else -1) {
+                    DocumentContent(page, showingArticle, articleNumber) {
+                        articleNumber = it
                         articleRequested = true
                         showingArticle = true
                     }
@@ -235,6 +238,7 @@ open class PostMarkdownActivity : ComponentActivity() {
         var selectedFolder by rememberSaveable(markdown) { mutableStateOf<Uri?>(null) }
         var showingArticle by rememberSaveable(markdown) { mutableStateOf(matchInArticle) }
         var articleRequested by rememberSaveable(markdown) { mutableStateOf(matchInArticle) }
+        var articleNumber by rememberSaveable(markdown) { mutableStateOf<Int?>(null) }
         var openArticleAfterPicking by rememberSaveable(markdown) { mutableStateOf(false) }
         val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
@@ -284,7 +288,7 @@ open class PostMarkdownActivity : ComponentActivity() {
         BackHandler(enabled = showingArticle) { showingArticle = false }
         val readerState = rememberSaveableStateHolder()
         val messages = remember { SnackbarHostState() }
-        val document = if (showingArticle) article else files?.map { it.document }
+        val document = if (showingArticle) article?.selectedArticle(articleNumber) else files?.map { it.document }
         val missingVideo = (opened?.document?.attachments.orEmpty() + article?.getOrNull()?.attachments.orEmpty())
             .any { it.isVideo && it.uri == null }
         Scaffold(
@@ -325,8 +329,9 @@ open class PostMarkdownActivity : ComponentActivity() {
             snackbarHost = { SnackbarHost(messages) },
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
-                readerState.SaveableStateProvider(showingArticle) {
-                    DocumentContent(document, showingArticle) {
+                readerState.SaveableStateProvider(if (showingArticle) articleNumber ?: 0 else -1) {
+                    DocumentContent(document, showingArticle, articleNumber) {
+                        articleNumber = it
                         if (opened?.articleUri != null) {
                             articleRequested = true
                             showingArticle = true
@@ -492,9 +497,14 @@ open class PostMarkdownActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun DocumentContent(result: Result<PostMarkdownDocument>?, article: Boolean, onOpenArticle: () -> Unit) {
+    private fun DocumentContent(
+        result: Result<PostMarkdownDocument>?,
+        article: Boolean,
+        articleNumber: Int?,
+        onOpenArticle: (Int) -> Unit,
+    ) {
         val document = result?.getOrNull()
-        val target = this !is OpenPostMarkdownActivity && article == matchInArticle
+        val target = this !is OpenPostMarkdownActivity && article == matchInArticle && (!article || articleNumber == null)
         if (document != null) PostMarkdownView(
             document, onOpenArticle,
             initialSection = if (target) intent.getIntExtra(MATCH_SECTION, -1) else -1,
@@ -555,3 +565,9 @@ class OpenPostMarkdownActivity : PostMarkdownActivity()
 
 private fun PostMarkdownDocument.edited(metadata: PostMetadata) =
     copy(note = metadata.note, category = metadata.category)
+
+private fun Result<PostMarkdownDocument>.selectedArticle(number: Int?): Result<PostMarkdownDocument> {
+    if (number == null || isFailure) return this
+    val article = getOrThrow().article(number) ?: return Result.failure(IllegalArgumentException("找不到這篇文章"))
+    return Result.success(article)
+}

@@ -4,9 +4,20 @@ import android.app.Instrumentation
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.delay
+
+@androidx.annotation.RequiresApi(29)
+internal fun visiblePostNodes() = WindowInspector.getGlobalWindowViews().filter { it.hasWindowFocus() }
+    .flatMap { it.allViews.filterIsInstance<ViewRootForTest>().toList() }
+    .filterNot { it.hasPendingMeasureOrLayout }
+    .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
+    .filterNot { it.boundsInWindow.isEmpty }
 
 internal suspend fun Instrumentation.awaitPostNode(
     label: String,

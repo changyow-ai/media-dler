@@ -7,9 +7,12 @@ import com.changyow.mediadler.data.api.ApiClient
 import com.changyow.mediadler.data.api.ApiTestServer
 import com.changyow.mediadler.data.post.PostArticle
 import com.changyow.mediadler.data.post.PostArticleBlock
+import com.changyow.mediadler.data.post.PostEntry
 import com.changyow.mediadler.data.post.PostMedia
 import com.changyow.mediadler.data.post.PostMediaKind
+import com.changyow.mediadler.data.post.PostQuote
 import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.data.post.threadPost
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -23,6 +26,78 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 
 class PostTranslationTest {
+    @Test fun repeatedImagesKeepTheirEntryAndArticlePositionsWithoutRenumberingText() {
+        val image = PostMedia("same", PostMediaKind.IMAGE)
+        val video = PostMedia("clip", PostMediaKind.VIDEO)
+        val post = threadPost(listOf(
+            PostEntry("1", "https://x.com/i/status/1", "", media = listOf(image)),
+            PostEntry(
+                "2", "https://x.com/i/status/2", "Again", replyTo = "1", media = listOf(video, image),
+                article = PostArticle("article", "Title", listOf(
+                    PostArticleBlock.Media(video.url),
+                    PostArticleBlock.Text("Before"),
+                    PostArticleBlock.Media(image.url),
+                    PostArticleBlock.Text("After"),
+                )),
+                articleMedia = listOf(video, image),
+            ),
+        ))
+        assertEquals(listOf(
+            PostReadingImage(image, 0),
+            PostParagraph(1, "Again", false, 1),
+            PostReadingImage(image, 1),
+            PostParagraph(2, "Title", true, 1),
+            PostParagraph(3, "Before", false, 1),
+            PostReadingImage(image, 1),
+            PostParagraph(4, "After", false, 1),
+        ), post.readingItems())
+        assertEquals(listOf("Again", "Title", "Before", "After"), post.readingParagraphs().map { it.text })
+    }
+
+    @Test fun threadKeepsEachArticleWithItsEntryAndRetriesOnlyMissingSelectedLines() = runBlocking {
+        val post = threadPost(listOf(
+            PostEntry(
+                "1", "https://x.com/i/status/1", "Hello\nUnselected", "@sample",
+                quote = PostQuote(null, "Quoted"),
+                article = PostArticle("first", "Morning", listOf(PostArticleBlock.Text("Hello"))),
+            ),
+            PostEntry(
+                "2", "https://x.com/i/status/2", "Hello", "@sample", replyTo = "1",
+                article = PostArticle("second", "Evening", listOf(PostArticleBlock.Text("Goodnight"))),
+            ),
+        ))
+        val paragraphs = post.readingParagraphs()
+        assertEquals(listOf(
+            PostParagraph(1, "Hello", false, 0),
+            PostParagraph(2, "Unselected", false, 0),
+            PostParagraph(3, "Morning", true, 0),
+            PostParagraph(4, "Hello", false, 0),
+            PostParagraph(5, "Hello", false, 1),
+            PostParagraph(6, "Evening", true, 1),
+            PostParagraph(7, "Goodnight", false, 1),
+        ), paragraphs)
+        val selected = paragraphs.filterNot { it.id == 2 }
+        val inputs = mutableListOf<String>()
+        val translated = mutableMapOf<Int, String>()
+        assertFailsWith<IOException> {
+            translatePost(selected, translated) { input, _ ->
+                inputs.add(input)
+                if (inputs.size == 1) """[{"id":4,"text":"早安"},{"id":3,"text":"早晨"},{"id":1,"text":"你好"}]"""
+                else """[{"id":7,"text":"晚安"},{"id":1,"text":"錯置"},{"id":5,"text":"嗨"}]"""
+            }
+        }
+        assertEquals(listOf(
+            """{"1":"Hello","3":"Morning","4":"Hello"}""",
+            """{"5":"Hello","6":"Evening","7":"Goodnight"}""",
+        ), inputs)
+        assertEquals(mapOf(1 to "你好", 3 to "早晨", 4 to "早安", 5 to "嗨", 7 to "晚安"), translated)
+        translatePost(selected, translated) { input, _ ->
+            assertEquals("""{"6":"Evening"}""", input)
+            """[{"id":6,"text":"傍晚"}]"""
+        }
+        assertEquals(listOf("你好", "早晨", "早安", "嗨", "傍晚", "晚安"), selected.map { translated.getValue(it.id) })
+    }
+
     @Test fun onlySelectedTextReachesTheConfiguredServiceAndRepeatedLinesKeepTheirOwnTranslations() = runBlocking {
         val server = ApiTestServer()
         val profile = ApiProfile("chosen", "fixture", ApiProvider.OPENAI, server.baseUrl, "private-key")

@@ -118,7 +118,7 @@ class PostZipRestoreTest {
             File(directory, "archive.json").writeText(Json.encodeToString(post))
             File(directory, "post.md").outputStream().use { PostArchiveMarkdown.write(post, directory, it) }
             File(directory, "article.md").outputStream().use {
-                PostArchiveMarkdown.writeArticle(article, mapOf(videoUrl to video), directory, it)
+                PostArchiveMarkdown.writeArticle(article, listOf(video), directory, it)
             }
             originals.save(SocialPost(url, "另存版本"), id = copyId)
             for (key in listOf(id, copyId)) {

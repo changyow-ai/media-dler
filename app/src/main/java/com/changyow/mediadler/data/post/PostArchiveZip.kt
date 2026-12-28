@@ -9,6 +9,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.time.DateTimeException
 import java.util.Base64
 import java.util.UUID
 import java.util.zip.CRC32
@@ -74,7 +75,7 @@ internal object PostArchiveZip {
                 output.write(buffer, 0, count)
             }
         }
-        val archive = ZipFile(source).use { zip ->
+        val verified = ZipFile(source).use { zip ->
             val entry = requireNotNull(zip.getEntry(METADATA_NAME)) { "缺少 archive.json，請選擇含備份清單的貼文 ZIP" }
             require(entry.size in 1L..MAX_MANIFEST_BYTES.toLong()) { "備份清單大小異常" }
             val bytes = ByteArray(entry.size.toInt())
@@ -86,6 +87,7 @@ internal object PostArchiveZip {
             require(manifest.version == VERSION) { "不支援這個 ZIP 備份版本" }
             val post = manifest.archive.forExport()
             require(post.id.length == 36 && UUID.fromString(post.id).toString() == post.id && isWebLink(post.sourceUrl)) { "貼文識別碼或來源無效" }
+            post.validateThread()
             val media = post.media.associateBy { it.relativePath }
             require(media.size == post.media.size && media.all { (path, item) ->
                 MEDIA_PATH.matches(path) && if (item.isVideo) {
@@ -120,12 +122,48 @@ internal object PostArchiveZip {
                 }
                 require(hash == manifest.sha256[file.name]) { "檔案校驗失敗 ${file.name}" }
             }
-            post
+            manifest
         }
         check(source.delete()) { "無法移除匯入暫存檔" }
+        val archive = verified.archive.forExport()
         val images = archive.mainMedia.filterNot(PostArchiveMedia::isVideo)
         if (images.isNotEmpty()) restoreImages(directory, images)
+        if (archive.entries.isNotEmpty()) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            PostArchiveMarkdown.write(archive, directory, object : OutputStream() {
+                override fun write(value: Int) = digest.update(value.toByte())
+                override fun write(bytes: ByteArray, offset: Int, count: Int) = digest.update(bytes, offset, count)
+            })
+            require(Base64.getEncoder().encodeToString(digest.digest()) == verified.sha256[MARKDOWN_NAME]) {
+                "串文內容或附件位置與 Markdown 不符"
+            }
+        }
         return archive
+    }
+
+    private fun PostArchive.validateThread() {
+        if (entries.isEmpty()) {
+            require(!threadInterrupted) { "備份缺少串文內容" }
+            return
+        }
+        val identifier = Regex("[A-Za-z0-9_-]+")
+        val seen = mutableSetOf<String>()
+        require(entries.first().sourceUrl == sourceUrl && entries.first().author == author &&
+            entries.threadText() == text &&
+            entries.sumOf { it.mediaCount.toLong() } == mainMedia.size.toLong() &&
+            entries.firstNotNullOfOrNull { it.articleTitle } == article?.title) { "備份的串文內容與清單不符" }
+        for ((index, entry) in entries.withIndex()) {
+            require(entry.mediaCount >= 0 && identifier.matches(entry.id) &&
+                (entry.replyTo == null || identifier.matches(entry.replyTo)) &&
+                (index == 0 || entry.replyTo in seen) && seen.add(entry.id)) { "備份的串文順序無效" }
+            require(listOfNotNull(entry.sourceUrl, entry.quote?.sourceUrl).all(::isWebLink)) { "備份的串文來源無效" }
+            try {
+                entry.publishedAt?.postDateLabel()
+                entry.quote?.publishedAt?.postDateLabel()
+            } catch (error: DateTimeException) {
+                throw IllegalArgumentException("備份的串文時間無效", error)
+            }
+        }
     }
 
     private suspend fun restoreImages(directory: File, images: List<PostArchiveMedia>) {

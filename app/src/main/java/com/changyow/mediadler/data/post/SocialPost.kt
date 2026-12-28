@@ -2,7 +2,11 @@ package com.changyow.mediadler.data.post
 
 import com.changyow.mediadler.core.extract.ThreadsUrl
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Base64
+import kotlinx.serialization.Serializable
 
 data class SocialPost(
     val sourceUrl: String,
@@ -10,7 +14,69 @@ data class SocialPost(
     val author: String? = null,
     val media: List<PostMedia> = emptyList(),
     val article: PostArticle? = null,
+    val entries: List<PostEntry> = emptyList(),
+    val threadInterrupted: Boolean = false,
 )
+
+@Serializable
+data class PostQuote(
+    val sourceUrl: String?,
+    val text: String,
+    val author: String? = null,
+    val publishedAt: String? = null,
+)
+
+data class PostEntry(
+    val id: String,
+    val sourceUrl: String?,
+    val text: String,
+    val author: String? = null,
+    val publishedAt: String? = null,
+    val replyTo: String? = null,
+    val quote: PostQuote? = null,
+    val media: List<PostMedia> = emptyList(),
+    val article: PostArticle? = null,
+    val articleMedia: List<PostMedia> = emptyList(),
+)
+
+internal fun threadPost(entries: List<PostEntry>, interrupted: Boolean = false): SocialPost {
+    val root = entries.first()
+    val articles = entries.mapNotNull(PostEntry::article)
+    val document = articles.firstOrNull()?.let { first ->
+        first.copy(blocks = buildList {
+            addAll(first.blocks)
+            for ((index, next) in articles.drop(1).withIndex()) {
+                add(PostArticleBlock.Text(
+                    "<a id=\"article-${index + 2}\"></a>\n\n# ${next.title.asArticleMarkdown()}\n\n來源：<${next.sourceUrl}>",
+                ))
+                addAll(next.blocks)
+            }
+        })
+    }
+    return SocialPost(
+        sourceUrl = requireNotNull(root.sourceUrl),
+        text = entries.map(PostEntry::text).filter(String::isNotBlank).joinToString("\n\n"),
+        author = root.author,
+        media = entries.flatMap { it.media + it.articleMedia },
+        article = document,
+        entries = entries,
+        threadInterrupted = interrupted,
+    )
+}
+
+internal val SocialPost.hasContent: Boolean
+    get() = text.isNotBlank() || article != null || entries.any { it.quote != null }
+
+internal fun postEntryLabel(index: Int): String = if (index == 0) "主貼" else "第 ${index + 1} 則"
+
+internal fun interruptionLabel(count: Int): String = "串文讀取中斷，最後讀到第 $count 則"
+
+internal val SocialPost.interruptionLabel: String?
+    get() = if (threadInterrupted) interruptionLabel(entries.size) else null
+
+private val postDateFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+
+internal fun String.postDateLabel(): String = postDateFormat.format(Instant.parse(this).atZone(ZoneId.systemDefault()))
 
 data class PostArticle(val sourceUrl: String, val title: String, val blocks: List<PostArticleBlock>)
 
@@ -54,6 +120,21 @@ internal fun SocialPost.selectedAttachments(selection: String?): List<Boolean> {
 
 internal fun SocialPost.withMediaSelection(selection: String?): SocialPost {
     val selected = selectedAttachments(selection)
+    if (entries.isNotEmpty()) {
+        var index = 0
+        return threadPost(entries.map { entry ->
+            val attachments = entry.media.filter { selected[index++] }
+            val inlineStart = index
+            val article = entry.article?.let { item ->
+                item.copy(blocks = item.blocks.filter { it !is PostArticleBlock.Media || selected[index++] })
+            }
+            entry.copy(
+                media = attachments,
+                article = article,
+                articleMedia = entry.articleMedia.filterIndexed { offset, _ -> selected[inlineStart + offset] },
+            )
+        }, threadInterrupted)
+    }
     return copy(media = media.filterIndexed { index, _ -> selected[index] })
 }
 
@@ -72,6 +153,16 @@ internal fun PostMedia.assetKey(): String {
 internal fun SocialPost.postFingerprint(): String = buildString {
     appendLine(sourceUrl)
     appendLine(text.fingerprint())
+    if (entries.size > 1 || threadInterrupted || entries.singleOrNull()?.quote != null) {
+        appendLine("thread:$threadInterrupted")
+        for (entry in entries) {
+            appendLine("${entry.id}:${entry.replyTo}:${entry.media.size}:${entry.articleMedia.size}")
+            appendLine(entry.text.fingerprint())
+            appendLine(entry.article?.sourceUrl)
+            appendLine(entry.quote?.sourceUrl)
+            appendLine(entry.quote?.text?.fingerprint())
+        }
+    }
     media.forEach { appendLine(it.assetKey()) }
     article?.let {
         appendLine(it.sourceUrl)

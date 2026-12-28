@@ -28,6 +28,19 @@ data class PostArchiveMedia(val relativePath: String, val mimeType: String, val 
 data class PostArchiveArticle(val title: String, val mediaPaths: List<String>)
 
 @Serializable
+data class PostArchiveEntry(
+    val id: String,
+    val sourceUrl: String?,
+    val text: String,
+    val author: String?,
+    val publishedAt: String?,
+    val replyTo: String?,
+    val quote: PostQuote?,
+    val mediaCount: Int,
+    val articleTitle: String?,
+)
+
+@Serializable
 data class PostAttachment(
     val key: String,
     val kind: PostMediaKind,
@@ -57,6 +70,8 @@ data class PostArchive(
     val sourceVideoCount: Int? = null,
     val category: String? = null,
     val publicationNote: String? = note,
+    val entries: List<PostArchiveEntry> = emptyList(),
+    val threadInterrupted: Boolean = false,
 ) {
     internal fun forExport() = copy(publicationNote = note, repairJobId = null)
 
@@ -102,12 +117,19 @@ class PostArchiveStore internal constructor(
         val destination = File(root, id)
         load(id)?.let { return@withContext it }
         val selected = post.selectedAttachments(selection)
-        check(post.text.isNotBlank() || selected.any { it } || post.article != null) { "找不到可備份的貼文內容" }
+        check(post.hasContent || selected.any { it }) { "找不到可備份的貼文內容" }
         val original = PostArchive(
             id, post.sourceUrl, post.text, post.author, note?.trim()?.ifEmpty { null },
             System.currentTimeMillis(), emptyList(), videoQuality = videoQuality, fingerprint = post.postFingerprint(),
             sourceVideoCount = post.media.count { it.kind == PostMediaKind.VIDEO },
             attachments = post.media.mapIndexed { index, item -> PostAttachment(item.assetKey(), item.kind, selected[index]) },
+            entries = post.entries.map { entry ->
+                PostArchiveEntry(
+                    entry.id, entry.sourceUrl, entry.text, entry.author, entry.publishedAt,
+                    entry.replyTo, entry.quote, 0, entry.article?.title,
+                )
+            },
+            threadInterrupted = post.threadInterrupted,
         )
         check(root.mkdirs() || root.isDirectory) { "無法建立貼文備份資料夾" }
         val staged = Files.createTempDirectory(root.toPath(), ".pending-").toFile()
@@ -175,18 +197,22 @@ class PostArchiveStore internal constructor(
             }
         }
         val article = post.article
-        val articleUrls = article?.blocks.orEmpty().filterIsInstance<PostArticleBlock.Media>()
-            .mapTo(mutableSetOf(), PostArticleBlock.Media::url)
-        val inline = mutableMapOf<String, PostArchiveMedia>()
-        val media = slots.mapIndexedNotNull { index, slot ->
-            val file = slot.file ?: return@mapIndexedNotNull null
-            val url = post.media[index].url
-            if (url in articleUrls) {
-                inline[url] = file
-                if (!file.isVideo) return@mapIndexedNotNull null
-            }
-            file
+        val inline = mutableListOf<PostArchiveMedia?>()
+        var position = 0
+        val entries = archive.entries.mapIndexed { index, original ->
+            val entry = post.entries[index]
+            val end = position + entry.media.size
+            val saved = slots.subList(position, end).count { it.file != null }
+            position = end + entry.articleMedia.size
+            for (index in end until position) inline += slots[index].file
+            original.copy(mediaCount = saved)
         }
+        if (entries.isEmpty() && article != null) {
+            val byUrl = post.media.indices.associate { post.media[it].url to slots[it].file }
+            for (block in article.blocks) if (block is PostArticleBlock.Media) inline += byUrl.getValue(block.url)
+        }
+        val articleFiles = inline.filterNotNull().toSet()
+        val media = slots.mapNotNull { slot -> slot.file?.takeIf { it.isVideo || it !in articleFiles } }
         if (article != null) {
             File(staged, POST_ARTICLE_MARKDOWN_NAME).writeMarkdown { output ->
                 PostArchiveMarkdown.writeArticle(article, inline, directory, output)
@@ -198,8 +224,9 @@ class PostArchiveStore internal constructor(
             missingImages = slots.count { it.missing && it.kind == PostMediaKind.IMAGE },
             missingVideos = slots.count { it.missing && it.kind == PostMediaKind.VIDEO },
             article = article?.let {
-                PostArchiveArticle(it.title, inline.values.filter(PostArchiveMedia::isVideo).map(PostArchiveMedia::relativePath))
+                PostArchiveArticle(it.title, articleFiles.filter(PostArchiveMedia::isVideo).map(PostArchiveMedia::relativePath))
             },
+            entries = entries,
         )
     }
 

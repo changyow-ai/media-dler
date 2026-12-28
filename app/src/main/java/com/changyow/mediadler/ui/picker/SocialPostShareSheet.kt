@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -29,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,11 +66,15 @@ import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.core.model.isTerminal
 import com.changyow.mediadler.data.api.ApiClient
 import com.changyow.mediadler.data.post.PostArchive
-import com.changyow.mediadler.data.post.PostArticleBlock
 import com.changyow.mediadler.data.post.PostLifetime
+import com.changyow.mediadler.data.post.PostMedia
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.data.post.hasContent
+import com.changyow.mediadler.data.post.interruptionLabel
 import com.changyow.mediadler.data.post.mediaSelection
+import com.changyow.mediadler.data.post.postDateLabel
+import com.changyow.mediadler.data.post.postEntryLabel
 import com.changyow.mediadler.data.post.postHttpsUri
 import com.changyow.mediadler.download.PostBackupWorker
 import com.changyow.mediadler.ui.common.LibraryMenu
@@ -105,7 +111,6 @@ internal fun SocialPostShareSheet(
     var showNote by rememberSaveable { mutableStateOf(false) }
     var excluded by rememberSaveable { mutableStateOf(intArrayOf()) }
     var chosenQuality by rememberSaveable { mutableStateOf<VideoQuality?>(null) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     var pendingAction by remember { mutableStateOf<PostAction?>(null) }
     val busy = pendingAction != null
@@ -211,25 +216,13 @@ internal fun SocialPostShareSheet(
                 }
             }
             if (post != null) {
-                post.author?.let { author -> item { Text(author, style = MaterialTheme.typography.titleMedium) } }
-                if (post.text.isNotBlank()) item {
-                    var truncated by remember { mutableStateOf(false) }
-                    Column {
-                        Text(
-                            post.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = if (expanded) Int.MAX_VALUE else 4,
-                            overflow = TextOverflow.Ellipsis,
-                            onTextLayout = { truncated = it.hasVisualOverflow },
-                        )
-                        if (truncated || expanded) {
-                            TextButton(onClick = { expanded = !expanded }) {
-                                Text(if (expanded) "收合" else "展開全文")
-                            }
-                        }
-                    }
+                val threaded = post.entries.size > 1
+                if (post.entries.isEmpty()) {
+                    post.author?.let { author -> item { Text(author, style = MaterialTheme.typography.titleMedium) } }
+                    if (post.text.isNotBlank()) item { PreviewBody(post.text) }
+                    post.article?.let { article -> item { Text(article.title, style = MaterialTheme.typography.titleMedium) } }
                 }
-                post.article?.let { article -> item { Text(article.title, style = MaterialTheme.typography.titleMedium) } }
+                post.interruptionLabel?.let { warning -> item { Text(warning, color = MaterialTheme.colorScheme.error) } }
                 if (post.media.isNotEmpty()) item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("媒體 · 已選 $picked / ${post.media.size}", modifier = Modifier.weight(1f))
@@ -241,37 +234,78 @@ internal fun SocialPostShareSheet(
                         ) { Text(if (picked < post.media.size) "全選" else "取消全選") }
                     }
                 }
-                itemsIndexed(post.media) { index, media ->
-                    val checked = index !in excluded
-                    val isImage = media.kind == PostMediaKind.IMAGE
-                    val previewUrl = media.thumbnailUrl ?: media.url.takeIf { isImage }
-                    val fallbackIcon = if (isImage) Icons.Filled.Image else Icons.Filled.Videocam
-                    val earlier = post.media.subList(0, index).count { it.kind == media.kind }
-                    val name = "${if (isImage) "圖片" else "影片"} ${earlier + 1}"
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .toggleable(checked, enabled = !busy, role = Role.Checkbox) {
-                                excluded = if (it) excluded.filter { item -> item != index }.toIntArray() else excluded + index
-                            }.padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Checkbox(checked, onCheckedChange = null)
-                        if (previewUrl != null && postHttpsUri(previewUrl) != null) {
-                            AsyncImage(
-                                model = previewUrl,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
-                                placeholder = rememberVectorPainter(fallbackIcon),
-                                error = rememberVectorPainter(fallbackIcon),
-                            )
-                        } else {
-                            Icon(fallbackIcon, null, Modifier.size(48.dp))
+                fun LazyListScope.mediaRows(items: List<PostMedia>, offset: Int, prefix: String) {
+                    itemsIndexed(items) { position, media ->
+                        val index = offset + position
+                        val checked = index !in excluded
+                        val isImage = media.kind == PostMediaKind.IMAGE
+                        val previewUrl = media.thumbnailUrl ?: media.url.takeIf { isImage }
+                        val fallbackIcon = if (isImage) Icons.Filled.Image else Icons.Filled.Videocam
+                        val earlier = items.subList(0, position).count { it.kind == media.kind }
+                        val name = "$prefix${if (isImage) "圖片" else "影片"} ${earlier + 1}"
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .toggleable(checked, enabled = !busy, role = Role.Checkbox) {
+                                    excluded = if (it) excluded.filter { item -> item != index }.toIntArray() else excluded + index
+                                }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Checkbox(checked, onCheckedChange = null)
+                            if (previewUrl != null && postHttpsUri(previewUrl) != null) {
+                                AsyncImage(
+                                    model = previewUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
+                                    placeholder = rememberVectorPainter(fallbackIcon),
+                                    error = rememberVectorPainter(fallbackIcon),
+                                )
+                            } else {
+                                Icon(fallbackIcon, null, Modifier.size(48.dp))
+                            }
+                            Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            if (isImage) PostImageTextButton(media, name, !busy)
+                            else PostVideoTranscriptButton(post, media, name, !busy, archives)
                         }
-                        Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        if (isImage) PostImageTextButton(media, name, !busy)
-                        else PostVideoTranscriptButton(post, media, name, !busy, archives)
+                    }
+                }
+                if (post.entries.isEmpty()) mediaRows(post.media, 0, "")
+                val labels = post.entries.mapIndexed { index, entry -> entry.id to postEntryLabel(index) }.toMap()
+                var offset = 0
+                post.entries.forEachIndexed { index, entry ->
+                    val label = labels.getValue(entry.id)
+                    item(key = entry.id) {
+                        if (index > 0) HorizontalDivider(Modifier.padding(bottom = 12.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val parent = entry.replyTo?.let { labels[it] ?: it }
+                            if (threaded || parent != null) {
+                                Text(
+                                    if (parent == null) label else "$label · 回覆$parent",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            PreviewByline(entry.author, entry.publishedAt, entry.sourceUrl)
+                            if (entry.text.isNotBlank()) PreviewBody(entry.text)
+                            entry.quote?.let { quote ->
+                                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("引用", style = MaterialTheme.typography.labelLarge)
+                                        PreviewByline(quote.author, quote.publishedAt, quote.sourceUrl)
+                                        if (quote.text.isNotBlank()) PreviewBody(quote.text)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val prefix = if (threaded) "$label · " else ""
+                    mediaRows(entry.media, offset, prefix)
+                    offset += entry.media.size
+                    entry.article?.let { article ->
+                        item { Text(article.title, style = MaterialTheme.typography.titleMedium) }
+                        mediaRows(entry.articleMedia, offset, "${prefix}文章")
+                        offset += entry.articleMedia.size
                     }
                 }
             }
@@ -341,7 +375,7 @@ internal fun SocialPostShareSheet(
                     onClick = {
                         submit(PostAction.BACKUP) { onBackup(post, note.takeIf(String::isNotBlank), post.mediaSelection(excluded), quality) }
                     },
-                    enabled = !busy && (post.text.isNotBlank() || post.article != null || picked > 0),
+                    enabled = !busy && (post.hasContent || picked > 0),
                     modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
@@ -371,17 +405,40 @@ internal fun SocialPostShareSheet(
 }
 
 @Composable
+private fun PreviewByline(author: String?, publishedAt: String?, source: String?) {
+    author?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+    publishedAt?.let { Text(it.postDateLabel(), style = MaterialTheme.typography.bodySmall) }
+    source?.let {
+        SelectionContainer { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+@Composable
+private fun PreviewBody(text: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var truncated by remember { mutableStateOf(false) }
+    Column {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = if (expanded) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { truncated = it.hasVisualOverflow },
+        )
+        if (truncated || expanded) {
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "收合" else "展開全文")
+            }
+        }
+    }
+}
+
+@Composable
 private fun PostSummaryDialog(post: SocialPost, profile: ApiProfile, config: PostAiConfig, close: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     val result by produceState<Result<String>?>(null, attempt) {
         value = null
-        val text = buildString {
-            appendLine(post.text)
-            post.article?.let { article ->
-                appendLine(article.title)
-                for (block in article.blocks) if (block is PostArticleBlock.Text) appendLine(block.markdown)
-            }
-        }.trim()
+        val text = post.readingParagraphs().joinToString("\n\n") { it.text }
         value = try {
             Result.success(ApiClient.summarizePost(profile, config, text))
         } catch (e: IOException) {

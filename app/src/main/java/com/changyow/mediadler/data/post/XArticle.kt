@@ -42,10 +42,10 @@ internal fun parseXArticle(article: JsonObject, source: String): ParsedXArticle?
         }.toMap()
     val cover = (article.postObject("cover_media_results")?.postObject("result") ?: article.postObject("cover_media"))
         ?.let(::xArticleMedia)
-    val attachments = linkedMapOf<String, PostMedia>()
+    val attachments = mutableListOf<PostMedia>()
     val markdown = buildList {
         if (cover != null) {
-            attachments[cover.url] = cover
+            attachments.add(cover)
             add(PostArticleBlock.Media(cover.url))
         }
         for (block in blocks) {
@@ -61,7 +61,7 @@ internal fun parseXArticle(article: JsonObject, source: String): ParsedXArticle?
                             for (item in items) {
                                 val id = item.postString("media_id") ?: item.postString("mediaId")
                                 val media = mediaById[id] ?: return null
-                                attachments[media.url] = media
+                                attachments.add(media)
                                 add(PostArticleBlock.Media(media.url))
                             }
                         }
@@ -104,7 +104,7 @@ internal fun parseXArticle(article: JsonObject, source: String): ParsedXArticle?
         }
     }
     if (markdown.isEmpty() || cover != null && markdown.size == 1) return null
-    return ParsedXArticle(PostArticle(source, title, markdown), attachments.values.toList())
+    return ParsedXArticle(PostArticle(source, title, markdown), attachments)
 }
 
 private fun JsonObject.articleObjects(nativeKey: String, fxKey: String): List<JsonObject> =

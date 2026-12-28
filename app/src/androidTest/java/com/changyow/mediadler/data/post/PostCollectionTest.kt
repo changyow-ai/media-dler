@@ -119,7 +119,7 @@ class PostCollectionTest {
             val main = File(directory, "post.md")
             main.outputStream().use { PostArchiveMarkdown.write(post, directory, it) }
             val linked = File(directory, "article.md")
-            linked.outputStream().use { PostArchiveMarkdown.writeArticle(article, mapOf("clip" to video), directory, it) }
+            linked.outputStream().use { PostArchiveMarkdown.writeArticle(article, listOf(video), directory, it) }
             val managed = store.list(refresh = true).single { it.id == id }
             val saved = create(folder, "post.md", "text/markdown")
             val savedArticle = create(folder, "article.md", "text/markdown")

@@ -26,7 +26,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.changyow.mediadler.data.post.PostMedia
 import com.changyow.mediadler.data.post.postHttpsUri
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +38,8 @@ internal data class TranslationImage(
     val error: String?,
 )
 
-internal suspend fun Context.readTranslationImage(media: PostMedia, firstId: Int): TranslationImage {
+internal suspend fun Context.readTranslationImage(source: PostReadingImage, firstId: Int): TranslationImage {
+    val media = source.media
     val drawable = postHttpsUri(media.url)?.let { loadTextImage(Uri.parse(media.url), media.headers).drawable }
     val image = (drawable as? BitmapDrawable)?.bitmap
         ?: return TranslationImage(null, emptyList(), emptyList(), "無法讀取圖片")
@@ -59,7 +59,9 @@ internal suspend fun Context.readTranslationImage(media: PostMedia, firstId: Int
             RectF(box.left.toFloat() / image.width, box.top.toFloat() / image.height,
                 box.right.toFloat() / image.width, box.bottom.toFloat() / image.height)
         }
-        val paragraphs = lines.orEmpty().mapIndexed { index, line -> PostParagraph(firstId + index, line.text, false) }
+        val paragraphs = lines.orEmpty().mapIndexed { index, line ->
+            PostParagraph(firstId + index, line.text, false, source.entryIndex)
+        }
         TranslationImage(preview, boxes, paragraphs, error)
     }
 }

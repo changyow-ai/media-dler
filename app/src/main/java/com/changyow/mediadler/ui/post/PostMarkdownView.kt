@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,11 +41,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.changyow.mediadler.data.post.PostArchiveEntry
 import com.changyow.mediadler.data.post.PostMarkdownAttachment
 import com.changyow.mediadler.data.post.PostMarkdownDocument
 import com.changyow.mediadler.data.post.PostMarkdownSection
 import com.changyow.mediadler.data.post.PostMetadata
+import com.changyow.mediadler.data.post.interruptionLabel
 import com.changyow.mediadler.data.post.isWebLink
+import com.changyow.mediadler.data.post.postDateLabel
+import com.changyow.mediadler.data.post.postEntryLabel
 import com.changyow.mediadler.ui.common.MediaPreviewDialog
 import com.changyow.mediadler.ui.transcribe.VideoTranscriptButton
 import kotlinx.coroutines.CancellationException
@@ -108,11 +112,11 @@ internal fun EditPostButton(document: PostMarkdownDocument, save: suspend (PostM
 @Composable
 internal fun PostMarkdownView(
     document: PostMarkdownDocument,
-    onOpenArticle: () -> Unit,
+    onOpenArticle: (Int) -> Unit,
     initialSection: Int,
     startMs: Int,
 ) {
-    val uriHandler = LocalUriHandler.current
+    val threaded = document.entries.isNotEmpty()
     var previewIndex by rememberSaveable(document.sections) { mutableStateOf(initialSection.takeIf { it >= 0 }) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -120,10 +124,10 @@ internal fun PostMarkdownView(
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item {
+            if (!threaded || document.category != null || document.note != null || document.mediaWarning != null) item {
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        document.text.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                        if (!threaded && document.text.isNotBlank()) Text(document.text, style = MaterialTheme.typography.bodyLarge)
                         document.category?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
                         document.note?.let { note ->
                             Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
@@ -133,50 +137,43 @@ internal fun PostMarkdownView(
                                 }
                             }
                         }
-                        document.author?.let { Text("作者：$it", style = MaterialTheme.typography.bodyMedium) }
+                        if (!threaded) document.author?.let { Text("作者：$it", style = MaterialTheme.typography.bodyMedium) }
                     }
                 }
-                document.articleTitle?.let { title ->
-                    TextButton(onClick = onOpenArticle) { Text("X 文章：$title") }
-                }
-                document.sourceUrl?.takeIf(::isWebLink)?.let { url ->
-                    var openError by remember(url) { mutableStateOf(false) }
-                    TextButton(onClick = { openError = runCatching { uriHandler.openUri(url) }.isFailure }) {
-                        Text("開啟原始貼文")
+                if (!threaded) {
+                    document.articleTitle?.let { title ->
+                        TextButton(onClick = { onOpenArticle(1) }) { Text("X 文章：$title") }
                     }
-                    if (openError) Text("無法開啟原始連結", color = MaterialTheme.colorScheme.error)
+                    document.sourceUrl?.takeIf(::isWebLink)?.let { SourceLink(it, "開啟原始貼文") }
                 }
                 document.mediaWarning?.let { warning ->
                     Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            itemsIndexed(document.sections) { index, section ->
-                when (section) {
-                    is PostMarkdownSection.Paragraph -> SelectionContainer {
-                        Text(section.text, style = MaterialTheme.typography.bodyLarge)
-                    }
-                    is PostMarkdownAttachment -> {
-                        val uri = section.uri
-                        when {
-                            uri == null -> Text("${section.label}無法開啟", color = MaterialTheme.colorScheme.error)
-                            section.isVideo -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedButton(onClick = { previewIndex = index }, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null)
-                                    Text("播放${section.label}", modifier = Modifier.padding(start = 8.dp))
-                                }
-                                VideoTranscriptButton(uri, section.label, document.sourceUrl, document.uniqueVideo,
-                                    section.fingerprint, section.publishedUri)
-                            }
-                            else -> AsyncImage(
-                                model = uri,
-                                contentDescription = section.label,
-                                modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp)
-                                    .clickable(onClickLabel = "放大") { previewIndex = index },
-                                contentScale = ContentScale.Fit,
-                            )
-                        }
-                    }
+            val labels = document.entries.mapIndexed { index, entry -> entry.id to postEntryLabel(index) }.toMap()
+            var offset = 0
+            var articles = 0
+            document.entries.forEachIndexed { index, entry ->
+                item {
+                    if (index > 0) HorizontalDivider(Modifier.padding(bottom = 12.dp))
+                    ThreadEntry(entry, postEntryLabel(index), entry.replyTo?.let { labels[it] ?: it })
                 }
+                val start = offset
+                items(entry.mediaCount) { position ->
+                    val indexInDocument = start + position
+                    DocumentSection(document, indexInDocument) { previewIndex = indexInDocument }
+                }
+                offset += entry.mediaCount
+                entry.articleTitle?.let { title ->
+                    val number = ++articles
+                    item { TextButton(onClick = { onOpenArticle(number) }) { Text("X 文章：$title") } }
+                }
+            }
+            if (document.threadInterrupted) item {
+                Text(interruptionLabel(document.entries.size), color = MaterialTheme.colorScheme.error)
+            }
+            if (!threaded) items(document.sections.size) { index ->
+                DocumentSection(document, index) { previewIndex = index }
             }
         }
     }
@@ -185,6 +182,75 @@ internal fun PostMarkdownView(
             MediaPreviewDialog(uri, attachment.label, attachment.isVideo,
                 startMs = if (previewIndex == initialSection) startMs else 0,
                 onDismiss = { previewIndex = null })
+        }
+    }
+}
+
+@Composable
+private fun ThreadEntry(entry: PostArchiveEntry, label: String, parent: String?) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            if (parent == null) label else "$label · 回覆$parent",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        PostContent(entry.author, entry.publishedAt, entry.sourceUrl, entry.text)
+        entry.quote?.let { quote ->
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("引用", style = MaterialTheme.typography.labelLarge)
+                    PostContent(quote.author, quote.publishedAt, quote.sourceUrl, quote.text)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PostContent(author: String?, publishedAt: String?, source: String?, text: String) {
+    author?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+    publishedAt?.let { Text(it.postDateLabel(), style = MaterialTheme.typography.bodySmall) }
+    source?.let { SourceLink(it, it) }
+    if (text.isNotBlank()) SelectionContainer { Text(text, style = MaterialTheme.typography.bodyLarge) }
+}
+
+@Composable
+private fun SourceLink(url: String, label: String) {
+    val uriHandler = LocalUriHandler.current
+    var openError by remember(url) { mutableStateOf(false) }
+    TextButton(onClick = { openError = runCatching { uriHandler.openUri(url) }.isFailure }) { Text(label) }
+    if (openError) Text("無法開啟原始連結", color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+private fun DocumentSection(document: PostMarkdownDocument, index: Int, preview: () -> Unit) {
+    when (val section = document.sections[index]) {
+        is PostMarkdownSection.Paragraph -> if (section.articleSource == null) SelectionContainer {
+            Text(section.text, style = MaterialTheme.typography.bodyLarge)
+        } else {
+            Text(section.text, style = MaterialTheme.typography.titleLarge)
+            SourceLink(section.articleSource, "開啟原始貼文")
+        }
+        is PostMarkdownAttachment -> {
+            val uri = section.uri
+            when {
+                uri == null -> Text("${section.label}無法開啟", color = MaterialTheme.colorScheme.error)
+                section.isVideo -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = preview, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null)
+                        Text("播放${section.label}", modifier = Modifier.padding(start = 8.dp))
+                    }
+                    VideoTranscriptButton(uri, section.label, document.sourceUrl, document.uniqueVideo,
+                        section.fingerprint, section.publishedUri)
+                }
+                else -> AsyncImage(
+                    model = uri,
+                    contentDescription = section.label,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp)
+                        .clickable(onClickLabel = "放大", onClick = preview),
+                    contentScale = ContentScale.Fit,
+                )
+            }
         }
     }
 }

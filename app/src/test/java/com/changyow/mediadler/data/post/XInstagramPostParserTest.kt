@@ -45,6 +45,8 @@ class XInstagramPostParserTest {
         assertEquals("Original long post", parsed.toSocialPost().text)
         assertEquals("https://video.twimg.com/high.mp4", parsed.toSocialPost().media.single().url)
         assertTrue(parsed.complete)
+        assertNull(parsed.toSocialPost().entries.single().publishedAt)
+        assertFalse(parsed.toSocialPost().threadInterrupted)
         assertNull(parseXPost(html, source, "21"))
     }
 
@@ -53,7 +55,7 @@ class XInstagramPostParserTest {
             {"code":200,"status":{
                 "type":"status","provider":"twitter","id":"20",
                 "text":"First\n\nLast https://example.org","raw_text":{"text":"First\n\nLast https://t.co/abc"},
-                "author":{"name":"Sam Lee","screen_name":"sam"},
+                "author":{"name":"Sam Lee","screen_name":"sam"},"created_timestamp":1704067200,
                 "media":{},
                 "quote":{"id":"21","text":"Quoted post","author":{"screen_name":"other"},
                          "media":{"videos":[{"type":"video","url":"https://video.twimg.com/other.mp4"}]}}
@@ -64,6 +66,9 @@ class XInstagramPostParserTest {
         assertEquals("First\n\nLast https://example.org", post.text)
         assertEquals("Sam Lee (@sam)", post.author)
         assertTrue(post.media.isEmpty())
+        val entry = post.entries.single()
+        assertEquals("2024-01-01T00:00:00Z", entry.publishedAt)
+        assertEquals(PostQuote("https://x.com/i/status/21", "Quoted post", "@other"), entry.quote)
         assertNull(parseFxTwitterPost(response, "21"))
     }
 
@@ -103,6 +108,7 @@ class XInstagramPostParserTest {
         """))
         val post = requireNotNull(parseFxTwitterPost(response, "20")).toSocialPost()
         assertEquals("Next\n\nLast", post.text)
+        assertFalse(post.threadInterrupted)
         assertEquals(listOf(
             "https://video.twimg.com/large.mp4?tag=1",
             "https://pbs.twimg.com/media/pic?format=jpg&name=orig",
@@ -133,6 +139,25 @@ class XInstagramPostParserTest {
         ), post.media.map(PostMedia::url))
     }
 
+    @Test fun xMergesQuoteMetadataOnlyFromCopiesOfTheSameQuote() {
+        val html = """
+            <script type="application/json">{"rest_id":"20","legacy":{"full_text":"First"},
+              "quoted_status_result":{"result":{"rest_id":"19","legacy":{"full_text":"Original"}}}}</script>
+        """
+        fun merge(quotedId: String): PostQuote? {
+            val fx = requireNotNull(postJsonObject("""
+                {"code":200,"status":{"type":"status","provider":"twitter","id":"20","text":"First","media":{},
+                  "quote":{"id":"$quotedId","text":"Original","author":{"screen_name":"speaker"},"created_timestamp":1704067200}}}
+            """))
+            val parsed = mergeXPosts(listOfNotNull(
+                parseXPost(html, "https://x.com/i/status/20", "20"), parseFxTwitterPost(fx, "20"),
+            ))
+            return requireNotNull(parsed).toSocialPost().entries.single().quote
+        }
+        assertEquals(PostQuote("https://x.com/i/status/19", "Original", "@speaker", "2024-01-01T00:00:00Z"), merge("19"))
+        assertEquals(PostQuote("https://x.com/i/status/19", "Original"), merge("18"))
+    }
+
     @Test fun xCombinesPartialThreadsAndUsesOneDirectVideoForTheSameAsset() {
         val author = """"core":{"user_results":{"result":{"rest_id":"7"}}}"""
         val html = """
@@ -154,6 +179,7 @@ class XInstagramPostParserTest {
         ))
         val post = requireNotNull(parsed).toSocialPost()
         assertEquals("First\n\nSecond\n\nThird", post.text)
+        assertFalse(post.threadInterrupted)
         assertEquals("https://video.twimg.com/ext_tw_video/77/vid/direct.mp4", post.media.single().url)
     }
 
@@ -188,10 +214,17 @@ class XInstagramPostParserTest {
             ]}</script>
         """.trimIndent()
 
-        val post = requireNotNull(parseXPost(html, source, "20")).toSocialPost()
+        val parsed = requireNotNull(parseXPost(html, source, "20"))
+        val post = parsed.toSocialPost()
         assertEquals("First\n\nSecond\n\nThird", post.text)
+        assertFalse(post.threadInterrupted)
         assertEquals("https://pbs.twimg.com/media/pic?format=jpg&name=orig", post.media.single().url)
-        assertEquals("Second\n\nThird", requireNotNull(parseXPost(html, "https://x.com/i/status/21", "21")).toSocialPost().text)
+        val middle = requireNotNull(parseXPost(html, "https://x.com/i/status/21", "21")).toSocialPost()
+        assertEquals("Second\n\nThird", middle.text)
+        assertFalse(middle.threadInterrupted)
+        val cut = parsed.toSocialPost { it.takeUnless { reply -> reply.id == "22" } }
+        assertTrue(cut.threadInterrupted)
+        assertEquals("First\n\nSecond", cut.text)
     }
 
     @Test fun xKeepsTheRootArticleAndFollowsRepliesThroughAnArticleLink() {
@@ -216,5 +249,91 @@ class XInstagramPostParserTest {
         val parsed = requireNotNull(parseXPost(html, "https://x.com/i/status/20", "20"))
         assertEquals("Original", parsed.article?.document?.title)
         assertEquals("First\n\nSee https://x.com/i/article/81\n\nLast", parsed.toSocialPost().text)
+    }
+
+    @Test fun xKeepsQuotedTextAndEveryMediaOccurrenceWithItsOwnerAcrossReloads() {
+        val author = """"core":{"user_results":{"result":{"rest_id":"7","core":{"name":"Sam Lee","screen_name":"sam"}}}}"""
+        val photo = """{"type":"photo","media_url_https":"https://pbs.twimg.com/media/repeat.jpg"}"""
+        val reply = """{"display_type":"SelfThread","tweet_results":{"result":{
+            "rest_id":"21",$author,"legacy":{"full_text":"Next","in_reply_to_status_id_str":"20",
+                "created_at":"2024-01-01T00:01:00.000Z"},
+            "media_entities2":[$photo,$photo]
+        }}}"""
+        val html = """
+            <script type="application/json">{"items":[
+                {"display_type":"SelfThread","tweet_results":{"result":{
+                    "rest_id":"20",$author,"legacy":{"full_text":"Intro https://t.co/ref",
+                        "created_at":"Mon Jan 01 08:00:00 +0800 2024",
+                        "entities":{"urls":[{"url":"https://t.co/ref","expanded_url":"https://x.com/case/status/19"}]}},
+                    "quoted_status_result":{"result":{"tweet":{
+                        "rest_id":"19","user":{"screen_name":"case"},
+                        "legacy":{"full_text":"A &amp; B","created_at":"2023-12-31T23:59:00Z"},
+                        "media_entities2":[{"type":"photo","media_url_https":"https://pbs.twimg.com/media/quoted.jpg"}]
+                    }}},
+                    "media_entities2":[$photo],
+                    "article":{"rest_id":"81","title":"Article",
+                      "cover_media":{"media_info":{"original_img_url":"https://pbs.twimg.com/media/repeat.jpg"}},
+                      "content_state":{"blocks":[{"text":"Body"},{"type":"atomic","entity_ranges":[{"key":0}]}],
+                        "entity_map":[{"key":"0","value":{"type":"MEDIA","data":{"media_items":[{"media_id":"12"}]}}}]},
+                      "media_entities":[{"media_id":"12","media_info":{"original_img_url":"https://pbs.twimg.com/media/repeat.jpg"}}]}
+                }}},
+                $reply,$reply
+            ]}</script>
+        """.trimIndent()
+        fun load() = requireNotNull(parseXPost(html, "https://x.com/i/status/20", "20")).toSocialPost()
+        val post = load()
+        assertEquals(listOf("20", "21"), post.entries.map(PostEntry::id))
+        assertEquals(post.entries, load().entries)
+        assertEquals(listOf("https://x.com/i/status/20", "https://x.com/i/status/21"), post.entries.map(PostEntry::sourceUrl))
+        assertEquals(listOf(null, "20"), post.entries.map(PostEntry::replyTo))
+        assertEquals(listOf("Sam Lee (@sam)", "Sam Lee (@sam)"), post.entries.map(PostEntry::author))
+        assertEquals(listOf("2024-01-01T00:00:00Z", "2024-01-01T00:01:00Z"), post.entries.map(PostEntry::publishedAt))
+        val (root, next) = post.entries
+        assertEquals("Intro", root.text)
+        assertEquals("Next", next.text)
+        assertEquals(PostQuote("https://x.com/i/status/19", "A & B", "@case", "2023-12-31T23:59:00Z"), root.quote)
+        assertNull(next.quote)
+        assertEquals("https://x.com/i/article/81", root.article?.sourceUrl)
+        assertEquals(1, root.media.size)
+        assertEquals(2, root.articleMedia.size)
+        assertEquals(2, next.media.size)
+        assertEquals(List(5) { "https://pbs.twimg.com/media/repeat?format=jpg&name=orig" }, post.media.map(PostMedia::url))
+        val selection = post.mediaSelection(intArrayOf(3))
+        assertEquals(listOf(true, true, true, false, true), load().selectedAttachments(selection))
+    }
+
+    @Test fun xStopsBeforeUnavailableSelfRepliesAndKeepsTheReadablePrefix() {
+        val author = """"provider":"twitter","author":{"id":"7"}"""
+        val payload = requireNotNull(postJsonObject("""
+            {"code":200,"status":{"type":"status",$author,"id":"20","text":"Start","media":{}},
+             "thread":[
+                {"type":"status",$author,"id":"21","replying_to":{"status":"20"},"text":"Read","media":{}},
+                {"type":"tombstone",$author,"id":"22","replying_to":{"status":"21"},"reason":"deleted"},
+                {"type":"status",$author,"id":"23","replying_to":{"status":"22"},"text":"Unread","media":{}}
+             ]}
+        """))
+        val post = requireNotNull(parseFxTwitterPost(payload, "20")).toSocialPost()
+        assertTrue(post.threadInterrupted)
+        assertEquals(listOf("20", "21"), post.entries.map(PostEntry::id))
+        assertEquals("Start\n\nRead", post.text)
+    }
+
+    @Test fun xOnlySignalsMissingParentsInTheSharedConversation() {
+        fun load(conversation: String): SocialPost {
+            val html = """
+                <script type="application/json">{"items":[
+                    {"rest_id":"20","legacy":{"user_id_str":"7","full_text":"Start"}},
+                    {"display_type":"SelfThread","tweet_results":{"result":{
+                        "rest_id":"23","legacy":{"user_id_str":"7","conversation_id_str":"$conversation",
+                            "in_reply_to_status_id_str":"22","full_text":"Disconnected"}
+                    }}}
+                ]}</script>
+            """
+            return requireNotNull(parseXPost(html, "https://x.com/i/status/20", "20")).toSocialPost()
+        }
+        val cut = load("20")
+        assertTrue(cut.threadInterrupted)
+        assertEquals("Start", cut.entries.single().text)
+        assertFalse(load("10").threadInterrupted)
     }
 }

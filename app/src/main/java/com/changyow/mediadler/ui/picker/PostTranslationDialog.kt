@@ -1,5 +1,6 @@
 package com.changyow.mediadler.ui.picker
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,17 +33,46 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.PostAiConfig
-import com.changyow.mediadler.data.post.PostMediaKind
+import com.changyow.mediadler.data.post.PostEntry
 import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.data.post.postEntryLabel
 import java.io.IOException
 
 private sealed interface TranslationRow {
+    data class Source(val index: Int) : TranslationRow
     data class Picture(val number: Int, val image: TranslationImage) : TranslationRow
     data class Text(val paragraph: PostParagraph, val label: String? = null) : TranslationRow
+}
+
+@Composable
+internal fun PostEntrySource(entry: PostEntry, label: String) {
+    val source = entry.sourceUrl
+    if (source == null) {
+        Text(label, style = MaterialTheme.typography.titleSmall)
+        return
+    }
+    val handler = LocalUriHandler.current
+    var failed by remember(source) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "開啟原始貼文") {
+            try {
+                handler.openUri(source)
+            } catch (_: IllegalArgumentException) {
+                failed = true
+            }
+        }.padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.titleSmall)
+        Text(source, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    }
+    if (failed) Text("無法開啟原始連結", color = MaterialTheme.colorScheme.error)
 }
 
 @Composable
@@ -54,27 +84,41 @@ internal fun PostTranslationDialog(
     close: () -> Unit,
 ) {
     val context = LocalContext.current
-    val text = remember(post) { post.readingParagraphs() }
-    val images = remember(post) { post.media.filter { it.kind == PostMediaKind.IMAGE } }
-    var includeImages by remember { mutableStateOf(text.isEmpty()) }
+    val reading = remember(post) { post.readingItems() }
+    val images = remember(reading) { reading.filterIsInstance<PostReadingImage>() }
+    val textCount = reading.size - images.size
+    var includeImages by remember { mutableStateOf(textCount == 0) }
     val results = remember { mutableStateListOf<TranslationImage>() }
     val readingImages = includeImages && results.size < images.size
     LaunchedEffect(includeImages) {
         if (!includeImages) return@LaunchedEffect
-        var firstId = text.size + 1
-        for (media in images) {
-            val image = context.readTranslationImage(media, firstId)
+        var firstId = textCount + 1
+        for (source in images) {
+            val image = context.readTranslationImage(source, firstId)
             results.add(image)
             firstId += image.paragraphs.size
         }
     }
-    val rows = remember(results.size) {
+    val rows = remember(post, results.size) {
         buildList {
-            for (paragraph in text) add(TranslationRow.Text(paragraph))
-            results.forEachIndexed { index, image ->
-                add(TranslationRow.Picture(index + 1, image))
-                image.paragraphs.forEachIndexed { line, paragraph ->
-                    add(TranslationRow.Text(paragraph, "圖片 ${index + 1} · 第 ${line + 1} 框"))
+            var previous: Int? = null
+            var imageNumber = 0
+            for (item in reading) {
+                if (item is PostReadingImage && imageNumber == results.size) continue
+                val index = item.entryIndex
+                if (index != null && index != previous && (post.entries.size > 1 || post.threadInterrupted)) {
+                    add(TranslationRow.Source(index))
+                }
+                previous = index
+                when (item) {
+                    is PostParagraph -> add(TranslationRow.Text(item))
+                    is PostReadingImage -> {
+                        val image = results[imageNumber++]
+                        add(TranslationRow.Picture(imageNumber, image))
+                        image.paragraphs.forEachIndexed { line, paragraph ->
+                            add(TranslationRow.Text(paragraph, "圖片 $imageNumber · 第 ${line + 1} 框"))
+                        }
+                    }
                 }
             }
         }
@@ -124,6 +168,11 @@ internal fun PostTranslationDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(rows) { row ->
+                if (row is TranslationRow.Source) {
+                    val entry = post.entries[row.index]
+                    PostEntrySource(entry, postEntryLabel(row.index))
+                    return@items
+                }
                 if (row is TranslationRow.Picture) {
                     TranslationImageHeader(row.number, row.image)
                     return@items

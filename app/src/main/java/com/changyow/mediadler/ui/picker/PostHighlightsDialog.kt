@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.PostAiConfig
 import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.data.post.interruptionLabel
+import com.changyow.mediadler.data.post.postEntryLabel
 import java.io.IOException
 
 @Composable
@@ -51,13 +53,21 @@ internal fun PostHighlightsDialog(
         title = { Text("貼文重點") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                post.interruptionLabel?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 when {
                     loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     points != null -> {
                         var expanded by remember { mutableIntStateOf(-1) }
+                        val firstIds = remember(paragraphs) {
+                            paragraphs.distinctBy { it.entryIndex }.associate { it.entryIndex to it.id }
+                        }
                         points.forEachIndexed { index, point ->
                             if (index > 0) HorizontalDivider()
                             Text(point.title, style = MaterialTheme.typography.bodyLarge)
+                            if (post.entries.size > 1 || post.threadInterrupted) {
+                                ThreadHighlightSources(post, point.sources, firstIds)
+                                return@forEachIndexed
+                            }
                             val show = expanded == index
                             TextButton(onClick = { expanded = if (show) -1 else index }) {
                                 Text(if (show) "收合原文" else "查看原文（${point.sources.size} 段）")
@@ -90,4 +100,22 @@ internal fun PostHighlightsDialog(
             if (points == null) TextButton(onClick = close) { Text("取消") }
         },
     )
+}
+
+@Composable
+private fun ThreadHighlightSources(post: SocialPost, sources: List<PostParagraph>, firstIds: Map<Int?, Int>) {
+    var expanded by remember { mutableIntStateOf(-1) }
+    for (source in sources) {
+        val index = checkNotNull(source.entryIndex)
+        val entry = post.entries[index]
+        val number = source.id - firstIds.getValue(index) + 1
+        val show = expanded == source.id
+        TextButton(onClick = { expanded = if (show) -1 else source.id }) {
+            Text("${postEntryLabel(index)} · 第 $number 段")
+        }
+        if (show) {
+            SelectionContainer { Text(source.text) }
+            if (entry.sourceUrl != null) PostEntrySource(entry, "開啟原始貼文")
+        }
+    }
 }

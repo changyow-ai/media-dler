@@ -360,7 +360,6 @@ internal data class IndexedArchiveHeader(
     }
 }
 
-/** Older and newer archives write their searchable content before any inline media. */
 internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): IndexedArchiveHeader {
     require(limit >= 0)
     val context = currentCoroutineContext()
@@ -377,10 +376,14 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
     var hasMedia = false
     var articleTitle: String? = null
     var mediaWarning: String? = null
+    var thread: ThreadMarkdown? = null
+    var firstLine = true
+    var skipImage = false
 
     fun readLine(value: String) {
         when {
-            value.startsWith(ARCHIVE_VERSION_PREFIX) -> Unit
+            value.startsWith(ARCHIVE_VERSION_PREFIX) -> if (firstLine) thread = ThreadMarkdown()
+            value.startsWith("[media-dler-video-count]: ") -> Unit
             value == "> **我的備註**" -> inNote = true
             inNote && value.startsWith('>') -> {
                 if (note.length < limit) note.appendLine(value.removePrefix(">").removePrefix(" ").trimEnd())
@@ -388,9 +391,12 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
             inNote && value.isBlank() -> inNote = false
             MEDIA_WARNING.matches(value) -> mediaWarning = value.removePrefix("> ")
             POST_ARTICLE_MARKDOWN_LINK.matches(value) -> {
-                articleTitle = POST_ARTICLE_MARKDOWN_LINK.find(value)?.groupValues?.get(1)?.unescapePostMarkdown()
+                if (articleTitle == null) {
+                    articleTitle = POST_ARTICLE_MARKDOWN_LINK.find(value)?.groupValues?.get(1)?.unescapePostMarkdown()
+                }
                 inNote = false
             }
+            thread != null -> thread?.readLine(value, 0)
             else -> {
                 inNote = false
                 val blank = value.isBlank()
@@ -408,6 +414,7 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
                 }
             }
         }
+        firstLine = false
     }
 
     input.reader(Charsets.UTF_8).use { reader ->
@@ -418,13 +425,22 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
             if (count < 0) break
             for (index in 0 until count) {
                 val character = buffer[index]
+                if (skipImage) {
+                    if (character == '\n') skipImage = false
+                    continue
+                }
                 scanned++
+                if (thread != null && scanned > MAX_HEADER_CHARS) {
+                    textTruncated = true
+                    break@read
+                }
                 if (character == '\n') {
                     val value = line.toString().removeSuffix("\r")
                     if (POST_VIDEO_LINK.matches(value)) {
                         line.clear()
                         hasMedia = true
-                        break@read
+                        if (thread == null) break@read
+                        continue
                     }
                     readLine(value)
                     line.clear()
@@ -435,13 +451,15 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
                     if (character == ',' && POST_INLINE_IMAGE.matches(line)) {
                         line.clear()
                         hasMedia = true
-                        break@read
+                        if (thread == null) break@read
+                        skipImage = true
                     }
                 }
             }
         }
     }
     if (line.isNotEmpty()) readLine(line.toString().removeSuffix("\r"))
+    val entries = thread?.finish(0).orEmpty()
     body.addAll(attribution)
     val last = body.indexOfLast(String::isNotBlank)
     val attributionAtEnd = last >= 0 && postMarkdownSourceLink(body[last]) != null
@@ -449,10 +467,13 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
         it.startsWith("# ") && body.getOrNull(1) == "" &&
             body.getOrNull(2)?.let(::postMarkdownSourceLink)?.let(XPostExtractor::isSupported) == true
     }?.removePrefix("# ")?.unescapePostMarkdown()
-    val (sourceUrl, author) = body.removePostAttribution()
-    val text = body.joinToString("\n", transform = String::trimEnd).trim().unescapePostMarkdown()
+    val (sourceUrl, author) = if (entries.isEmpty()) body.removePostAttribution()
+        else entries.first().let { it.sourceUrl to it.author }
+    val text = if (entries.isEmpty()) body.joinToString("\n", transform = String::trimEnd).trim().unescapePostMarkdown()
+        else entries.threadText()
     val hasContent = hasMedia || mediaWarning != null || articleTitle != null ||
-        (text.isNotBlank() && (author != null || separated || note.isNotEmpty()))
+        entries.any { it.quote != null } ||
+        (text.isNotBlank() && (entries.isNotEmpty() || author != null || separated || note.isNotEmpty()))
     val preview = text.take(limit)
     return IndexedArchiveHeader(
         text = preview,
@@ -463,7 +484,7 @@ internal suspend fun readIndexedArchiveHeader(input: InputStream, limit: Int): I
         sourceUrl = sourceUrl,
         articleTitle = articleTitle,
         mediaWarning = mediaWarning,
-        isPostBackup = attributionAtEnd && hasContent &&
+        isPostBackup = (attributionAtEnd || entries.isNotEmpty()) && hasContent &&
             sourceUrl?.let(SocialPostPlatform::fromUrl) != null,
         articleHeading = articleHeading,
     )

@@ -1,16 +1,12 @@
 package com.changyow.mediadler.data.post
 
 import android.content.Intent
-import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
-import androidx.core.view.allViews
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -21,6 +17,7 @@ import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.ui.picker.SocialPostShareSheet
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
+import com.changyow.mediadler.visiblePostNodes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -35,12 +32,6 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 29)
 class PostPreviewDeviceTest {
-    private fun visibleNodes() = WindowInspector.getGlobalWindowViews().filter { it.hasWindowFocus() }
-        .flatMap { it.allViews.filterIsInstance<ViewRootForTest>().toList() }
-        .filterNot { it.hasPendingMeasureOrLayout }
-        .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-        .filterNot { it.boundsInWindow.isEmpty }
-
     @Test fun onlyLocalRemovalRetainsAnOpenableExternalRow() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
@@ -57,7 +48,7 @@ class PostPreviewDeviceTest {
             var found = false
             while (!found) {
                 instrumentation.runOnMainSync {
-                    val match = visibleNodes().singleOrNull { node ->
+                    val match = visiblePostNodes().singleOrNull { node ->
                         val text = node.config.getOrNull(SemanticsProperties.Text).orEmpty()
                         val description = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
                         (text.any { it.text == label || partial && label in it.text } || label in description) &&
@@ -128,7 +119,7 @@ class PostPreviewDeviceTest {
                 var clicked = false
                 while (!clicked) {
                     scene.onActivity {
-                        val nodes = visibleNodes()
+                        val nodes = visiblePostNodes()
                         val rows = nodes.filter { it.config.contains(SemanticsProperties.ToggleableState) }
                             .sortedBy { it.boundsInWindow.top }
                         if (rows.size != 3 || rows.first().config[SemanticsProperties.ToggleableState] != firstState) {
