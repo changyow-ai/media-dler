@@ -14,6 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -54,23 +57,22 @@ import com.changyow.mediadler.data.post.PostMediaHit
 import com.changyow.mediadler.data.post.PostMetadata
 import com.changyow.mediadler.data.post.PublishedPostFiles
 import com.changyow.mediadler.data.post.readArticle
-import com.changyow.mediadler.data.post.readOwnedPostVideoNames
+import com.changyow.mediadler.data.post.writeExternalPostZip
 import com.changyow.mediadler.data.post.readPostMarkdown
 import com.changyow.mediadler.data.post.toDocument
+import com.changyow.mediadler.data.post.writeMarkdownWithoutNotes
 import com.changyow.mediadler.data.storage.requireSafChildren
 import com.changyow.mediadler.ui.post.ArchiveLocation
 import com.changyow.mediadler.ui.post.EditPostButton
 import com.changyow.mediadler.ui.post.PostMarkdownView
 import com.changyow.mediadler.ui.post.RelatedPostsButton
+import com.changyow.mediadler.ui.post.suggestLabels
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.util.UUID
-import java.util.zip.Deflater
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -183,9 +185,11 @@ open class PostMarkdownActivity : ComponentActivity() {
                     navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
                     actions = {
                         if (opened != null && !showingArticle) {
-                            EditPostButton(opened) { metadata ->
-                                appContainer.postEdits.save(id, metadata)
-                                document = Result.success(opened.edited(metadata))
+                            EditPostButton(opened, suggest = { current ->
+                                suggestLabels(opened, current) { store.articleMarkdownFile(id)?.inputStream() }
+                            }) { metadata, original ->
+                                val saved = appContainer.postEdits.save(id, metadata, original)
+                                document = Result.success(opened.edited(saved))
                             }
                         }
                         if (opened != null && (opened.text.isNotBlank() || opened.articleTitle != null)) {
@@ -209,10 +213,12 @@ open class PostMarkdownActivity : ComponentActivity() {
                                 })
                             }
                         }
-                        ShareBackupButton(name, asZip, messages, enabled = document?.isSuccess == true && !exporting) { output ->
-                            if (asZip) store.exportZip(id, output)
-                            else checkNotNull(store.markdownFile(id)) { "找不到貼文備份的 Markdown" }
-                                .inputStream().use { it.copyForShare(output) }
+                        ShareBackupButton(name, asZip, messages, enabled = document?.isSuccess == true && !exporting,
+                            askNotes = opened?.note != null || opened?.articleTitle != null) { output, includeNotes ->
+                            if (asZip) store.exportZip(id, output, includeNotes)
+                            else checkNotNull(store.markdownFile(id)) { "找不到貼文備份的 Markdown" }.inputStream().use {
+                                if (includeNotes) it.copyForShare(output) else writeMarkdownWithoutNotes(it, output)
+                            }
                         }
                     },
                 )
@@ -302,9 +308,13 @@ open class PostMarkdownActivity : ComponentActivity() {
                     actions = {
                         if (inCollection && opened?.document?.sourceUrl != null) {
                             if (!showingArticle) {
-                                EditPostButton(opened.document) { metadata ->
-                                    appContainer.postEdits.save(markdown, metadata)
-                                    files = Result.success(opened.copy(metadata = metadata))
+                                EditPostButton(opened.document, suggest = { current ->
+                                    suggestLabels(opened.document, current) {
+                                        opened.articleUri?.let(contentResolver::openInputStream)
+                                    }
+                                }) { metadata, original ->
+                                    val saved = appContainer.postEdits.save(markdown, metadata, original)
+                                    files = Result.success(opened.copy(metadata = saved))
                                 }
                             }
                             RelatedPostsButton { it is ArchiveLocation.External && it.document.markdownUri == markdown }
@@ -319,8 +329,9 @@ open class PostMarkdownActivity : ComponentActivity() {
                             val shareName = if (opened.filename == POST_ARTICLE_MARKDOWN_NAME) opened.filename.substringBeforeLast('.')
                                 else opened.document.title
                             ShareBackupButton(shareName, withVideos || opened.articleUri != null, messages,
-                                confirmOriginal = opened.metadata != null) { output ->
-                                copyExternalForShare(markdown, opened, output, shareName)
+                                askNotes = opened.original.note != null || opened.articleUri != null,
+                                confirmOriginal = opened.metadata != null) { output, includeNotes ->
+                                copyExternalForShare(markdown, opened, output, includeNotes)
                             }
                         }
                     },
@@ -370,18 +381,19 @@ open class PostMarkdownActivity : ComponentActivity() {
         name: String,
         asZip: Boolean,
         messages: SnackbarHostState,
+        askNotes: Boolean,
         enabled: Boolean = true,
         confirmOriginal: Boolean = false,
-        write: suspend (OutputStream) -> Unit,
+        write: suspend (OutputStream, Boolean) -> Unit,
     ) {
         val scope = rememberCoroutineScope()
         var sharing by remember { mutableStateOf(false) }
         var confirming by rememberSaveable { mutableStateOf(false) }
-        val share: () -> Unit = {
+        val share: (Boolean) -> Unit = { includeNotes ->
             scope.launch {
                 sharing = true
                 val success = try {
-                    val file = withContext(Dispatchers.IO) { stageShareFile(name, asZip, write) }
+                    val file = withContext(Dispatchers.IO) { stageShareFile(name, asZip) { write(it, includeNotes) } }
                     val uri = FileProvider.getUriForFile(this@PostMarkdownActivity, "$packageName.post-share", file)
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = if (asZip) "application/zip" else "text/markdown"
@@ -402,22 +414,31 @@ open class PostMarkdownActivity : ComponentActivity() {
             }
         }
         if (confirming) {
+            var shareNotes by rememberSaveable { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { confirming = false },
-                title = { Text("分享外部原檔？") },
-                text = { Text("原檔中的備註會一併分享，不會套用 App 內的編輯。") },
+                title = { Text(if (confirmOriginal) "分享外部原檔？" else "分享貼文備份") },
+                text = {
+                    Column {
+                        if (confirmOriginal) Text("不會套用 App 內的編輯。")
+                        if (askNotes) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(shareNotes, onCheckedChange = { shareNotes = it })
+                            Text("包含個人備註")
+                        }
+                    }
+                },
                 confirmButton = {
                     TextButton(onClick = {
                         confirming = false
-                        share()
-                    }) { Text("分享原檔") }
+                        share(shareNotes)
+                    }) { Text("分享") }
                 },
                 dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
             )
         }
         IconButton(
             enabled = enabled && !sharing,
-            onClick = { if (confirmOriginal) confirming = true else share() },
+            onClick = { if (confirmOriginal || askNotes) confirming = true else share(false) },
         ) {
             if (sharing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             else Icon(Icons.Outlined.Share, contentDescription = "分享貼文備份")
@@ -447,32 +468,13 @@ open class PostMarkdownActivity : ComponentActivity() {
         markdown: Uri,
         post: ExternalPost,
         output: OutputStream,
-        name: String,
+        includeNotes: Boolean,
     ) {
-        val videos = post.document.attachments.mapNotNull { it.videoName }.toMutableSet()
-        val article = post.articleUri
-        if (article != null) {
-            videos += readOwnedPostVideoNames(checkNotNull(contentResolver.openInputStream(article)) { "找不到文章 Markdown" })
-        }
-        if (article == null && videos.isEmpty()) {
-            checkNotNull(contentResolver.openInputStream(markdown)) { "找不到貼文備份的 Markdown" }.use { it.copyForShare(output) }
-            return
-        }
-        ZipOutputStream(output).use { zip ->
-            zip.putNextEntry(ZipEntry(if (article != null) "post.md" else "${safeShareName(name)}.md"))
-            checkNotNull(contentResolver.openInputStream(markdown)) { "找不到貼文備份的 Markdown" }.use { it.copyForShare(zip) }
-            zip.closeEntry()
-            if (article != null) {
-                zip.putNextEntry(ZipEntry(POST_ARTICLE_MARKDOWN_NAME))
-                checkNotNull(contentResolver.openInputStream(article)) { "找不到文章 Markdown" }.use { it.copyForShare(zip) }
-                zip.closeEntry()
-            }
-            zip.setLevel(Deflater.NO_COMPRESSION)
-            for (videoName in videos) {
-                val uri = checkNotNull(post.videos[videoName]) { "找不到貼文備份的影片" }
-                zip.putNextEntry(ZipEntry("media/$videoName"))
-                checkNotNull(contentResolver.openInputStream(uri)) { "無法開啟貼文影片" }.use { it.copyForShare(zip) }
-                zip.closeEntry()
+        if (post.articleUri != null || post.document.attachments.any { it.isVideo }) {
+            writeExternalPostZip(markdown, post.articleUri, post.videos, output, includeNotes)
+        } else {
+            checkNotNull(contentResolver.openInputStream(markdown)) { "找不到備份 Markdown" }.use {
+                if (includeNotes) it.copyForShare(output) else writeMarkdownWithoutNotes(it, output)
             }
         }
     }
@@ -564,7 +566,7 @@ open class PostMarkdownActivity : ComponentActivity() {
 class OpenPostMarkdownActivity : PostMarkdownActivity()
 
 private fun PostMarkdownDocument.edited(metadata: PostMetadata) =
-    copy(note = metadata.note, category = metadata.category)
+    copy(note = metadata.note, category = metadata.category, labels = metadata.labels)
 
 private fun Result<PostMarkdownDocument>.selectedArticle(number: Int?): Result<PostMarkdownDocument> {
     if (number == null || isFailure) return this

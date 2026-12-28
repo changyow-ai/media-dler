@@ -144,7 +144,7 @@ internal class PostMediaIndex(
                 }
                 val hasVideo = main.attachments.any { it.isVideo } || article?.attachments?.any { it.isVideo } == true
                 external[document.markdownUri] = if (hasVideo) ExternalPostStatus.WITH_VIDEO else ExternalPostStatus.WITHOUT_VIDEO
-                val edited = if (edit == null) main else main.copy(note = edit.note, category = edit.category)
+                val edited = if (edit == null) main else main.copy(note = edit.note, category = edit.category, labels = edit.labels)
                 collect("document-${document.markdownUri}", name, edited, article)
             }
             context.ensureActive()

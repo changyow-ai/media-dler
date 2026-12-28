@@ -11,6 +11,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
@@ -128,16 +130,19 @@ class ThreadPostArchiveTest {
     @Test fun untrustedEntryCountsAndParentsAreRejectedBeforeImport() = runBlocking<Unit> {
         val saved = store().save(thread)
         val (rootEntry, reply, last) = saved.entries
+        val original = ByteArrayOutputStream()
+        PostArchiveZip.write(saved, File(root.root, saved.id), original)
+        val files = unpackPostZip(original.toByteArray())
+        val metadata = Json.decodeFromString<PostArchiveZip.Manifest>(files.getValue("archive.json").decodeToString())
         for (broken in listOf(
             listOf(rootEntry.copy(mediaCount = 9), reply, last),
             listOf(rootEntry.copy(id = "15"), reply, last),
             listOf(rootEntry.copy(mediaCount = 0), reply.copy(mediaCount = 4), last),
         )) {
-            val bytes = ByteArrayOutputStream()
-            val invalid = saved.copy(entries = broken)
-            PostArchiveZip.write(invalid, File(root.root, saved.id), bytes)
+            val item = metadata.items.single().copy(archive = saved.copy(entries = broken))
+            val invalid = Json.encodeToString(metadata.copy(items = listOf(item))).toByteArray()
             assertFailsWith<IllegalArgumentException> {
-                PostArchiveZip.restore(bytes.toByteArray().inputStream(), root.newFolder())
+                PostArchiveZip.restore(packPostZip(files + ("archive.json" to invalid)).inputStream(), root.newFolder())
             }
         }
     }

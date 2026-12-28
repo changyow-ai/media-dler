@@ -223,7 +223,7 @@ class PostRepairPublicationTest {
         assertEquals(0, publishedCount())
         assertFalse(id in publisher.locations())
         val markdown = Uri.parse(publisher.publish(repaired).uri)
-        store.edit(id, PostMetadata("private", "reading"))
+        store.updateMetadata(id) { PostMetadata("private", "reading") }
         publisher.publishRepair(id)
         assertTrue("initial" in read(markdown))
         assertFalse("private" in read(markdown))

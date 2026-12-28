@@ -74,10 +74,10 @@ class ThreadPostReadingTest {
                 val clip = files.entries().asSequence().single { it.name.endsWith(".mp4") }
                 val local = File(root, clip.name.substringAfterLast('/'))
                 files.getInputStream(clip).use { input -> local.outputStream().use { input.copyTo(it) } }
-                verify(readPostMarkdown(files.getInputStream(files.getEntry("post.md")), "post.md", root) {
+                verify(readPostMarkdown(files.getInputStream(files.getEntry("posts/1/post.md")), "post.md", root) {
                     Uri.fromFile(File(root, it))
                 })
-                val linked = readPostMarkdown(files.getInputStream(files.getEntry("article.md")), "article.md", root) { null }
+                val linked = readPostMarkdown(files.getInputStream(files.getEntry("posts/1/article.md")), "article.md", root) { null }
                 assertEquals("路線 [A]", linked.title)
                 assertEquals(PostMarkdownSection.Paragraph("海岸線"), linked.sections.first())
                 assertEquals("coast", File(requireNotNull(linked.attachments.single().uri?.path)).readText())

@@ -229,7 +229,7 @@ internal class PostArchivePublisher(
         return checkNotNull(resolver.openInputStream(uri)).use { it.postDigest() }
     }
 
-    suspend fun locations(): Map<String, PostBackupLocation> = withContext(Dispatchers.IO) {
+    suspend fun locations(includeLocalCopies: Boolean = false): Map<String, PostBackupLocation> = withContext(Dispatchers.IO) {
         mutex.withLock {
             buildMap {
                 for (directory in archiveRoot.listFiles().orEmpty()) {
@@ -240,11 +240,14 @@ internal class PostArchivePublisher(
                         val first = entries.firstOrNull() ?: continue
                         val file = entries.singleOrNull { File(it.sourcePath).name == "post.md" }
                         val complete = file != null && entries.all { it.published && it.replacingDigest == null }
-                        val external = if (complete && !File(directory, "archive.json").exists()) {
+                        val external = if (complete && (includeLocalCopies || !File(directory, "archive.json").exists())) {
                             val main = checkNotNull(file)
                             val uri = Uri.parse(checkNotNull(main.uri))
                             val header = readIndexedArchiveHeader(checkNotNull(resolver.openInputStream(uri)), 256_000)
-                            if (!header.isPostBackup && !(header.truncated && remoteDigest(main) == main.postDigest)) continue
+                            if (!header.isPostBackup && !(header.truncated && remoteDigest(main) == main.postDigest)) {
+                                put(id, PostBackupLocation("無法辨識外部備份", false, null))
+                                continue
+                            }
                             val files = publishedFiles(entries)
                             IndexedPostArchive(uri, uri, main.displayName.removeSuffix(".md"), header.text,
                                 header.articleTitle, header.mediaWarning, header.author, header.note, header.sourceUrl,
@@ -291,11 +294,11 @@ internal class PostArchivePublisher(
                 }
                 if (record.postDigest == null) journal(number).write(id, record.copy(postDigest = digest))
             }
-            if (archive.category != null) {
+            if (archive.category != null || archive.labels != PostLabels()) {
                 val markdown = publishedFiles(entries.values).markdown
                 val edits = context.appContainer.postEdits
                 val current = edits.external(markdown)
-                val metadata = PostMetadata(archive.note, archive.category)
+                val metadata = PostMetadata(archive.note, archive.category, archive.labels)
                 if (current != null && current != metadata) return@withLock false
                 edits.save(markdown, metadata)
             }

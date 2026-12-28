@@ -36,6 +36,7 @@ internal data class IndexedPostArchive(
     val category: String? = null,
     val originalNote: String? = note,
     val publishedVideos: Map<String, Uri>? = null,
+    val labels: PostLabels = PostLabels(),
 )
 
 internal data class PostArchiveLibraryIndex(
@@ -43,6 +44,7 @@ internal data class PostArchiveLibraryIndex(
     val archives: List<IndexedPostArchive> = emptyList(),
     val unavailable: Boolean = false,
     val incomplete: Boolean = false,
+    val unreadable: List<String?> = emptyList(),
 )
 
 internal class PostArchiveLibrary(
@@ -78,11 +80,13 @@ internal class PostArchiveLibrary(
         val pending = ArrayDeque<Pair<String, String?>>().apply { add(root to documentName(rootUri)) }
         val visited = mutableSetOf(root)
         val archives = mutableListOf<IndexedPostArchive>()
+        val unreadable = mutableListOf<String?>()
+        val known = previous?.takeIf { it.treeUri == treeUri }?.archives.orEmpty().associateBy { it.markdownUri }
         val articles = mutableMapOf<Uri, MutableList<Uri>>()
         var remainingEntries = maxDocuments
         var remainingCharacters = MAX_INDEX_CHARS
         var incomplete = false
-        suspend fun readHeader(uri: Uri): IndexedArchiveHeader? {
+        suspend fun readHeader(uri: Uri, candidate: String?): IndexedArchiveHeader? {
             val header = try {
                 val limit = minOf(remainingCharacters, MAX_HEADER_CHARS)
                 readIndexedArchiveHeader(checkNotNull(resolver.openInputStream(uri)), limit)
@@ -90,9 +94,13 @@ internal class PostArchiveLibrary(
                 throw cancelled
             } catch (_: Exception) {
                 incomplete = true
+                if (candidate != null || uri in known) unreadable += candidate ?: known.getValue(uri).managedId
                 return null
             }
-            if (!header.isPostBackup) return null
+            if (!header.isPostBackup) {
+                if (candidate != null || uri in known) unreadable += candidate ?: known.getValue(uri).managedId
+                return null
+            }
             remainingCharacters -= header.text.length + header.note.orEmpty().length
             return header
         }
@@ -124,7 +132,7 @@ internal class PostArchiveLibrary(
                                 articles.getOrPut(parentUri) { mutableListOf() } += uri
                                 continue
                             }
-                            val header = readHeader(uri) ?: continue
+                            val header = readHeader(uri, managedArchiveId(name, directoryName)) ?: continue
                             archives += IndexedPostArchive(
                                 markdownUri = uri,
                                 parentUri = parentUri,
@@ -160,7 +168,7 @@ internal class PostArchiveLibrary(
         for (archive in prior.values) {
             ensureActive()
             if (DocumentsContract.getDocumentId(archive.markdownUri) in visited) continue
-            val header = readHeader(archive.markdownUri) ?: continue
+            val header = readHeader(archive.markdownUri, archive.managedId) ?: continue
             if (header.sourceUrl != archive.sourceUrl) continue
             archives += archive.copy(
                 text = header.text, textTruncated = header.textTruncated, author = header.author,
@@ -170,7 +178,7 @@ internal class PostArchiveLibrary(
         }
         val indexed = archives.map { scanned ->
             val edit = edits.external(scanned.markdownUri)
-            val archive = if (edit == null) scanned else scanned.copy(note = edit.note, category = edit.category)
+            val archive = if (edit == null) scanned else scanned.copy(note = edit.note, category = edit.category, labels = edit.labels)
             val title = archive.articleTitle
             if (title == null) return@map archive.copy(articleUri = null)
             val siblings = articles[archive.parentUri]
@@ -183,7 +191,7 @@ internal class PostArchiveLibrary(
             }
             archive.copy(articleUri = uri)
         }
-        PostArchiveLibraryIndex(treeUri, indexed, incomplete = incomplete)
+        PostArchiveLibraryIndex(treeUri, indexed, incomplete = incomplete, unreadable = unreadable)
     }
 
     suspend fun delete(treeUri: Uri, archive: IndexedPostArchive): Boolean = withContext(Dispatchers.IO) {

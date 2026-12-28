@@ -3,16 +3,19 @@ package com.changyow.mediadler.data.post
 import com.changyow.mediadler.data.post.PostArchiveStore.Companion.MARKDOWN_NAME
 import com.changyow.mediadler.data.post.PostArchiveStore.Companion.MEDIA_PATH
 import com.changyow.mediadler.data.post.PostArchiveStore.Companion.METADATA_NAME
+import com.changyow.mediadler.data.storage.sha256
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.time.DateTimeException
 import java.util.Base64
 import java.util.UUID
 import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -24,11 +27,62 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 internal object PostArchiveZip {
-    private const val VERSION = 1
+    private const val VERSION = 2
     private const val MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+    private val headerJson = Json { ignoreUnknownKeys = true }
+
+    data class Source(
+        val archive: PostArchive,
+        val directory: File,
+        val source: String,
+        val originalId: String? = archive.originalId ?: archive.id,
+        val version: String? = originalId?.let { "$it/${archive.createdAt}" },
+    )
 
     @Serializable
-    private data class Manifest(val version: Int, val archive: PostArchive, val sha256: Map<String, String>)
+    data class Item(
+        val directory: String,
+        val archive: PostArchive,
+        val source: String,
+        val originalId: String?,
+        val version: String?,
+        val sha256: Map<String, String>,
+    ) {
+        fun matches(archive: PostArchive, hashes: Map<String, String>): Boolean {
+            val id = archive.originalId ?: archive.id
+            return this.archive.id == id && this.archive.createdAt == archive.createdAt &&
+                (version == null || originalId == id && version == "$id/${archive.createdAt}") &&
+                this.archive.sourceUrl == archive.sourceUrl && this.archive.metadata == archive.metadata && sha256 == hashes
+        }
+
+        fun path(name: String) = if (directory.isEmpty()) name else "$directory/$name"
+    }
+
+    @Serializable
+    data class Failure(val source: String, val originalId: String?, val reason: String)
+
+    @Serializable
+    data class Manifest(
+        val version: Int,
+        val backupId: String,
+        val createdAt: Long,
+        val count: Int,
+        val items: List<Item>,
+        val unreadable: List<Failure>,
+    )
+
+    @Serializable
+    private data class Header(val version: Int)
+
+    @Serializable
+    private data class LegacyManifest(val version: Int, val archive: PostArchive, val sha256: Map<String, String>)
+
+    private val PostArchive.metadata get() = PostMetadata(note, category, labels)
+
+    private data class Identity(
+        val id: String, val version: String, val sourceUrl: String, val metadata: PostMetadata,
+        val hashes: Map<String, String>,
+    )
 
     private fun PostArchive.paths() = buildList {
         add(MARKDOWN_NAME)
@@ -44,104 +98,218 @@ internal object PostArchiveZip {
     }
 
     suspend fun write(archive: PostArchive, directory: File, output: OutputStream) {
+        val manifest = writeLibrary(listOf(Source(archive, directory, "App 內")), output)
+        check(manifest.count == 1) { manifest.unreadable.single().reason }
+    }
+
+    suspend fun writeLibrary(
+        sources: List<Source>,
+        output: OutputStream,
+        unreadable: List<Failure> = emptyList(),
+        includeNotes: Boolean = true,
+    ): Manifest {
+        val failures = unreadable.toMutableList()
+        val files = mutableListOf<Pair<Item, File>>()
+        val seen = mutableSetOf<Identity>()
+        for (source in sources) {
+            currentCoroutineContext().ensureActive()
+            val archive = source.archive.forExport()
+            val exported = if (includeNotes) archive else archive.copy(note = null, publicationNote = null)
+            val hashes = try {
+                val content = fileHashes(archive, source.directory, source.originalId, source.version)
+                if (source.originalId != null && source.version != null &&
+                    !seen.add(Identity(source.originalId, source.version, archive.sourceUrl, archive.metadata, content))
+                ) continue
+                if (includeNotes) content else content.mapValues { (path, hash) ->
+                    if (path.endsWith(".md")) writeFile(exported, source.directory, path, false, null) else hash
+                }
+            } catch (error: IOException) {
+                val reason = error.message?.takeIf { it.startsWith("無法讀取 ") || it == "備份內容無效" }
+                failures += Failure(source.source, source.originalId?.takeIf(archiveUuid::matches), reason ?: "無法讀取貼文")
+                continue
+            }
+            val item = Item("posts/${files.size + 1}", exported, source.source, source.originalId, source.version, hashes)
+            files += item to source.directory
+        }
+        val manifest = Manifest(VERSION, UUID.randomUUID().toString(), System.currentTimeMillis(),
+            files.size, files.map { it.first }, failures)
+        val metadata = Json.encodeToString(manifest).toByteArray()
+        check(metadata.size <= MAX_MANIFEST_BYTES) { "貼文備份清單過大" }
         ZipOutputStream(output.buffered()).use { zip ->
-            val hashes = linkedMapOf<String, String>()
-            for (path in archive.paths()) {
-                val file = File(directory, path)
-                check(file.isFile && file.length() > 0) { "找不到備份檔案 $path" }
-                if (path.startsWith("media/")) zip.setLevel(Deflater.NO_COMPRESSION)
-                zip.putNextEntry(ZipEntry(path))
-                hashes[path] = file.inputStream().use { it.copyAndHash(zip, file.length()) }
-                zip.closeEntry()
+            for ((item, directory) in files) {
+                for ((path, expected) in item.sha256) {
+                    zip.setLevel(if (path.startsWith("media/")) Deflater.NO_COMPRESSION else Deflater.DEFAULT_COMPRESSION)
+                    zip.putNextEntry(ZipEntry(item.path(path)))
+                    val actual = writeFile(item.archive, directory, path, includeNotes, zip)
+                    check(actual == expected) { "匯出期間檔案已變更 $path" }
+                    zip.closeEntry()
+                }
             }
             zip.setLevel(Deflater.DEFAULT_COMPRESSION)
             zip.putNextEntry(ZipEntry(METADATA_NAME))
-            val metadata = Json.encodeToString(Manifest(VERSION, archive, hashes)).toByteArray()
-            check(metadata.size <= MAX_MANIFEST_BYTES) { "貼文備份清單過大" }
             zip.write(metadata)
             zip.closeEntry()
         }
+        return manifest
     }
 
-    suspend fun restore(input: InputStream, directory: File): PostArchive {
-        val source = File(directory, ".import.zip")
-        val context = currentCoroutineContext()
-        source.outputStream().use { output ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                context.ensureActive()
-                val count = input.read(buffer)
-                if (count < 0) break
-                output.write(buffer, 0, count)
+    suspend fun hashes(archive: PostArchive, directory: File): Map<String, String> =
+        fileHashes(archive.forExport(), directory, originalId = archive.originalId, version = null)
+
+    private suspend fun fileHashes(
+        archive: PostArchive, directory: File, originalId: String?, version: String?,
+    ): Map<String, String> {
+        try {
+            archive.validate(originalId, version)
+        } catch (error: IllegalArgumentException) {
+            throw IOException("備份內容無效", error)
+        }
+        return archive.paths().associateWith { path ->
+            try {
+                writeFile(archive, directory, path, true, null)
+            } catch (error: IOException) {
+                throw IOException("無法讀取 $path", error)
             }
         }
-        val verified = ZipFile(source).use { zip ->
-            val entry = requireNotNull(zip.getEntry(METADATA_NAME)) { "缺少 archive.json，請選擇含備份清單的貼文 ZIP" }
-            require(entry.size in 1L..MAX_MANIFEST_BYTES.toLong()) { "備份清單大小異常" }
-            val bytes = ByteArray(entry.size.toInt())
-            zip.getInputStream(entry).use { stream ->
-                DataInputStream(stream).readFully(bytes)
-                require(stream.read() == -1 && CRC32().apply { update(bytes) }.value == entry.crc) { "備份清單損壞" }
+    }
+
+    private suspend fun writeFile(
+        archive: PostArchive, directory: File, path: String, includeNotes: Boolean, output: OutputStream?,
+    ): String {
+        val file = File(directory, path)
+        if (!file.isFile || file.length() == 0L) throw IOException("找不到備份檔案 $path")
+        if (!includeNotes && path == MARKDOWN_NAME) {
+            return generatedHash(output) { PostArchiveMarkdown.write(archive, directory, it) }
+        }
+        if (!includeNotes && path == POST_ARTICLE_MARKDOWN_NAME) {
+            return generatedHash(output) { writeMarkdownWithoutNotes(file.inputStream(), it) }
+        }
+        return file.inputStream().use {
+            if (output == null) Base64.getEncoder().encodeToString(it.sha256()) else it.copyAndHash(output, file.length())
+        }
+    }
+
+    suspend fun generatedHash(output: OutputStream?, write: suspend (OutputStream) -> Unit): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        write(object : OutputStream() {
+            override fun write(value: Int) {
+                digest.update(value.toByte())
+                output?.write(value)
             }
-            val manifest = Json.decodeFromString<Manifest>(bytes.decodeToString(throwOnInvalidSequence = true))
-            require(manifest.version == VERSION) { "不支援這個 ZIP 備份版本" }
-            val post = manifest.archive.forExport()
-            require(post.id.length == 36 && UUID.fromString(post.id).toString() == post.id && isWebLink(post.sourceUrl)) { "貼文識別碼或來源無效" }
-            post.validateThread()
-            val media = post.media.associateBy { it.relativePath }
-            require(media.size == post.media.size && media.all { (path, item) ->
-                MEDIA_PATH.matches(path) && if (item.isVideo) {
-                    path.startsWith("media/video-") && path.endsWith(".mp4") && item.mimeType == "video/mp4"
-                } else {
-                    path.startsWith("media/image-") && item.mimeType.startsWith("image/")
-                }
-            } && post.article?.mediaPaths.orEmpty().all { media[it]?.isVideo == true }) { "備份附件清單無效" }
-            val filesBySlot = post.attachments.mapNotNull { it.file }
-            require(filesBySlot.distinctBy { it.relativePath }.size == filesBySlot.size && post.attachments.all { slot ->
-                val file = slot.file ?: return@all true
-                val path = file.relativePath
-                slot.selected && file.isVideo == (slot.kind == PostMediaKind.VIDEO) &&
-                    (media[path] == file || post.article != null && path !in media && MEDIA_PATH.matches(path) &&
-                        path.startsWith("media/image-") && file.mimeType.startsWith("image/"))
-            }) { "備份附件與勾選紀錄不符" }
+            override fun write(bytes: ByteArray, offset: Int, count: Int) {
+                digest.update(bytes, offset, count)
+                output?.write(bytes, offset, count)
+            }
+        })
+        return Base64.getEncoder().encodeToString(digest.digest())
+    }
+
+    fun inspect(zip: ZipFile): Manifest {
+        val entry = requireNotNull(zip.getEntry(METADATA_NAME)) { "缺少 archive.json，請選擇含備份清單的貼文 ZIP" }
+        require(entry.size in 1L..MAX_MANIFEST_BYTES.toLong()) { "備份清單大小異常" }
+        val bytes = ByteArray(entry.size.toInt())
+        zip.getInputStream(entry).use { stream ->
+            DataInputStream(stream).readFully(bytes)
+            require(stream.read() == -1 && CRC32().apply { update(bytes) }.value == entry.crc) { "備份清單損壞" }
+        }
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+        val header = headerJson.decodeFromString<Header>(text)
+        val manifest = when (header.version) {
+            1 -> {
+                val legacy = Json.decodeFromString<LegacyManifest>(text)
+                val post = legacy.archive.forExport()
+                val item = Item("", post, "App 內", post.id, "${post.id}/${post.createdAt}", legacy.sha256)
+                Manifest(1, post.id, post.createdAt, 1, listOf(item), emptyList())
+            }
+            VERSION -> Json.decodeFromString<Manifest>(text)
+            else -> throw IllegalArgumentException("不支援這個 ZIP 備份版本")
+        }
+        require(archiveUuid.matches(manifest.backupId) && manifest.createdAt >= 0 && manifest.count == manifest.items.size) {
+            "備份清單無效"
+        }
+        val expected = mutableSetOf(METADATA_NAME)
+        for ((index, item) in manifest.items.withIndex()) {
+            val post = item.archive
+            require(manifest.version == 1 || item.directory == "posts/${index + 1}") { "備份目錄無效" }
+            post.validate(item.originalId, item.version)
             val paths = post.paths()
-            require(manifest.sha256.keys == paths.toSet()) { "檔案清單與貼文不符" }
-            val files = paths.map { path ->
-                requireNotNull(zip.getEntry(path)) { "備份缺少 $path" }
-            }
-            require(zip.size() == files.size + 1) { "ZIP 含有重複或非貼文檔案" }
-            var available = directory.usableSpace
-            if (media.isNotEmpty() || filesBySlot.isNotEmpty()) check(File(directory, "media").mkdir()) { "無法建立附件資料夾" }
-            for (file in files) {
-                context.ensureActive()
-                require(file.size > 0L) { "檔案內容不完整 ${file.name}" }
-                require(file.size <= available) { "儲存空間不足，無法還原貼文" }
-                available -= file.size
-                val hash = zip.getInputStream(file).use { stream ->
-                    File(directory, file.name).outputStream().use { stream.copyAndHash(it, file.size) }
-                }
-                require(hash == manifest.sha256[file.name]) { "檔案校驗失敗 ${file.name}" }
-            }
-            manifest
+            require(item.sha256.keys == paths.toSet()) { "檔案清單與貼文不符" }
+            for (path in paths) require(expected.add(item.path(path))) { "備份清單含重複路徑" }
         }
-        check(source.delete()) { "無法移除匯入暫存檔" }
-        val archive = verified.archive.forExport()
+        for (file in zip.entries()) {
+            require(expected.remove(file.name)) { "ZIP 含有重複或非貼文檔案" }
+        }
+        return manifest
+    }
+
+    suspend fun restore(input: InputStream, directory: File): PostArchive =
+        withPostZip(input, directory) { zip, manifest ->
+            require(manifest.items.size == 1) { "請選擇單篇貼文備份" }
+            restore(zip, manifest.items.single(), directory)
+        }
+
+    suspend fun restore(zip: ZipFile, item: Item, directory: File): PostArchive {
+        val context = currentCoroutineContext()
+        val archive = item.archive
+        val paths = archive.paths()
+        val files = paths.associateWith { zip.getEntry(item.path(it)) }
+        val missing = files.filterValues { it == null }.keys
+        require(missing.isEmpty()) { "備份缺少 ${missing.joinToString("、")}" }
+        var available = directory.usableSpace
+        if (archive.media.isNotEmpty() || paths.any { it.startsWith("media/") }) {
+            check(File(directory, "media").mkdir()) { "無法建立附件資料夾" }
+        }
+        for ((path, entry) in files) {
+            context.ensureActive()
+            val file = checkNotNull(entry)
+            require(file.size > 0L) { "檔案內容不完整 $path" }
+            require(file.size <= available) { "儲存空間不足，無法還原貼文" }
+            available -= file.size
+            try {
+                CheckedInputStream(zip.getInputStream(file), CRC32()).use { stream ->
+                    val hash = File(directory, path).outputStream().use { stream.copyAndHash(it, file.size) }
+                    require(hash == item.sha256[path] && stream.checksum.value == file.crc) { "檔案校驗失敗 $path" }
+                }
+            } catch (error: IOException) {
+                throw IOException("無法還原 $path", error)
+            }
+        }
         val images = archive.mainMedia.filterNot(PostArchiveMedia::isVideo)
         if (images.isNotEmpty()) restoreImages(directory, images)
         if (archive.entries.isNotEmpty()) {
-            val digest = MessageDigest.getInstance("SHA-256")
-            PostArchiveMarkdown.write(archive, directory, object : OutputStream() {
-                override fun write(value: Int) = digest.update(value.toByte())
-                override fun write(bytes: ByteArray, offset: Int, count: Int) = digest.update(bytes, offset, count)
-            })
-            require(Base64.getEncoder().encodeToString(digest.digest()) == verified.sha256[MARKDOWN_NAME]) {
-                "串文內容或附件位置與 Markdown 不符"
-            }
+            val hash = generatedHash(null) { PostArchiveMarkdown.write(archive, directory, it) }
+            require(hash == item.sha256[MARKDOWN_NAME]) { "串文內容或附件位置與 $MARKDOWN_NAME 不符" }
         }
         return archive
     }
 
-    private fun PostArchive.validateThread() {
+    private fun PostArchive.validate(originalId: String?, version: String?) {
+        require(archiveUuid.matches(id) && this == forExport() && createdAt >= 0 &&
+            isWebLink(sourceUrl) && (originalId == null || archiveUuid.matches(originalId)) &&
+            (version == null || originalId == id && version == "$id/$createdAt")
+        ) { "貼文識別碼或來源無效" }
+        labels.validate()
+        require(importedMediaWarning == null || MEDIA_WARNING.matches("> $importedMediaWarning")) { "貼文附件狀態無效" }
+        validateThread()
+        val mediaByPath = media.associateBy { it.relativePath }
+        require(mediaByPath.size == media.size && mediaByPath.all { (path, item) ->
+            MEDIA_PATH.matches(path) && if (item.isVideo) {
+                path.startsWith("media/video-") && path.endsWith(".mp4") && item.mimeType == "video/mp4"
+            } else {
+                path.startsWith("media/image-") && item.mimeType.startsWith("image/")
+            }
+        } && article?.mediaPaths.orEmpty().all { mediaByPath[it]?.isVideo == true }) { "備份附件清單無效" }
+        val filesBySlot = attachments.mapNotNull { it.file }
+        require(filesBySlot.distinctBy { it.relativePath }.size == filesBySlot.size && attachments.all { slot ->
+            val file = slot.file ?: return@all true
+            val path = file.relativePath
+            slot.selected && file.isVideo == (slot.kind == PostMediaKind.VIDEO) &&
+                (mediaByPath[path] == file || article != null && path !in mediaByPath && MEDIA_PATH.matches(path) &&
+                    path.startsWith("media/image-") && file.mimeType.startsWith("image/"))
+        }) { "備份附件與勾選紀錄不符" }
+    }
+
+    fun PostArchive.validateThread() {
         if (entries.isEmpty()) {
             require(!threadInterrupted) { "備份缺少串文內容" }
             return
@@ -224,5 +392,28 @@ internal object PostArchiveZip {
         }
         if (remaining != 0L) throw IOException("備份檔案不完整")
         return Base64.getEncoder().encodeToString(digest.digest())
+    }
+}
+
+internal suspend fun <T> withPostZip(
+    input: InputStream,
+    cache: File,
+    action: suspend (ZipFile, PostArchiveZip.Manifest) -> T,
+): T {
+    val source = File.createTempFile("post-import-", ".zip", cache)
+    try {
+        val context = currentCoroutineContext()
+        source.outputStream().use { output ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                context.ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                output.write(buffer, 0, count)
+            }
+        }
+        return ZipFile(source).use { zip -> action(zip, PostArchiveZip.inspect(zip)) }
+    } finally {
+        Files.deleteIfExists(source.toPath())
     }
 }

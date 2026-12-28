@@ -33,6 +33,8 @@ internal class PostFullText(private val db: SQLiteDatabase) {
             }
             field("備註", main.note)
             field("分類", main.category)
+            field("短標題", main.labels.shortTitle)
+            main.labels.tags.forEach { field("標籤", it) }
             field("文章標題", main.articleTitle)
             field("作者", main.author)
             field("連結", main.sourceUrl)

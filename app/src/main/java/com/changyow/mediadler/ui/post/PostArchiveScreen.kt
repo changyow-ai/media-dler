@@ -13,6 +13,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +37,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +80,7 @@ import com.changyow.mediadler.data.post.ExternalPostStatus
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArchiveMedia
 import com.changyow.mediadler.data.post.PostBackupLocation
+import com.changyow.mediadler.data.post.PostLabels
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.isSeparate
 import com.changyow.mediadler.data.post.isWebLink
@@ -104,6 +108,8 @@ internal fun PostArchiveScreen() {
         initializer { PostArchiveViewModel(context.applicationContext) }
     })
     val state by model.state.collectAsStateWithLifecycle()
+    val transferState by model.transfer.state.collectAsStateWithLifecycle()
+    val canModify = transferState == LibraryTransferState.Idle && !state.deleting && state.labelProgress == null
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.checkLibraryAccess() }
     val messages = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -114,6 +120,8 @@ internal fun PostArchiveScreen() {
 
     var query by rememberSaveable { mutableStateOf("") }
     var filters by rememberSaveable { mutableStateOf(PostFilters()) }
+    var confirmLabels by rememberSaveable { mutableStateOf(false) }
+    var export by rememberSaveable { mutableStateOf<LibraryExport?>(null) }
     var postList by rememberSaveable { mutableStateOf(PostList.SAVED) }
     var previewUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var previewTitle by rememberSaveable { mutableStateOf("") }
@@ -127,9 +135,10 @@ internal fun PostArchiveScreen() {
         if (uri != null) model.selectFolder(uri)
     }
     val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) model.importZip(uri)
+        if (uri != null) model.transfer.open(uri)
     }
     val library = state.libraryIndex?.takeIf { it.treeUri == state.folder }
+    val archivesReady = state.archives != null && !state.scanning && !state.indexing && (state.folder == null || library != null)
     val archiveRows = remember(state.archives, state.locations, library, state.externalStatus) {
         val separate = state.separateCopies
         val managed = state.archives.orEmpty().map { archive ->
@@ -222,18 +231,27 @@ internal fun PostArchiveScreen() {
                                 ArchiveRemoval.LOCAL
                             } else ArchiveRemoval.ALL
                         },
-                        deleteEnabled = !state.deleting,
+                        enabled = canModify,
                     )
                 } else {
+                    val savedActions = postList == PostList.SAVED && canModify
                     LibraryHeader(
                         title = "貼文",
                         options = listOfNotNull(
-                            if (postList == PostList.SAVED && selectableKeys.isNotEmpty() && !state.deleting) "選取貼文" to {
+                            if (savedActions && selectableKeys.isNotEmpty()) "選取貼文" to {
                                 focus.clearFocus()
                                 selectionMode = true
                             } else null,
-                            if (postList == PostList.SAVED && !state.importing) "匯入貼文 ZIP" to {
+                            if (savedActions) "匯入貼文 ZIP" to {
                                 pickZip.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+                            } else null,
+                            if (savedActions) "匯出整庫 ZIP" to {
+                                focus.clearFocus()
+                                export = LibraryExport()
+                            } else null,
+                            if (savedActions) "批次補標" to {
+                                focus.clearFocus()
+                                confirmLabels = true
                             } else null,
                             "重新掃描" to model::refresh,
                             "選擇外部掃描資料夾" to { pickFolder.launch(state.folder) },
@@ -268,6 +286,15 @@ internal fun PostArchiveScreen() {
                             PostFilterButton(filters, ::applyFilters)
                         }
                         ActivePostFilters(filters, ::applyFilters)
+                    }
+                }
+                state.labelProgress?.let { (done, total) ->
+                    Row(
+                        Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("補標中　$done / $total", Modifier.weight(1f))
+                        TextButton(onClick = { model.cancelLabels() }) { Text("取消補標") }
                     }
                 }
             }
@@ -326,7 +353,7 @@ internal fun PostArchiveScreen() {
                     items(results, key = { it.location.key }) { archive ->
                         val location = archive.location
                         val source = archive.sourceUrl?.takeIf(::isWebLink)
-                        val editable = location.key in selectableKeys && !state.deleting
+                        val editable = location.key in selectableKeys && canModify
                         val hit = hits?.get(location.key)
                         PostArchiveRow(
                             archive = archive,
@@ -334,6 +361,11 @@ internal fun PostArchiveScreen() {
                             dateLabel = archive.createdAt.takeIf { it > 0 }?.let { dateFormat.format(Date(it)) },
                             selectionMode = selectionMode,
                             selected = location.key in selectedSet,
+                            activeTag = filters.tag,
+                            onTagChange = {
+                                focus.clearFocus()
+                                applyFilters(filters.copy(tag = it))
+                            },
                             onOpen = {
                                 val intent = location.intent(context)
                                 context.startActivity(if (hit == null) intent else PostMarkdownActivity.atMatch(intent, hit))
@@ -358,6 +390,10 @@ internal fun PostArchiveScreen() {
                                 model.repair(archive.repairable)
                             }) else null,
                             onSelect = if (editable) ({ toggleSelection(archive) }) else null,
+                            onExport = if (canModify) ({
+                                focus.clearFocus()
+                                export = LibraryExport(location.key)
+                            }) else null,
                             onDelete = if (editable) ({ action ->
                                 removal = action
                                 pendingDeleteKeys = arrayListOf(location.key)
@@ -392,13 +428,27 @@ internal fun PostArchiveScreen() {
                     }
                 }
             }
-            if (loading || state.deleting || state.importing || semantic.loading) {
+            if (loading || state.deleting || semantic.loading) {
                 LinearProgressIndicator(Modifier.widthIn(max = 720.dp).fillMaxWidth())
             }
         }
     }
 
     SemanticConsent(model.semantic, semantic)
+    PostLibraryTransferDialog(model.transfer, transferState)
+    export?.let { request ->
+        PostLibraryExportDialog(request, if (archivesReady) archiveRows else null, model.transfer) { export = null }
+    }
+    if (confirmLabels) {
+        BatchLabelDialog(
+            count = if (archivesReady && canModify) archiveRows.count { it.labels.needsLabels } else null,
+            onDismiss = { confirmLabels = false },
+            onConfirm = {
+                confirmLabels = false
+                model.fillLabels(archiveRows)
+            },
+        )
+    }
     previewUri?.let { uri ->
         MediaPreviewDialog(uri, previewTitle, isVideo = true, onDismiss = { previewUri = null })
     }
@@ -414,6 +464,32 @@ internal fun PostArchiveScreen() {
             },
         )
     }
+}
+
+@Composable
+private fun BatchLabelDialog(count: Int?, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val settings by LocalContext.current.appContainer.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = null)
+    val selected = settings ?: return
+    val profile = selected.postProfile
+    val canStart = count != null && count > 0 && profile != null
+    val message = when {
+        count == null -> "正在確認待補標的收藏…"
+        count == 0 -> "目前沒有需要補標的收藏。"
+        profile == null -> "全部收藏中有 $count 則待補標。請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。"
+        else -> "全部收藏中有 $count 則待補標。只補缺少的短標題與標籤，保留手動編輯的欄位。\n\n" +
+            "逐篇只傳送貼文正文、引用文章文字與既有標籤名稱到 ${profile.name}，使用 ${selected.postAi.model}，可能產生費用。"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("批次補標") },
+        text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = {
+            if (canStart) TextButton(onClick = onConfirm) { Text("開始補標") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (canStart) "取消" else "關閉") }
+        },
+    )
 }
 
 @Composable
@@ -480,7 +556,7 @@ private fun ArchiveRemovalDialog(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PostArchiveRow(
     archive: ArchiveListItem,
@@ -488,11 +564,14 @@ private fun PostArchiveRow(
     dateLabel: String?,
     selectionMode: Boolean,
     selected: Boolean,
+    activeTag: String?,
+    onTagChange: (String?) -> Unit,
     onOpen: () -> Unit,
     onPlayVideo: ((Int) -> Unit)?,
     onChooseMedia: (() -> Unit)?,
     onRepair: (() -> Unit)?,
     onSelect: (() -> Unit)?,
+    onExport: (() -> Unit)?,
     onDelete: ((ArchiveRemoval) -> Unit)?,
     onCopySource: (() -> Unit)?,
     onOpenSource: (() -> Unit)?,
@@ -503,6 +582,7 @@ private fun PostArchiveRow(
         onCopySource?.let { "複製原始連結" to it },
         onOpenSource?.let { "開啟原始網頁" to it },
         onShareSource?.let { "分享原始連結" to it },
+        onExport?.let { "匯出貼文 ZIP" to it },
         onSelect?.let { "選取貼文" to it },
         onDelete?.takeIf { archive.location.canRemoveLocal }?.let { ArchiveRemoval.LOCAL.label to { it(ArchiveRemoval.LOCAL) } },
         onDelete?.let {
@@ -511,9 +591,10 @@ private fun PostArchiveRow(
         },
     )
     val author = archive.author?.takeIf(String::isNotBlank)
+    val titled = archive.labels.shortTitle != null || archive.articleTitle != null
     val metadata = listOfNotNull(
-        author.takeIf { archive.articleTitle != null },
-        archive.platform.takeIf { archive.articleTitle != null || author != null },
+        author.takeIf { titled },
+        archive.platform.takeIf { titled || author != null },
         archive.category,
         dateLabel,
     ).joinToString(" · ")
@@ -556,6 +637,17 @@ private fun PostArchiveRow(
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                }
+                if (!selectionMode && archive.labels.tags.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (tag in archive.labels.tags) {
+                            FilterChip(
+                                selected = activeTag == tag,
+                                onClick = { onTagChange(if (activeTag == tag) null else tag) },
+                                label = { Text("#$tag") },
+                            )
+                        }
+                    }
                 }
                 archive.note?.let { note ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -617,8 +709,9 @@ internal data class ArchiveListItem(
     val searchFileName: String? = null,
     val passage: String? = null,
     val repairable: PostArchive? = null,
+    val labels: PostLabels = PostLabels(),
 ) {
-    val title: String get() = articleTitle ?: author?.takeIf(String::isNotBlank) ?: platform ?: "貼文"
+    val title: String get() = labels.shortTitle ?: articleTitle ?: author?.takeIf(String::isNotBlank) ?: platform ?: "貼文"
     val storageLabel: String get() = when (location) {
         is ArchiveLocation.Managed -> when {
             location.backup == null -> "僅存於 App"
@@ -629,7 +722,10 @@ internal data class ArchiveListItem(
     }
 
     fun matches(terms: List<String>): Boolean =
-        matchesSearch(terms, text, articleTitle, author, note, category, sourceUrl, platform, searchFileName)
+        matchesSearch(
+            terms, text, articleTitle, author, note, category, sourceUrl, platform, searchFileName,
+            labels.shortTitle, *labels.tags.toTypedArray(),
+        )
 }
 
 internal fun PostArchive.toListItem(backup: PostBackupLocation? = null): ArchiveListItem = ArchiveListItem(
@@ -637,6 +733,7 @@ internal fun PostArchive.toListItem(backup: PostBackupLocation? = null): Archive
     SocialPostPlatform.fromUrl(sourceUrl)?.label, createdAt, article?.title, mediaWarning, category,
     videos = media.filter(PostArchiveMedia::isVideo),
     repairable = takeIf { canRepair },
+    labels = labels,
 )
 
 internal fun ArchiveLocation.External.toListItem(status: ExternalPostStatus?): ArchiveListItem? {
@@ -647,6 +744,7 @@ internal fun ArchiveLocation.External.toListItem(status: ExternalPostStatus?): A
             location, text, author, note, sourceUrl,
             sourceUrl?.let { SocialPostPlatform.fromUrl(it)?.label }, modifiedAt, articleTitle, mediaWarning, category,
             hasVideo = status?.let { it == ExternalPostStatus.WITH_VIDEO }, searchFileName = title,
+            labels = labels,
         )
     }
 }

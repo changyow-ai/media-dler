@@ -17,6 +17,7 @@ import com.changyow.mediadler.data.post.PostBackupLocation
 import com.changyow.mediadler.data.post.PostMediaIndex
 import com.changyow.mediadler.data.post.PostTrackingStore
 import com.changyow.mediadler.data.post.samePostDocument
+import com.changyow.mediadler.data.post.suggestPostLabels
 import com.changyow.mediadler.download.PostBackupWorker
 import java.io.IOException
 import java.util.UUID
@@ -29,10 +30,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 
 internal sealed interface ArchiveLocation {
     val key: String
@@ -96,7 +97,7 @@ internal data class PostArchiveState(
     val scanning: Boolean = false,
     val indexing: Boolean = false,
     val deleting: Boolean = false,
-    val importing: Boolean = false,
+    val labelProgress: Pair<Int, Int>? = null,
 ) {
     val separateCopies: List<IndexedPostArchive>
         get() = libraryIndex?.archives.orEmpty().filter { externalStatus[it.markdownUri] != ExternalPostStatus.MANAGED_COPY }
@@ -110,11 +111,15 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
     val state = mutableState.asStateFlow()
     private val mutableMessages = MutableSharedFlow<String>()
     val messages = mutableMessages.asSharedFlow()
+    val transfer = PostLibraryTransfer(
+        app, viewModelScope, library, { state.value.libraryIndex }, ::refresh, mutableMessages::emit,
+    )
     val tracking = PostTrackingStore(app)
     val semantic = SemanticSearch(app, viewModelScope, mutableMessages::emit)
     val mediaIndex = PostMediaIndex(app, viewModelScope)
     private var managedLoad: Job? = null
     private var libraryLoad: Job? = null
+    private var labeling: Job? = null
     private val indexRequests = MutableSharedFlow<PostArchiveState>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -146,6 +151,32 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         loadLibrary()
     }
 
+    fun fillLabels(rows: List<ArchiveListItem>) {
+        if (labeling?.isActive == true || transfer.state.value != LibraryTransferState.Idle) return
+        val candidates = rows.filter { it.labels.needsLabels }.map { it.location }
+        if (candidates.isEmpty()) return
+        labeling = viewModelScope.launch {
+            val settings = container.settingsRepository.settings.first()
+            val profile = settings.postProfile ?: return@launch mutableMessages.emit("請先設定貼文整理的 OpenAI 金鑰與模型")
+            mutableState.update { it.copy(labelProgress = 0 to candidates.size) }
+            val failed = try {
+                app.fillMissingPostLabels(candidates, { text, known, current ->
+                    suggestPostLabels(profile, settings.postAi, text, known, current)
+                }) { done ->
+                    mutableState.update { it.copy(labelProgress = done to candidates.size) }
+                }
+            } finally {
+                mutableState.update { it.copy(labelProgress = null) }
+                refresh()
+            }
+            mutableMessages.emit(if (failed == 0) "已完成補標" else "${failed} 篇未完成，可再次補標")
+        }
+    }
+
+    fun cancelLabels() {
+        labeling?.cancel()
+    }
+
     fun checkLibraryAccess() {
         val folder = mutableState.value.folder ?: return
         if (!library.canRead(folder)) {
@@ -169,36 +200,6 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
         }
     }
 
-    fun importZip(uri: Uri) {
-        if (mutableState.value.importing) return
-        mutableState.update { it.copy(importing = true) }
-        viewModelScope.launch {
-            val message = try {
-                val added = withContext(Dispatchers.IO) {
-                    checkNotNull(app.contentResolver.openInputStream(uri)) { "無法開啟 ZIP" }
-                        .use { container.postArchives.importZip(it, app.cacheDir) }
-                }
-                loadManaged()
-                if (added) "已匯入貼文" else "這份備份已在收藏中"
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: SerializationException) {
-                "無法辨識貼文備份清單"
-            } catch (error: IllegalArgumentException) {
-                error.message ?: "貼文備份格式錯誤"
-            } catch (error: IllegalStateException) {
-                error.message ?: "無法儲存貼文備份"
-            } catch (_: SecurityException) {
-                "無法讀取 ZIP，請重新選擇檔案"
-            } catch (_: IOException) {
-                "無法讀取完整備份，請檢查 ZIP 和儲存空間"
-            } finally {
-                mutableState.update { it.copy(importing = false) }
-            }
-            mutableMessages.emit(message)
-        }
-    }
-
     fun repair(archive: PostArchive) = viewModelScope.launch {
         try {
             if (!PostBackupWorker.repair(app, archive)) mutableMessages.emit("這則貼文已在備份佇列中或沒有待補附件")
@@ -210,7 +211,8 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
     }
 
     fun delete(locations: List<ArchiveLocation>, scope: ArchiveRemoval) {
-        if (mutableState.value.deleting || locations.isEmpty()) return
+        if (mutableState.value.deleting || mutableState.value.labelProgress != null ||
+            transfer.state.value != LibraryTransferState.Idle || locations.isEmpty()) return
         require(locations.all { it.canDelete })
         if (scope == ArchiveRemoval.LOCAL) require(locations.all(ArchiveLocation::canRemoveLocal))
         val separateCopies = mutableState.value.separateCopies
@@ -274,7 +276,7 @@ internal class PostArchiveViewModel(context: Context) : ViewModel() {
             val locations = container.postArchivePublisher.locations().mapValues { (_, location) ->
                 val document = location.external ?: return@mapValues location
                 val edit = container.postEdits.external(document.markdownUri) ?: return@mapValues location
-                location.copy(external = document.copy(note = edit.note, category = edit.category))
+                location.copy(external = document.copy(note = edit.note, category = edit.category, labels = edit.labels))
             }
             mutableState.update { it.copy(archives = archives, locations = locations, externalStatus = emptyMap()) }
             indexRequests.emit(mutableState.value)

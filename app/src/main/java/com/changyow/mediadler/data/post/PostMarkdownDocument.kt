@@ -23,6 +23,8 @@ internal data class PostMarkdownDocument(
     val archiveVersion: String? = null,
     val entries: List<PostArchiveEntry> = emptyList(),
     val threadInterrupted: Boolean = false,
+    val labels: PostLabels = PostLabels(),
+    val sourceVideoCount: Int? = null,
 ) {
     val attachments: List<PostMarkdownAttachment> get() = sections.filterIsInstance<PostMarkdownAttachment>()
 
@@ -46,6 +48,7 @@ internal data class PostMarkdownAttachment(
     val videoName: String? = null,
     val fingerprint: String? = null,
     val publishedUri: Uri? = null,
+    val imageMimeType: String? = null,
 ) : PostMarkdownSection {
     val isVideo: Boolean get() = videoName != null
 }
@@ -61,10 +64,12 @@ internal fun PostArchive.toDocument(store: PostArchiveStore, publisher: PostArch
         author = author,
         note = note,
         category = category,
+        labels = labels,
         mediaWarning = mediaWarning,
         articleTitle = article?.title,
         entries = entries,
         threadInterrupted = threadInterrupted,
+        sourceVideoCount = sourceVideoCount,
         uniqueVideo = sourceVideoCount == 1 && media.count(PostArchiveMedia::isVideo) == 1,
         sections = mainMedia.map { item ->
             val uri = store.mediaFile(id, item.relativePath)?.let(Uri::fromFile)
@@ -135,7 +140,10 @@ internal suspend fun readPostMarkdown(
                     val decoded = images?.let {
                         decodeInlineImage(line, image.range.last + 1, File(it, "image-${attachments.size}"))
                     }
-                    attachments += PostMarkdownAttachment(image.groupValues[1], decoded?.let(Uri::fromFile))
+                    attachments += PostMarkdownAttachment(
+                        image.groupValues[1], decoded?.let(Uri::fromFile),
+                        imageMimeType = image.value.substringAfter("data:").substringBefore(';'),
+                    )
                     if (isArticle) body.add(mutableListOf())
                 }
                 article != null -> {
@@ -150,7 +158,7 @@ internal suspend fun readPostMarkdown(
                 !isArticle && line.startsWith("[media-dler-video-count]: ") ->
                     sourceVideoCount = line.substringAfter(": ").toIntOrNull()
                 line == "> **我的備註**" -> inNote = true
-                inNote && line.startsWith('>') -> note += line.removePrefix(">").removePrefix(" ")
+                inNote && line.startsWith('>') -> note += line.removePrefix(">").removePrefix(" ").removeSuffix("  ")
                 inNote && line.isBlank() -> inNote = false
                 MEDIA_WARNING.matches(line) -> warning = line.removePrefix("> ")
                 else -> {
@@ -202,6 +210,7 @@ internal suspend fun readPostMarkdown(
         } else attachments,
         mediaWarning = warning,
         articleTitle = articleTitle,
+        sourceVideoCount = sourceVideoCount,
         uniqueVideo = sourceVideoCount == 1 && attachments.count(PostMarkdownAttachment::isVideo) == 1,
     )
 }

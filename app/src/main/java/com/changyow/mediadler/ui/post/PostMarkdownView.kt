@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,71 +35,137 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.data.post.PostArchiveEntry
+import com.changyow.mediadler.data.post.PostLabels
 import com.changyow.mediadler.data.post.PostMarkdownAttachment
 import com.changyow.mediadler.data.post.PostMarkdownDocument
 import com.changyow.mediadler.data.post.PostMarkdownSection
 import com.changyow.mediadler.data.post.PostMetadata
+import com.changyow.mediadler.data.post.editedPostLabels
 import com.changyow.mediadler.data.post.interruptionLabel
 import com.changyow.mediadler.data.post.isWebLink
+import com.changyow.mediadler.data.post.metadata
 import com.changyow.mediadler.data.post.postDateLabel
 import com.changyow.mediadler.data.post.postEntryLabel
 import com.changyow.mediadler.ui.common.MediaPreviewDialog
 import com.changyow.mediadler.ui.transcribe.VideoTranscriptButton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private val metadataSaver = Saver<PostMetadata, String>(
+    save = { Json.encodeToString(it) },
+    restore = { Json.decodeFromString<PostMetadata>(it) },
+)
 
 @Composable
-internal fun EditPostButton(document: PostMarkdownDocument, save: suspend (PostMetadata) -> Unit) {
+internal fun EditPostButton(
+    document: PostMarkdownDocument,
+    suggest: suspend (PostLabels) -> PostLabels,
+    save: suspend (metadata: PostMetadata, original: PostMetadata) -> Unit,
+) {
     var editing by rememberSaveable { mutableStateOf(false) }
     IconButton(onClick = { editing = true }) {
         Icon(Icons.Outlined.Edit, contentDescription = "編輯備註與分類")
     }
     if (!editing) return
     val scope = rememberCoroutineScope()
-    var note by rememberSaveable { mutableStateOf(document.note.orEmpty()) }
-    var category by rememberSaveable { mutableStateOf(document.category.orEmpty()) }
+    val initial = rememberSaveable(saver = metadataSaver) { document.metadata }
+    var noteDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    var categoryDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    val note = noteDraft ?: initial.note.orEmpty()
+    val category = categoryDraft ?: initial.category.orEmpty()
+    val original = initial.labels
+    var title by rememberSaveable { mutableStateOf(original.shortTitle.orEmpty()) }
+    var tags by rememberSaveable { mutableStateOf(original.tags.joinToString("、")) }
+    var suggestedTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var suggestedTags by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    var generating by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    val updated = PostMetadata(note.trim().ifEmpty { null }, category.trim().ifEmpty { null })
+    var error by remember { mutableStateOf<String?>(null) }
+    val enabled = !saving && !generating
+    val changed = note.trim() != initial.note.orEmpty() || category.trim() != initial.category.orEmpty() ||
+        title != original.shortTitle.orEmpty() || tags != original.tags.joinToString("、") ||
+        suggestedTitle != null || suggestedTags != null
     AlertDialog(
         onDismissRequest = { if (!saving) editing = false },
-        title = { Text("編輯備註與分類") },
+        title = { Text("編輯收藏") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    note, { note = it }, label = { Text("我的備註") }, modifier = Modifier.fillMaxWidth(),
-                    minLines = 3, maxLines = 6, enabled = !saving,
-                )
-                OutlinedTextField(
-                    category, { category = it }, label = { Text("分類") }, modifier = Modifier.fillMaxWidth(),
-                    singleLine = true, enabled = !saving,
-                )
-                if (failed) Text("無法儲存，請再試一次", color = MaterialTheme.colorScheme.error)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedTextField(
+                        note, { noteDraft = it }, label = { Text("我的備註") }, modifier = Modifier.fillMaxWidth(),
+                        minLines = 3, maxLines = 6, enabled = enabled,
+                    )
+                    OutlinedTextField(
+                        category, { categoryDraft = it }, label = { Text("分類") }, modifier = Modifier.fillMaxWidth(),
+                        singleLine = true, enabled = enabled,
+                    )
+                    OutlinedTextField(
+                        title, { title = it; error = null }, label = { Text("短標題（最多 15 字）") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = enabled,
+                    )
+                    OutlinedTextField(
+                        tags, { tags = it; error = null }, label = { Text("繁中標籤（2～5 個，逗號分隔）") },
+                        modifier = Modifier.fillMaxWidth(), enabled = enabled,
+                    )
+                }
+                if (title.isBlank() || tags.isBlank()) {
+                    OutlinedButton(onClick = { confirming = true }, enabled = enabled) {
+                        Text(if (generating) "產生中…" else "自動補標")
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !saving && (updated.note != document.note || updated.category != document.category),
+                enabled = enabled && changed,
                 onClick = {
+                    val baseline = original.copy(
+                        shortTitle = suggestedTitle ?: original.shortTitle,
+                        tags = suggestedTags ?: original.tags,
+                        titleEdited = suggestedTitle == null && original.titleEdited,
+                        tagsEdited = suggestedTags == null && original.tagsEdited,
+                    )
+                    val draftTitle = title
+                    val draftTags = tags
                     saving = true
-                    failed = false
+                    error = null
                     scope.launch {
                         try {
-                            save(updated)
+                            val labels = try {
+                                withContext(Dispatchers.Default) { editedPostLabels(baseline, draftTitle, draftTags) }
+                            } catch (invalid: IllegalArgumentException) {
+                                error = invalid.message
+                                return@launch
+                            }
+                            save(PostMetadata(note.trim().ifEmpty { null }, category.trim().ifEmpty { null }, labels), initial)
                             editing = false
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
-                            failed = true
+                            error = "無法儲存，請再試一次"
                         } finally {
                             saving = false
                         }
@@ -107,6 +175,78 @@ internal fun EditPostButton(document: PostMarkdownDocument, save: suspend (PostM
         },
         dismissButton = { TextButton(onClick = { editing = false }, enabled = !saving) { Text("取消") } },
     )
+    if (confirming) ConfirmLabels(title.isBlank(), tags.isBlank(), { confirming = false }) { request ->
+        confirming = false
+        generating = true
+        error = null
+        scope.launch {
+            try {
+                val suggestion = suggest(request)
+                suggestion.shortTitle?.let {
+                    suggestedTitle = it
+                    title = it
+                }
+                if (suggestion.tags.isNotEmpty()) {
+                    suggestedTags = ArrayList(suggestion.tags)
+                    tags = suggestion.tags.joinToString("、")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "無法補標，請再試一次"
+            } finally {
+                generating = false
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmLabels(
+    missingTitle: Boolean,
+    missingTags: Boolean,
+    dismiss: () -> Unit,
+    confirm: (PostLabels) -> Unit,
+) {
+    val settings by LocalContext.current.appContainer.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = null)
+    val selected = settings ?: return
+    val profile = selected.postProfile
+    var title by rememberSaveable { mutableStateOf(missingTitle) }
+    var tags by rememberSaveable { mutableStateOf(missingTags) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("自動補標") },
+        text = {
+            if (profile == null) {
+                Text("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。")
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("只傳送貼文正文、引用文章文字與既有標籤名稱到 ${profile.name}，使用 ${selected.postAi.model}，可能產生費用。")
+                    if (missingTitle) LabelChoice("短標題", title) { title = it }
+                    if (missingTags) LabelChoice("標籤", tags) { tags = it }
+                }
+            }
+        },
+        confirmButton = {
+            if (profile != null) TextButton(
+                onClick = { confirm(PostLabels(titleEdited = !title, tagsEdited = !tags)) },
+                enabled = title || tags,
+            ) { Text("送出") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(if (profile == null) "關閉" else "取消") } },
+    )
+}
+
+@Composable
+private fun LabelChoice(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Checkbox(checked, onCheckedChange = null)
+        Text(label)
+    }
 }
 
 @Composable
@@ -124,6 +264,16 @@ internal fun PostMarkdownView(
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            document.labels.shortTitle?.let { title ->
+                item { SelectionContainer { Text(title, style = MaterialTheme.typography.titleLarge) } }
+            }
+            if (document.labels.tags.isNotEmpty()) item {
+                Text(
+                    document.labels.tags.joinToString("  ") { "#$it" },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             if (!threaded || document.category != null || document.note != null || document.mediaWarning != null) item {
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

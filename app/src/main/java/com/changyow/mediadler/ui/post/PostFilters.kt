@@ -46,8 +46,10 @@ internal data class PostFilters(
     val start: LocalDate? = null,
     val end: LocalDate? = null,
     val video: Boolean? = null,
+    val tag: String? = null,
 ) : Serializable {
     fun includes(item: ArchiveListItem): Boolean {
+        if (tag != null && tag !in item.labels.tags) return false
         if (platform != null && platform != item.platform) return false
         if (author.isNotEmpty() && item.author?.contains(author, ignoreCase = true) != true) return false
         if (video != null && video != item.hasVideo) return false
@@ -152,6 +154,7 @@ internal fun ActivePostFilters(filters: PostFilters, apply: (PostFilters) -> Uni
                 trailingIcon = { Icon(Icons.Filled.Close, "清除$label", Modifier.size(18.dp)) },
             )
         }
+        filters.tag?.let { chip("#$it", filters.copy(tag = null)) }
         filters.platform?.let { chip(it, filters.copy(platform = null)) }
         if (filters.author.isNotEmpty()) chip(filters.author, filters.copy(author = ""))
         filters.start?.let { chip("$it 起", filters.copy(start = null)) }

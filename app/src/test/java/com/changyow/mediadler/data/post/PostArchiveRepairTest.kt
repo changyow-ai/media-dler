@@ -164,7 +164,7 @@ class PostArchiveRepairTest {
         assertFalse(store.importZip(zip.toByteArray().inputStream(), root.root))
         assertEquals(saved, store.list().single())
         assertEquals("retained", receipt.readText())
-        store.edit(saved.id, PostMetadata("private", "category"))
+        store.updateMetadata(saved.id) { PostMetadata("private", "category") }
         failures.clear()
         requests.clear()
         val repaired = openStore().repair(saved.id, original)

@@ -14,7 +14,7 @@ internal val POST_ARTICLE_MARKDOWN_LINK = Regex("""^\[X 文章：(.+)]\(${Regex.
 internal object PostArchiveMarkdown {
     suspend fun write(archive: PostArchive, directory: File, output: OutputStream) {
         val threaded = archive.entries.isNotEmpty()
-        val version = "$ARCHIVE_VERSION_PREFIX${archive.id}/${archive.createdAt}\n\n"
+        val version = "$ARCHIVE_VERSION_PREFIX${archive.originalId ?: archive.id}/${archive.createdAt}\n\n"
         if (threaded) output.text(version) else {
             archive.text.takeIf(String::isNotBlank)?.let { output.text("${plain(it)}\n\n") }
             archive.article?.let { output.writeArticleLink(it.title) }
