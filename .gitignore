@@ -24,7 +24,6 @@ handoff.md
 !/doc/ad-processing.md
 plan/
 plans/
-issues/
 issue/
 
 # Local experiment runs; reusable regression inputs live in scripts/fixtures/.

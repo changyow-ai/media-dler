@@ -83,7 +83,7 @@
 - **任務選單**：可複製來源連結、手動選格式或轉文字。MovieFFM 任務可用「重新選集」選擇線路、集數與畫質，下載完成後可從該筆任務將影片轉文字。尚未開始或已結束的劇集可修正記錄資訊，已建立的檔案不會搬動。
 - **引擎線上更新**：yt-dlp 可在 app 內更新，平台改版時不必重裝。
 
-廣告判斷、OCR 計分、續傳與成品驗證的完整流程及限制，見 [廣告處理實作說明](doc/ad-processing.md)。
+廣告判斷、OCR 計分、續傳與成品驗證的完整流程及限制，見 [廣告處理實作說明](docs/ad-processing.md)。
 
 ### API 管理
 
@@ -194,5 +194,3 @@ coroutine 主執行緒／IO 切換、Flow 與取消收尾；僅使用獨立測�
 ## 致謝
 
 本專案站在這些之上：[yt-dlp](https://github.com/yt-dlp/yt-dlp)、[FFmpeg](https://ffmpeg.org/)、[youtubedl-android](https://github.com/JunkFood02/youtubedl-android)、[whisper.cpp](https://github.com/ggerganov/whisper.cpp)、[OpenCC](https://github.com/BYVoid/OpenCC)、[jUPnP](https://github.com/jupnp/jupnp)、[Apache MINA SSHD](https://github.com/apache/mina-sshd) 與 [Apache HttpComponents](https://hc.apache.org/)，雲端服務使用 [OpenAI](https://platform.openai.com/) 或 [OpenRouter](https://openrouter.ai/)。
-
-> 設計、架構與實作筆記見 [`plan/media-dler-plan.md`](plan/media-dler-plan.md)（下載）與 [`plan/video2text-plan.md`](plan/video2text-plan.md)（語音轉文字 / 抽音）。
