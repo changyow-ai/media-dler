@@ -6,9 +6,12 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.transcribe.AudioDecodeFallback
 import com.changyow.mediadler.core.transcribe.FfmpegPcm
+import com.changyow.mediadler.core.transcribe.PcmSignal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -65,16 +68,31 @@ object AudioToPcm {
         uri: Uri,
         startMs: Long,
         endMs: Long,
-        stats: DecodeStats? = null,
+        stats: DecodeStats = DecodeStats(),
     ): FloatArray = withContext(Dispatchers.IO) {
         require(startMs >= 0 && endMs > startMs) { "invalid audio range [$startMs, $endMs)" }
         AudioDecodeFallback.decode(
             primary = { decodePlatformRange(context, uri, startMs, endMs, stats) },
             fallback = {
-                stats?.fallbackUsed = true
-                decodeWithFfmpeg(context, uri, startMs, endMs).also { stats?.fallbackSamples = it.size }
+                stats.fallbackUsed = true
+                try {
+                    decodeWithFfmpeg(context, uri, startMs, endMs).also { stats.fallbackSamples = it.size }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    val reason = if (stats.trackCount > 0 && stats.selectedTrack < 0) {
+                        "影片沒有可讀取的音軌。"
+                    } else {
+                        "音訊解碼失敗，請確認檔案完整後重試。"
+                    }
+                    Log.w("Transcription", "stage=decode startMs=$startMs error=${failure.javaClass.simpleName} ${stats.summary()}")
+                    throw IllegalStateException(reason, failure)
+                }
             },
-        )
+        ).also { samples ->
+            Log.d("Transcription", "stage=pcm startMs=$startMs size=${samples.size} " +
+                "silence=${PcmSignal.isDigitalSilence(samples)} ${stats.summary()}")
+        }
     }
 
     /** Kept separate so platform resources are released before the independent decoder starts. */
@@ -83,24 +101,24 @@ object AudioToPcm {
         uri: Uri,
         startMs: Long,
         endMs: Long,
-        stats: DecodeStats?,
+        stats: DecodeStats,
     ): FloatArray {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
-            stats?.trackCount = extractor.trackCount
-            stats?.trackMimes = (0 until extractor.trackCount).joinToString(",") {
+            stats.trackCount = extractor.trackCount
+            stats.trackMimes = (0 until extractor.trackCount).joinToString(",") {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) ?: "?"
             }
-            val track = audioTrack(extractor) ?: error("no audio track in $uri")
+            val track = audioTrack(extractor) ?: error("影片沒有可讀取的音軌。")
             extractor.selectTrack(track)
-            stats?.selectedTrack = track
+            stats.selectedTrack = track
 
             val inputFormat = extractor.getTrackFormat(track)
             val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
             val startUs = if (startMs > 0) startMs * 1000 else 0L
             val endUs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else endMs * 1000
-            stats?.apply {
+            stats.apply {
                 this.startUs = startUs
                 this.endUs = endUs
                 inputMime = mime
@@ -122,9 +140,14 @@ object AudioToPcm {
             try {
                 codec.configure(inputFormat, null, null, 0)
                 codec.start()
-                stats?.codecName = runCatching { codec.name }.getOrDefault("?")
+                stats.codecName = runCatching { codec.name }.getOrDefault("?")
                 val decoded = drainToMonoFloat(extractor, codec, inputFormat, startUs, endUs, stats)
-                return resampleTo16k(decoded.samples, decoded.sampleRate)
+                val pcm = resampleTo16k(decoded.samples, decoded.sampleRate)
+                if (stats.firstOutPtsUs <= startUs) return pcm
+                val gapUs = stats.firstOutPtsUs - startUs
+                check(gapUs <= FfmpegPcm.MAX_EOF_SAMPLES * 1_000_000L / TARGET_SAMPLE_RATE)
+                val padding = (gapUs * TARGET_SAMPLE_RATE / 1_000_000L).toInt()
+                return pcm.copyInto(FloatArray(padding + pcm.size), destinationOffset = padding)
             } finally {
                 runCatching { codec.stop() }
                 codec.release()
@@ -184,10 +207,11 @@ object AudioToPcm {
      * the resulting [MediaExtractor.getSampleTime] are recorded so a single on-device failure makes
      * a positioning failure diagnosable without logcat.
      */
-    private fun positionExtractor(extractor: MediaExtractor, startMs: Long, startUs: Long, stats: DecodeStats?) {
+    private fun positionExtractor(extractor: MediaExtractor, startMs: Long, startUs: Long, stats: DecodeStats) {
         // Unseeked cursor — only valid as a strategy at the very start (no seek was requested).
         if (startMs == 0L && extractor.sampleTrackIndex >= 0) {
-            stats?.let { it.seekStrategy = "none"; it.firstSampleTimeUs = extractor.sampleTime }
+            stats.seekStrategy = "none"
+            stats.firstSampleTimeUs = extractor.sampleTime
             return
         }
         // Decode pre-roll and trim it rather than jumping past the first samples of the range.
@@ -200,7 +224,8 @@ object AudioToPcm {
             extractor.seekTo(startUs, mode)
             val t = extractor.sampleTime
             if (extractor.sampleTrackIndex >= 0) {
-                stats?.let { it.seekStrategy = name; it.firstSampleTimeUs = t }
+                stats.seekStrategy = name
+                stats.firstSampleTimeUs = t
                 return
             }
         }
@@ -209,18 +234,11 @@ object AudioToPcm {
         // the original full range instead.
         // Nothing exposed a sample; leave the cursor where the last seek left it and let the loop
         // report the empty decode. firstSampleTimeUs stays at the sentinel so the dump shows "no sample".
-        stats?.seekStrategy = "none-worked"
+        stats.seekStrategy = "none-worked"
     }
 
     private class Decoded(val samples: FloatArray, val sampleRate: Int)
 
-    /**
-     * Optional decode telemetry for on-device debugging — logcat is unavailable on locked-down
-     * devices (e.g. the S23U short-clip empty-transcript bug). Pass a non-null instance to
-     * [decodeRange] and it is filled during the decode; [summary] renders a one-line dump that can
-     * be surfaced in an on-screen error message. A telling pattern for "fed input but got no PCM" is
-     * `fed>0 / rawBytes=0 / eosBeforeData=true` (decoder flushed the span without draining it).
-     */
     class DecodeStats {
         var codecName: String = "?"
         var inputMime: String = "?"
@@ -253,6 +271,14 @@ object AudioToPcm {
         var fallbackUsed: Boolean = false
         var fallbackSamples: Int = 0
 
+        fun recordInference(window: Int, samples: Int, chars: Int) {
+            Log.d("Transcription", "stage=inference window=$window samples=$samples chars=$chars")
+        }
+
+        fun recordMerge(window: Int, chars: Int) {
+            Log.d("Transcription", "stage=merge window=$window chars=$chars")
+        }
+
         fun summary(): String =
             "codec=$codecName mime=$inputMime in=${inputSampleRate}Hz/${inputChannels}ch " +
                 "out=${outputSampleRate}Hz/${outputChannels}ch/enc$pcmEncoding fmtChg=$formatChanged " +
@@ -275,7 +301,7 @@ object AudioToPcm {
         inputFormat: MediaFormat,
         startUs: Long,
         endUs: Long,
-        stats: DecodeStats? = null,
+        stats: DecodeStats,
     ): Decoded {
         val raw = ByteArrayOutputStream()
         val info = MediaCodec.BufferInfo()
@@ -301,14 +327,14 @@ object AudioToPcm {
                         // No data was queued for this span (empty window); send a bare EOS to drain.
                         codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         sawInputEos = true
-                        stats?.sawInputEos = true
+                        stats.sawInputEos = true
                     } else {
                         val inBuf = codec.getInputBuffer(inIndex)!!.also { it.clear() }
                         val size = extractor.readSampleData(inBuf, 0)
                         if (size < 0) {
                             codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             sawInputEos = true
-                            stats?.sawInputEos = true
+                            stats.sawInputEos = true
                         } else {
                             val hasNext = extractor.advance()
                             // Look ahead: if the next sample is past the span (or EOF), THIS is the last
@@ -321,10 +347,11 @@ object AudioToPcm {
                             val flags = if (isLast) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
                             codec.queueInputBuffer(inIndex, 0, size, sampleTime, flags)
                             lastActivityMs = SystemClock.elapsedRealtime()
-                            stats?.let { it.inputBuffersFed++; it.inputBytesFed += size }
+                            stats.inputBuffersFed++
+                            stats.inputBytesFed += size
                             if (isLast) {
                                 sawInputEos = true
-                                stats?.sawInputEos = true
+                                stats.sawInputEos = true
                             }
                         }
                     }
@@ -339,7 +366,7 @@ object AudioToPcm {
                     sampleRate = f.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
                     channels = f.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, channels)
                     pcmEncoding = f.getIntegerOrDefault(MediaFormat.KEY_PCM_ENCODING, pcmEncoding)
-                    stats?.formatChanged = true
+                    stats.formatChanged = true
                 }
                 outIndex >= 0 -> {
                     lastActivityMs = SystemClock.elapsedRealtime()
@@ -364,20 +391,18 @@ object AudioToPcm {
                             outBuf.position(info.offset + skip)
                             outBuf.get(chunk, 0, len)
                             raw.write(chunk)
-                            stats?.let {
-                                it.outputBuffers++
-                                if (it.firstOutPtsUs < 0) it.firstOutPtsUs = info.presentationTimeUs
-                                it.lastOutPtsUs = info.presentationTimeUs
-                            }
+                            if (stats.outputBuffers == 0) stats.firstOutPtsUs = info.presentationTimeUs
+                            stats.outputBuffers++
+                            stats.lastOutPtsUs = info.presentationTimeUs
                         }
                     }
                     val pastEnd = endUs != Long.MAX_VALUE && info.presentationTimeUs >= endUs
                     val isEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                    if (isEos) stats?.let {
-                        it.sawOutputEos = true
+                    if (isEos) {
+                        stats.sawOutputEos = true
                         // EOS arriving with no data collected yet pinpoints a decoder that flushed the
                         // span without draining it — the prime suspect for the S23U empty-window bug.
-                        if (raw.size() == 0) it.eosOutputBeforeData = true
+                        if (raw.size() == 0) stats.eosOutputBeforeData = true
                     }
                     codec.releaseOutputBuffer(outIndex, false)
                     if (isEos || pastEnd) {
@@ -387,12 +412,10 @@ object AudioToPcm {
             }
         }
 
-        stats?.let {
-            it.outputSampleRate = sampleRate
-            it.outputChannels = channels
-            it.pcmEncoding = pcmEncoding
-            it.rawBytes = raw.size()
-        }
+        stats.outputSampleRate = sampleRate
+        stats.outputChannels = channels
+        stats.pcmEncoding = pcmEncoding
+        stats.rawBytes = raw.size()
         val mono = toMonoFloat(raw.toByteArray(), channels, pcmEncoding)
         return Decoded(mono, sampleRate)
     }

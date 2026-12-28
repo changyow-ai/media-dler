@@ -146,20 +146,15 @@ class TranscriptionService : Service() {
         Notifications.txProgress(this, notifyId, job.label, -1f, open)
 
         var audioToDelete: java.io.File? = null
-        var inputCopy: java.io.File? = null
-        // The private input copy is the only readable source once the share grant expires, so keep it
-        // unless the job reached a non-resumable terminal state (completed, or user-cancelled). On a
-        // plain failure or service teardown it is preserved so the job can resume next launch.
-        var inputCopyDisposable = false
         try {
             // Resolve a link to captions (instant) or a downloaded audio file before transcribing.
             val audioUri: String = if (job.isUrl) {
                 when (val r = resolver.resolve(job.sourceUri) { p -> manager.setProgress(id, p * 0.3f) }) {
                     is LinkAudioResolver.Resolved.Captions -> {
                         if (manager.isCancelRequested(id)) return finishCancelled(notifyId)
-                        manager.setMethod(id, "內嵌字幕（未經辨識）")
-                        val text = OpenCcConverter.normalize(r.text, r.language).trim()
-                        manager.complete(id, text, r.language)
+                        manager.beginRun(id, "webvtt", "內嵌字幕（未經辨識）") ?: return finishCancelled(notifyId)
+                        val transcript = r.transcript
+                        manager.complete(id, transcript.text, transcript.detectedLanguage, transcript.segments)
                         Notifications.txCompleted(this, notifyId, job.label, open)
                         return
                     }
@@ -171,31 +166,30 @@ class TranscriptionService : Service() {
             } else if (job.sourceUri.startsWith("content://")) {
                 // Copy the shared file into private storage: the content-URI grant doesn't outlive
                 // the share activity, and a private copy lets an interrupted job resume after death.
-                val copy = ensurePrivateCopy(id, job.sourceUri)
-                inputCopy = copy
+                val copy = manager.copyInput(Uri.parse(job.sourceUri), id)
                 manager.updateSource(id, Uri.fromFile(copy).toString())
                 Uri.fromFile(copy).toString()
             } else {
-                inputCopy = runCatching { Uri.parse(job.sourceUri).path?.let { java.io.File(it) } }.getOrNull()
                 job.sourceUri
             }
 
             if (manager.isCancelRequested(id)) {
-                inputCopyDisposable = true
                 return finishCancelled(notifyId)
             }
 
             // A forced language (settings) wins over auto-detect; else keep the resumed/detected one.
             val snapshot = settings.settings.first()
+            job.confirmedRoute?.verify(snapshot)
             val forced = snapshot.transcribeLanguage.code
             val engine = container.streamingEngine(snapshot)
-            manager.setMethod(id, transcriptionMethod(snapshot))
             // Bind to the engine; a switch since the last run discards an incompatible checkpoint.
-            val current = manager.beginRun(id, engine.id) ?: manager.job(id) ?: job
+            val current = manager.beginRun(id, engine.id, transcriptionMethod(snapshot))
+                ?: return finishCancelled(notifyId)
             val result = engine.transcribeStreaming(
                 audioUri = audioUri,
                 startWindow = current.completedWindows,
                 priorText = current.text,
+                priorSegments = current.segments,
                 knownLanguage = forced ?: current.language,
                 isCancelled = { manager.isCancelRequested(id) },
                 onProgress = { p ->
@@ -203,18 +197,19 @@ class TranscriptionService : Service() {
                     Notifications.txProgress(this, notifyId, job.label, p, open)
                 },
                 onPartial = { text -> manager.setLiveText(id, text) },
-                onCheckpoint = { done, total, text, lang -> manager.checkpoint(id, done, total, text, lang) },
+                onCheckpoint = { done, total, transcript ->
+                    manager.checkpoint(id, done, total, transcript.text, transcript.detectedLanguage, transcript.segments)
+                },
             )
 
             when {
                 result.cancelled || manager.isCancelRequested(id) -> {
                     finishCancelled(notifyId)
-                    inputCopyDisposable = true
                 }
                 else -> {
-                    manager.complete(id, result.transcript.text, result.transcript.detectedLanguage)
+                    manager.complete(id, result.transcript.text, result.transcript.detectedLanguage,
+                        result.transcript.segments)
                     Notifications.txCompleted(this, notifyId, job.label, open)
-                    inputCopyDisposable = true
                 }
             }
         } catch (c: CancellationException) {
@@ -224,18 +219,13 @@ class TranscriptionService : Service() {
         } catch (t: Throwable) {
             if (manager.isCancelRequested(id)) {
                 finishCancelled(notifyId)
-                inputCopyDisposable = true
             } else {
                 // FAILED resumes from its checkpoint, so the input copy must survive.
                 manager.fail(id, t.message ?: "轉文字失敗")
                 Notifications.txFailed(this, notifyId, job.label, t.message)
             }
         } finally {
-            // The downloaded audio is always disposable (URL jobs re-download on resume); remove its
-            // whole scratch dir. The private input copy is only dropped once the job no longer needs
-            // it to resume — see inputCopyDisposable.
             (audioToDelete?.parentFile ?: audioToDelete)?.deleteRecursively()
-            if (inputCopyDisposable) inputCopy?.delete()
         }
     }
 
@@ -247,18 +237,6 @@ class TranscriptionService : Service() {
         }
         // Strip the parenthetical qualifier from the label (e.g. "SenseVoice（中文快又準）" → "SenseVoice").
         TranscribeEngine.ON_DEVICE -> "裝置端 · ${s.transcribeModel.label.substringBefore("（")}"
-    }
-
-    /** Copies a shared content:// file into private cache (idempotent), returning the local file. */
-    private fun ensurePrivateCopy(id: String, contentUri: String): java.io.File {
-        val dir = java.io.File(cacheDir, "transcribe/input").apply { mkdirs() }
-        val dest = java.io.File(dir, id)
-        if (dest.exists() && dest.length() > 0) return dest
-        contentResolver.openInputStream(Uri.parse(contentUri)).use { input ->
-            requireNotNull(input) { "無法讀取分享的檔案" }
-            dest.outputStream().use { input.copyTo(it) }
-        }
-        return dest
     }
 
     private fun finishCancelled(notifyId: Int) {

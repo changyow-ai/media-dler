@@ -1,6 +1,7 @@
 package com.changyow.mediadler.data.post
 
 import com.changyow.mediadler.core.model.VideoQuality
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -146,6 +147,33 @@ class PostArchiveRepairTest {
             "[影片 1]($video)", "After", "![圖片 2](data:image/png;base64,cGljdHVyZS5wbmc=)",
         ), text.lineSequence().filter(String::isNotBlank).drop(2).toList())
         assertFalse("media/video-" in assertNotNull(store.markdownFile(saved.id)).readText())
+    }
+
+    @Test fun reimportAfterLocalRemovalPreservesPublicationAndRepairsInlineArticle() = runBlocking {
+        val article = PostArticle("https://x.com/i/article/77", "Story",
+            listOf(PostArticleBlock.Media(photo.url), PostArticleBlock.Media(first.url)))
+        val original = post.copy(media = listOf(photo, first), article = article)
+        failures += first.url
+        val store = openStore()
+        val saved = store.save(original, "original")
+        val receipt = File(root.root, "${saved.id}/public-1.json").apply { writeText("retained") }
+        val zip = ByteArrayOutputStream()
+        store.exportZip(saved.id, zip)
+        assertTrue(store.removeLocal(saved.id))
+        assertTrue(store.importZip(zip.toByteArray().inputStream(), root.root))
+        assertFalse(store.importZip(zip.toByteArray().inputStream(), root.root))
+        assertEquals(saved, store.list().single())
+        assertEquals("retained", receipt.readText())
+        store.edit(saved.id, PostMetadata("private", "category"))
+        failures.clear()
+        requests.clear()
+        val repaired = openStore().repair(saved.id, original)
+        assertEquals(listOf(first.url), requests.map { it.first })
+        assertEquals("private", repaired.note)
+        assertEquals("original", repaired.publicationNote)
+        assertEquals("category", repaired.category)
+        val text = assertNotNull(store.articleMarkdownFile(saved.id)).readText()
+        assertTrue("cGljdHVyZS5wbmc=" in text && "media/video-01.mp4" in text)
     }
 
     @Test fun legacyMissingCountsRemainReadableWithoutGuessingWhichAttachmentFailed() = runBlocking {

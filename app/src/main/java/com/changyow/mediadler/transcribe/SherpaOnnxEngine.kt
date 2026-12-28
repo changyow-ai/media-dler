@@ -2,18 +2,16 @@ package com.changyow.mediadler.transcribe
 
 import android.content.Context
 import android.net.Uri
-import com.changyow.mediadler.core.model.OnDeviceBackend
 import com.changyow.mediadler.core.model.TranscribeModel
-import com.changyow.mediadler.core.repo.SettingsRepository
 import com.changyow.mediadler.core.transcribe.BoundedAudioWindows
 import com.changyow.mediadler.core.transcribe.InferenceSlices
 import com.changyow.mediadler.core.transcribe.SegmentMerge
 import com.changyow.mediadler.core.transcribe.PcmSignal
 import com.changyow.mediadler.core.transcribe.Transcript
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 import com.changyow.mediadler.util.NetworkStatus
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
@@ -25,14 +23,11 @@ import kotlinx.coroutines.withContext
  *
  * Native decode has no abort callback. Bounded-context models check progress/cancellation between
  * smaller inference slices; durable checkpoints stay at the original 60-second boundaries.
- * The model is read from
- * [settings] per run, so a model change takes effect on the next job without rebuilding the engine.
  */
 class SherpaOnnxEngine(
     private val context: Context,
     private val models: SherpaModelManager,
-    private val settings: SettingsRepository,
-    private val fallbackModel: TranscribeModel = TranscribeModel.SENSE_VOICE,
+    private val choice: TranscribeModel,
 ) : StreamingEngine {
 
     // Static id: whisper↔sherpa switching resets the checkpoint (incompatible windows). Switching
@@ -43,14 +38,13 @@ class SherpaOnnxEngine(
         audioUri: String,
         startWindow: Int,
         priorText: String,
+        priorSegments: List<TranscriptSegment>,
         knownLanguage: String?,
         isCancelled: () -> Boolean,
         onProgress: (Float) -> Unit,
         onPartial: (String) -> Unit,
-        onCheckpoint: (Int, Int, String, String?) -> Unit,
+        onCheckpoint: (Int, Int, Transcript) -> Unit,
     ): StreamResult = withContext(Dispatchers.Default) {
-        val choice = runCatching { settings.settings.first().transcribeModel }
-            .getOrNull()?.takeIf { it.backend == OnDeviceBackend.SHERPA } ?: fallbackModel
         val model = SherpaModel.of(choice)
         // Don't silently pull a large model over mobile data; fail with an actionable message so the
         // user downloads it on Wi-Fi or via the (metered-gated) Settings button. FAILED keeps the
@@ -76,8 +70,7 @@ class SherpaOnnxEngine(
             config = sherpaRecognizerConfig(model, modelDir, knownLanguage),
         )
         try {
-            val parts = ArrayList<String>()
-            if (priorText.isNotBlank()) parts.add(priorText)
+            var committed = resumeTranscript(priorText, knownLanguage, priorSegments)
             // Paraformer is Chinese-only, so seed zh up front; SenseVoice fills from result.lang.
             var detected: String? = if (model == SherpaModel.FIRE_RED_ASR2) fireRedOutputLanguage(priorText)
                 else knownLanguage ?: defaultLang(model)
@@ -85,11 +78,12 @@ class SherpaOnnxEngine(
 
             // Diagnose empty PCM separately from a model finding no speech.
             var maxSliceSamples = 0
+            var inferences = 0
 
             var index = effectiveStart
             while (true) {
                 if (isCancelled()) {
-                    return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
+                    return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                 }
                 val window = windows.windowAt(index)
                 val stats = AudioToPcm.DecodeStats()
@@ -107,7 +101,7 @@ class SherpaOnnxEngine(
                     // SenseVoice/Whisper may hallucinate text on all-zero PCM. Do not use an
                     // energy threshold here: arbitrarily quiet real speech must still be decoded.
                     lastCompleted = index + 1
-                    onCheckpoint(lastCompleted, total, mergeSherpaTranscript(parts, detected), detected)
+                    onCheckpoint(lastCompleted, total, committed)
                     if (!decision.hasNext) break
                     index++
                     continue
@@ -118,10 +112,10 @@ class SherpaOnnxEngine(
                 val ranges = InferenceSlices.plan(slice.size,
                     model.inferenceSeconds * AudioToPcm.TARGET_SAMPLE_RATE,
                     2 * AudioToPcm.TARGET_SAMPLE_RATE)
-                val windowParts = ArrayList<String>()
+                var windowTranscript = Transcript("", detected)
                 for ((partIndex, range) in ranges.withIndex()) {
                     if (isCancelled()) {
-                        return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
+                        return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                     }
                     onProgress(0.05f + 0.93f * windowFraction(index,
                         partIndex.toFloat() / ranges.size, total))
@@ -136,39 +130,46 @@ class SherpaOnnxEngine(
                         stream.acceptWaveform(samples, AudioToPcm.TARGET_SAMPLE_RATE)
                         recognizer.decode(stream)
                         val r = recognizer.getResult(stream)
+                        inferences++
+                        stats.recordInference(index, samples.size, r.text.length)
                         if (detected == null) detected = normalizeLang(r.lang)
                         // AED has no LID output. Its bilingual Han output identifies Chinese script
                         // for OpenCC, without labelling every English-only transcript as Chinese.
                         if (detected == null && model == SherpaModel.FIRE_RED_ASR2) {
                             detected = fireRedOutputLanguage(r.text)
                         }
-                        windowParts.add(r.text)
+                        val offsetMs = window.startMs + range.start * 1000L / AudioToPcm.TARGET_SAMPLE_RATE
+                        val duration = samples.size * 1000L / AudioToPcm.TARGET_SAMPLE_RATE
+                        val part = Transcript(r.text, detected, r.speechSegments(duration))
+                            .normalizedWindow("$index-$partIndex", offsetMs)
+                        windowTranscript = SegmentMerge.append(windowTranscript, part)
                     } finally {
                         stream.release()
                     }
                     if (isCancelled()) {
-                        return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
+                        return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                     }
                     // Do not publish uncheckpointed slice text: TranscriptionManager.fail() persists
                     // the last live text with completedWindows. Publishing here would make retry
                     // append this window twice after a later inner slice fails.
                 }
                 // A failed/cancelled inner slice never advances the durable checkpoint.
-                parts.add(mergeSherpaTranscript(windowParts, detected))
+                committed = SegmentMerge.append(committed, windowTranscript)
                 lastCompleted = index + 1
-                val merged = mergeSherpaTranscript(parts, detected)
-                onPartial(merged)
+                stats.recordMerge(index, committed.text.length)
+                onPartial(committed.text)
                 onProgress(0.05f + 0.93f * windowFraction(index, 1f, total))
-                onCheckpoint(lastCompleted, total, merged, detected)
+                onCheckpoint(lastCompleted, total, committed)
                 if (!decision.hasNext) break
                 index++
             }
             onProgress(1f)
-            check(mergeSherpaTranscript(parts, detected).isNotBlank()) {
-                "音訊已解碼（最長視窗 $maxSliceSamples samples），但未辨識到語音。" +
+            check(committed.text.isNotBlank()) {
+                if (inferences == 0) "整段音訊為靜音，未執行語音辨識。"
+                else "音訊已解碼（最長視窗 $maxSliceSamples samples），但未辨識到語音。" +
                     "請確認影片有人聲，或選擇正確語言／其他模型後重試。"
             }
-            result(parts, detected, lastCompleted, maxOf(total, lastCompleted), cancelled = false)
+            StreamResult(committed, lastCompleted, maxOf(total, lastCompleted), cancelled = false)
         } finally {
             recognizer.release()
         }
@@ -189,19 +190,6 @@ class SherpaOnnxEngine(
         }
     }
 
-    private fun result(
-        parts: List<String>,
-        language: String?,
-        completed: Int,
-        total: Int,
-        cancelled: Boolean,
-    ): StreamResult = StreamResult(
-        transcript = Transcript(text = mergeSherpaTranscript(parts, language).trim(), detectedLanguage = language),
-        completedWindows = completed,
-        totalWindows = total,
-        cancelled = cancelled,
-    )
-
     /** Global progress fraction for window [index] at [withinWindow] of its own work. */
     private fun windowFraction(index: Int, withinWindow: Float, total: Int): Float =
         if (total > 0) ((index + withinWindow) / total).coerceIn(0f, 1f)
@@ -212,7 +200,3 @@ class SherpaOnnxEngine(
         const val OVERLAP_MS = 3_000L  // de-duplicated by SegmentMerge
     }
 }
-
-/** Match inner-slice and checkpoint seams in the same script before removing their overlap. */
-internal fun mergeSherpaTranscript(parts: List<String>, language: String?): String =
-    SegmentMerge.merge(parts.map { OpenCcConverter.normalize(it, language) })

@@ -84,6 +84,13 @@ internal fun SocialPost.postFingerprint(): String = buildString {
     }
 }.fingerprint()
 
+internal fun videoFingerprint(url: String): String {
+    val host = postHttpsUri(url)?.host?.lowercase()
+    val signed = host == "video.twimg.com" || host == "v.redd.it" ||
+        host?.endsWith(".cdninstagram.com") == true || host?.endsWith(".fbcdn.net") == true
+    return (if (signed) url.substringBefore('?') else url).substringBefore('#').fingerprint()
+}
+
 private fun String.fingerprint(): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(toByteArray(Charsets.UTF_8))
     return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)

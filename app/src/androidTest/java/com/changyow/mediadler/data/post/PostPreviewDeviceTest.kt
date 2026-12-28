@@ -71,6 +71,7 @@ class PostPreviewDeviceTest {
         } ?: error("Missing unique UI element: $label")
         try {
             publisher.publish(archive)
+            container.postEdits.save(id, PostMetadata(archive.note, "Fixture category"))
             val intent = Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_POST_ARCHIVES, true)
             ActivityScenario.launch<MainActivity>(intent).use {
                 find("補齊缺件")
@@ -86,8 +87,10 @@ class PostPreviewDeviceTest {
             ActivityScenario.launch<PostMarkdownActivity>(PostMarkdownActivity.publishedIntent(context, id)).use {
                 find("Removal fixture")
                 find("Fixture note")
+                find("Fixture category")
             }
         } finally {
+            publisher.locations()[id]?.markdownUri?.let(container.postEdits::forget)
             check(publisher.delete(id))
         }
     }
@@ -108,6 +111,7 @@ class PostPreviewDeviceTest {
                             sharedUrl = post.sourceUrl,
                             loadQuality = { VideoQuality.BEST },
                             loadPost = { post },
+                            onSaveLater = { _, _ -> error("Unexpected temporary save") },
                             onBackup = { preview, _, selection, _ ->
                                 backup.complete(preview to selection)
                                 null

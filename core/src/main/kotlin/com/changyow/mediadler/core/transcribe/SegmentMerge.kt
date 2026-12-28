@@ -12,6 +12,80 @@ object SegmentMerge {
     private const val MIN_SEAM_CJK = 2 // CJK has no word spacing, so a 2-char overlap is meaningful
     private const val MAX_SEAM = 400   // cap the suffix/prefix scan for cost
 
+    fun append(prior: Transcript, next: Transcript): Transcript {
+        if (next.text.isBlank()) return prior
+        if (prior.text.isBlank()) return next
+        val end = prior.segments.lastOrNull()?.endMs
+        val start = next.segments.firstOrNull()?.startMs
+        val language = next.detectedLanguage ?: prior.detectedLanguage
+        if (end != null && start != null && start < end) {
+            val left = prior.segments.takeLastWhile { it.endMs != null && it.endMs > start }
+            val right = next.segments.takeWhile { it.startMs != null && it.startMs < end }
+            val from = prior.text.startOfTail(left.sumOf { cue -> cue.text.count { !it.isWhitespace() } })
+            var remaining = right.sumOf { cue -> cue.text.count { !it.isWhitespace() } }
+            var until = 0
+            while (remaining > 0) {
+                if (!next.text[until++].isWhitespace()) remaining--
+            }
+            val tail = prior.text.substring(from)
+            val head = next.text.take(until)
+            val words = tail.trimEnd { it in "。，、！？,.!?" }
+            val overlap = longestSeam(words, head)
+            val text = if (overlap == 0) merge(listOf(tail, head)) else words.dropLast(overlap) + head
+            val original = if (overlap == 0) merge(listOf(left.original(), right.original())) else {
+                val removed = tail.substring(words.length - overlap).count { !it.isWhitespace() }
+                val raw = left.original()
+                raw.take(raw.startOfTail(removed)) + right.original()
+            }
+            val cue = TranscriptSegment(
+                left.first().id, text, minOf(requireNotNull(left.first().startMs), start),
+                maxOf(end, requireNotNull(right.last().endMs)), original.takeIf { it != text },
+            )
+            return Transcript(
+                prior.text.take(from) + text + next.text.substring(until),
+                language,
+                prior.segments.dropLast(left.size) + cue + next.segments.drop(right.size),
+            )
+        }
+        val overlap = if (end != null && start != null) 0 else longestSeam(prior.text, next.text)
+        val separator = if (overlap == 0 && needsSpace(prior.text.last(), next.text.first())) " " else ""
+        var skip = next.text.take(overlap).count { !it.isWhitespace() }
+        val added = next.segments.mapNotNull { segment ->
+            if (skip == 0) return@mapNotNull segment
+            var cut = 0
+            while (cut < segment.text.length && skip > 0) {
+                if (!segment.text[cut++].isWhitespace()) skip--
+            }
+            val remainder = segment.text.drop(cut).trimStart()
+            if (remainder.isEmpty()) null else segment.copy(
+                text = remainder,
+                originalText = segment.originalText?.drop(cut)?.trimStart(),
+            )
+        }
+        return Transcript(
+            prior.text + separator + next.text.drop(overlap),
+            language,
+            prior.segments + added,
+        )
+    }
+
+    private fun List<TranscriptSegment>.original(): String = buildString {
+        for (segment in this@original) {
+            val text = segment.originalText ?: segment.text
+            if (isNotEmpty() && needsSpace(last(), text.first())) append(' ')
+            append(text)
+        }
+    }
+
+    private fun String.startOfTail(characters: Int): Int {
+        var offset = length
+        var remaining = characters
+        while (remaining > 0) {
+            if (!this[--offset].isWhitespace()) remaining--
+        }
+        return offset
+    }
+
     fun merge(parts: List<String>): String {
         val cleaned = parts.map { it.trim() }.filter { it.isNotEmpty() }
         if (cleaned.isEmpty()) return ""

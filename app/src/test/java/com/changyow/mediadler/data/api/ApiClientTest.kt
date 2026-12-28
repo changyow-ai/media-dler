@@ -28,27 +28,33 @@ class ApiClientTest {
 
     @After fun stop() = server.stop()
 
-    @Test fun validatesEachKeyWithoutFollowingRedirectsOrExposingErrorBodies() = runBlocking {
+    @Test fun validatesOpenAiKeyWithoutFollowingRedirectsOrExposingErrorBodies() = runBlocking {
         server.start { request ->
             when (val token = request.headers["authorization"]) {
                 "Bearer redirect" -> Reply(302, "", "/v1/other")
                 "Bearer test-key" -> Reply(200, """{"data":[]}""")
-                "Bearer router" -> Reply(200, """{"data":{"usage":0}}""")
                 "Bearer login" -> Reply(200, "<html>Sign in</html>")
                 else -> Reply(401, """{"error":"Invalid token $token"}""")
             }
         }
         ApiClient.testConnection(profile)
-        ApiClient.testConnection(profile.copy(provider = ApiProvider.OPENROUTER, apiKey = "router"))
         for (key in listOf("redirect", "login", "private-invalid-key")) {
             val error = assertFailsWith<IOException> { ApiClient.testConnection(profile.copy(apiKey = key)) }
             assertFalse(error.stackTraceToString().contains(key))
         }
         assertEquals(
-            listOf("GET /v1/models Bearer test-key", "GET /v1/key Bearer router",
+            listOf("GET /v1/models Bearer test-key",
                 "GET /v1/models Bearer redirect", "GET /v1/models Bearer login", "GET /v1/models Bearer private-invalid-key"),
             server.requests.map { "${it.route} ${it.headers["authorization"]}" },
         )
+    }
+
+    @Test fun validatesOpenRouterKey() = runBlocking {
+        server.start { Reply(200, """{"data":{"usage":0}}""") }
+        ApiClient.testConnection(profile.copy(provider = ApiProvider.OPENROUTER, apiKey = "router"))
+        val request = server.requests.single()
+        assertEquals("GET /v1/key", request.route)
+        assertEquals("Bearer router", request.headers["authorization"])
     }
 
     @Test fun ignoresReasoningAndRejectsPartialTextEvenWithSuccessfulHttpStatus() = runBlocking {

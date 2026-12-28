@@ -19,7 +19,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun LibrarySearch(query: String, placeholder: String, onQueryChange: (String) -> Unit) {
+internal fun LibrarySearch(
+    query: String,
+    placeholder: String,
+    onSubmit: (() -> Unit)? = null,
+    onQueryChange: (String) -> Unit,
+) {
     val focus = LocalFocusManager.current
     OutlinedTextField(
         value = query,
@@ -36,7 +41,10 @@ internal fun LibrarySearch(query: String, placeholder: String, onQueryChange: (S
             }
         } else null,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        keyboardActions = KeyboardActions(onSearch = {
+            focus.clearFocus()
+            if (query.isNotBlank()) onSubmit?.invoke()
+        }),
     )
 }
 

@@ -1,5 +1,36 @@
 # 中文短片轉錄：修正與驗證
 
+## 在 Android 上重現短片問題
+
+建置前先確認已執行 `scripts/fetch-sherpa-libs.sh` 取得原生函式庫。在沒有既有轉錄工作的測試安裝中，下載 SenseVoice Small INT8，選「裝置端」與「自動偵測」。本機產生影片需 macOS 的 Meijia 和 Samantha 語音、FFmpeg，以及官方 2024-07-17 模型包的 `test_wavs`：
+
+```sh
+python3 scripts/make-short-videos.py --model-dir /path/to/extracted-model --output /tmp/asr-fixtures
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+在專用測試環境安裝兩個 APK，將上面的影片複製到測試 App 的 `cache/asr-fixtures/`。指定該環境的序號即可執行下列指令。實測結果見[貼文與逐字稿功能驗證](media-verification.md)。
+
+```sh
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e shortAudio true \
+  -e class com.changyow.mediadler.transcribe.ShortAudioDeviceTest \
+  com.changyow.mediadler.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$ANDROID_SERIAL" logcat -d -s Transcription
+```
+
+可加 `-e clips one.mp4,last.mp4` 只重跑指定片段。完整組合有 15 部影片、23 次獨立排程，每次使用新的檔案與工作識別碼，並從儲存的記錄核對結果。1.75 秒單句、開頭靜音 7.25 秒、音量縮小到 1% 和英文 Opus 各執行三次。其餘涵蓋真人中文錄音與裁切、音軌延遲 5 秒、片尾靜音、中英混合、背景旋律、兩部不同口述、跨過 60 秒分窗的教學，以及純靜音和無音軌。
+
+跨窗教學另於第一個檢查點中斷，再續跑並比對完整文字與段落。加上 `-e clips window.mp4 -e verifySpeechPlayback true` 會載入匯出的 WebVTT，播放第一句、跨窗句和最後一句，檢查字幕及播放時間。
+
+`ASR_FIXTURE` 輸出包含測試影片的原始結果、閱讀格式與時間段，限用公開或合成素材。一般轉錄的 `Transcription` 診斷只記錄數量、狀態、解碼參數等資訊，不含檔名、網址或逐字稿。可依序比對：
+
+- `stage=decode` 表示兩個解碼器都未能完成。檢查 `tracks`、`sel` 與 `fed`，區分未找到音軌和音軌已選但無輸入。
+- `stage=pcm` 的 `size` 是 16 kHz 單聲道取樣數，`silence=true` 表示全零，`ffmpeg` 表示是否切換解碼器及後備輸出的取樣數。
+- SenseVoice 的 `stage=inference` 和 `stage=merge` 分別列出分窗辨識和合併後的文字長度。判斷有沒有聽對，仍須比對原句。
+- `stage=store` 在寫入終態後出現，列出狀態、已完成視窗與儲存的文字長度。整段靜音、無音軌或辨識結果全空均可重試。
+
+## 既有短片修正
+
 查核日期：2026-10-22。基準：`3e4c831`（0.1.13）。這次沒有換掉預設模型，也不會把裝置端失敗的音訊自動傳到雲端。
 
 後續依中英文準確率更新的可執行模型清單與研究，見 [中英模型目錄](asr-model-catalog.md)；本文件保留原短片修正的歷史驗證範圍。

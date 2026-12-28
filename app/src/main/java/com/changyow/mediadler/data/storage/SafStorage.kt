@@ -179,9 +179,10 @@ class SafStorage(private val context: Context) {
 
 internal suspend fun InputStream.sha256(): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
-    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    val buffer = ByteArray(64 * 1024)
+    val context = currentCoroutineContext()
     while (true) {
-        currentCoroutineContext().ensureActive()
+        context.ensureActive()
         val count = read(buffer)
         if (count < 0) return digest.digest()
         digest.update(buffer, 0, count)

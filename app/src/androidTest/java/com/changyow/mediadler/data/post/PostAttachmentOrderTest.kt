@@ -53,18 +53,20 @@ class PostAttachmentOrderTest {
                         item.label to File(requireNotNull(item.uri?.path)).readText()
                     })
                 }
-                assertOrder(requireNotNull(store.load(id)).toDocument(store))
+                assertOrder(requireNotNull(store.load(id)).toDocument(store, context.appContainer.postArchivePublisher))
                 val output = ByteArrayOutputStream()
                 store.exportZip(id, output)
                 val unpacked = Files.createTempDirectory(root.toPath(), "zip-").toFile()
                 ZipInputStream(output.toByteArray().inputStream()).use { zip ->
+                    val expectedFiles = mutableSetOf("post.md", "media/video-01.mp4", "archive.json")
                     while (true) {
                         val entry = zip.nextEntry ?: break
-                        check(entry.name == "post.md" || entry.name == "media/video-01.mp4")
+                        check(expectedFiles.remove(entry.name))
                         val file = File(unpacked, entry.name)
                         file.parentFile!!.mkdirs()
                         file.outputStream().use { zip.copyTo(it) }
                     }
+                    assertEquals(emptySet<String>(), expectedFiles)
                 }
                 val markdown = File(unpacked, "post.md")
                 assertOrder(readPostMarkdown(markdown.inputStream(), markdown.name, unpacked) {

@@ -3,6 +3,8 @@ package com.changyow.mediadler.core
 import com.changyow.mediadler.core.transcribe.SubtitleVtt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 
 class SubtitleVttTest {
     @Test fun stripsHeaderTimestampsAndTags() {
@@ -98,5 +100,36 @@ class SubtitleVttTest {
             Language: a barrier we crossed
         """.trimIndent()
         assertEquals("Language: a barrier we crossed", SubtitleVtt.toPlainText(vtt))
+    }
+
+    @Test fun rollingCuesKeepOriginalTextAndStartEndTimesAcrossExport() {
+        val vtt = """
+            WEBVTT
+
+            NOTE internal note
+            ignored
+
+            cue-a
+            00:01.150 --> 00:02.725 align:start
+            <b>第一段</b>
+
+            00:02.725 --> 00:04.000
+            第一段
+            A &amp; B &lt;tag&gt;
+
+            01:02:03.456 --> 01:02:04.789
+            2026
+        """.trimIndent()
+        val transcript = SubtitleVtt.transcript(vtt.replace("\n", "\r\n"), "zh")
+        assertEquals("第一段\nA & B <tag>\n2026", transcript.text)
+        val restored = SubtitleVtt.parse(SubtitleVtt.encode(transcript.segments))
+        assertEquals(listOf(1150L, 2725L, 3723456L), restored.map { it.startMs })
+        assertEquals(listOf(2725L, 4000L, 3724789L), restored.map { it.endMs })
+        assertEquals("第一段\nA & B <tag>", restored[1].text)
+    }
+
+    @Test fun invalidTimesCannotBecomeSeekableCues() {
+        assertEquals(emptyList(), SubtitleVtt.parse("WEBVTT\n\n02:00.000 --> 00:00.100\nhello"))
+        assertFailsWith<IllegalArgumentException> { SubtitleVtt.encode(listOf(TranscriptSegment("old", "hello"))) }
     }
 }

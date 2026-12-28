@@ -4,12 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,10 +37,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.changyow.mediadler.core.model.ApiProfile
+import com.changyow.mediadler.core.model.PostAiConfig
 import com.changyow.mediadler.core.transcribe.TranscriptFormatter
 import com.changyow.mediadler.transcribe.TranscriptJob
 import com.changyow.mediadler.transcribe.TranscriptStatus
@@ -50,17 +55,21 @@ import kotlin.math.roundToInt
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TranscribeScreen(
+internal fun TranscribeScreen(
     job: TranscriptJob?,
+    video: Uri?,
+    openHighlights: Boolean,
+    summary: SummaryState?,
+    onSummarize: (ApiProfile, PostAiConfig) -> Unit,
+    onCancelSummary: () -> Unit,
     onCancel: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val running = job?.status == TranscriptStatus.QUEUED || job?.status == TranscriptStatus.RUNNING
     val text = job?.text.orEmpty()
-    // job.text stays raw (the resume/merge seam dedup needs it newline-free); break it into readable
-    // lines only here for display, copy and share.
-    val displayText = TranscriptFormatter.format(text)
+    val completed = job?.status == TranscriptStatus.COMPLETED && text.isNotBlank()
+    val displayText = remember(text, job?.segments) { TranscriptFormatter.format(text, job?.segments.orEmpty()) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
@@ -83,7 +92,7 @@ fun TranscribeScreen(
                         )
                         job?.method?.let { method ->
                             Text(
-                                "轉譯方式：$method",
+                                "轉錄方式：$method",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -122,6 +131,9 @@ fun TranscribeScreen(
                         }
                     }
 
+                    if (job != null && completed) {
+                        VideoHighlightsSection(job, video, openHighlights, summary, onSummarize, onCancelSummary)
+                    }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
@@ -135,15 +147,20 @@ fun TranscribeScreen(
                             modifier = Modifier.padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                if (job?.status == TranscriptStatus.FAILED) "轉錄失敗" else "逐字稿",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (job?.status == TranscriptStatus.FAILED) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (job?.status == TranscriptStatus.FAILED) "轉錄失敗" else "逐字稿",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (job?.status == TranscriptStatus.FAILED) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
+                                if (job != null && completed) TranscriptSubtitles(job)
+                                if (job?.status == TranscriptStatus.FAILED) RetryTranscriptionButton(job)
+                            }
                             when {
                                 job?.status == TranscriptStatus.FAILED -> SelectionContainer {
                                     Text(

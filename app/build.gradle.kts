@@ -128,6 +128,7 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
+            pickFirsts += "**/libonnxruntime.so"
         }
     }
 }
@@ -164,6 +165,7 @@ dependencies {
     implementation(libs.youtubedl.ffmpeg)
     // Bundled model: ad analysis is entirely on-device, including first use.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
 
     implementation(libs.opencc4j)
     // Extracts the sherpa-onnx model .tar.bz2 archives on-device (bzip2 + tar, pure Java).

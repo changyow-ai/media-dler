@@ -2,35 +2,30 @@ package com.changyow.mediadler.transcribe
 
 import android.content.Context
 import android.net.Uri
-import com.changyow.mediadler.core.repo.SettingsRepository
+import com.changyow.mediadler.core.model.TranscribeModel
 import com.changyow.mediadler.core.transcribe.AudioRef
 import com.changyow.mediadler.core.transcribe.BoundedAudioWindows
 import com.changyow.mediadler.core.transcribe.SegmentMerge
 import com.changyow.mediadler.core.transcribe.PcmSignal
 import com.changyow.mediadler.core.transcribe.Transcript
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 import com.changyow.mediadler.core.transcribe.TranscriptionEngine
 import com.changyow.mediadler.util.NetworkStatus
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
  * On-device [TranscriptionEngine]/[StreamingEngine] backed by whisper.cpp (JNI). Pipeline: ensure
  * model → decode to 16 kHz mono PCM → window the PCM (~60 s windows = resume checkpoints) → run
  * whisper per window with live segment/progress callbacks → merge → normalise Chinese to traditional.
- *
- * The streaming entry point feeds partial text and progress out as whisper decodes, persists a
- * checkpoint after each window (so an interrupted job resumes from [startWindow] with [priorText]),
- * and honours a cancel flag that aborts mid-window. The whisper model is read from [settings] per run
- * so a model change in settings takes effect on the next job without rebuilding the engine.
  */
 class WhisperCppEngine(
     private val context: Context,
     private val models: WhisperModelManager,
-    private val settings: SettingsRepository,
-    private val fallbackModel: WhisperModel = WhisperModel.BASE,
+    choice: TranscribeModel,
 ) : TranscriptionEngine, StreamingEngine {
 
+    private val model = WhisperModel.of(choice)
     override val id = "whisper-cpp"
 
     override suspend fun transcribe(audio: AudioRef, onProgress: (Float) -> Unit): Transcript =
@@ -40,14 +35,13 @@ class WhisperCppEngine(
         audioUri: String,
         startWindow: Int,
         priorText: String,
+        priorSegments: List<TranscriptSegment>,
         knownLanguage: String?,
         isCancelled: () -> Boolean,
         onProgress: (Float) -> Unit,
         onPartial: (String) -> Unit,
-        onCheckpoint: (Int, Int, String, String?) -> Unit,
+        onCheckpoint: (Int, Int, Transcript) -> Unit,
     ): StreamResult = withContext(Dispatchers.Default) {
-        val model = runCatching { settings.settings.first().transcribeModel }
-            .getOrNull()?.let(WhisperModel::of) ?: fallbackModel
         // Don't silently pull a model over mobile data; fail with an actionable message (FAILED keeps
         // the input copy, so it resumes once the model is downloaded on Wi-Fi / via Settings).
         if (!models.isDownloaded(model) && NetworkStatus.isMetered(context)) {
@@ -70,15 +64,14 @@ class WhisperCppEngine(
         val ctx = WhisperNative.nativeInit(modelFile.absolutePath)
         require(ctx != 0L) { "whisper model load failed: ${modelFile.name}" }
         try {
-            val parts = ArrayList<String>()
-            if (priorText.isNotBlank()) parts.add(priorText)
+            var committed = resumeTranscript(priorText, knownLanguage, priorSegments)
             var detected: String? = knownLanguage
             var lastCompleted = effectiveStart
 
             var index = effectiveStart
             while (true) {
                 if (isCancelled()) {
-                    return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
+                    return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                 }
                 val window = windows.windowAt(index)
                 // Decode just this window's PCM, then drop it before the next window is decoded.
@@ -95,23 +88,27 @@ class WhisperCppEngine(
                     // SenseVoice/Whisper may hallucinate text on all-zero PCM. Do not use an
                     // energy threshold here: arbitrarily quiet real speech must still be decoded.
                     lastCompleted = index + 1
-                    onCheckpoint(lastCompleted, total, render(parts, "", detected), detected)
+                    onCheckpoint(lastCompleted, total, committed)
                     if (!decision.hasNext) break
                     index++
                     continue
                 }
 
-                // Convert the already-committed windows once per window; each live segment then only
-                // re-converts its own small delta instead of re-merging + converting the whole text.
-                val committed = render(parts, "", detected)
+                val segments = ArrayList<TranscriptSegment>()
                 val live = StringBuilder()
                 val callback = object : WhisperNative.WhisperCallback {
                     override fun onProgress(percent: Int) {
                         onProgress(0.05f + 0.93f * windowFraction(index, percent / 100f, total))
                     }
-                    override fun onSegment(text: String) {
+                    override fun onSegment(text: String, startMs: Long, endMs: Long) {
+                        if (text.isNotBlank()) {
+                            val segmentId = segments.size.toString()
+                            segments += if (startMs >= 0 && endMs > startMs) {
+                                TranscriptSegment(segmentId, text, startMs, endMs)
+                            } else TranscriptSegment(segmentId, text)
+                        }
                         live.append(text)
-                        onPartial(joinLive(committed, OpenCcConverter.normalize(live.toString(), detected)))
+                        onPartial(joinLive(committed.text, OpenCcConverter.normalize(live.toString(), detected)))
                     }
                     override fun isCancelled(): Boolean = isCancelled()
                 }
@@ -121,50 +118,31 @@ class WhisperCppEngine(
                 } catch (t: Throwable) {
                     // fail() persists the current live text with the last completed window index.
                     // Roll back previews from this failed window so a retry does not append it twice.
-                    onPartial(committed)
+                    onPartial(committed.text)
                     throw t
                 }
                 if (isCancelled()) {
-                    return@withContext result(parts, detected, lastCompleted, total, cancelled = true)
+                    return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                 }
                 if (detected == null) {
                     detected = WhisperNative.nativeDetectedLanguage(ctx).ifBlank { null }
                 }
-                parts.add(text)
+                val part = Transcript(text, detected, segments).normalizedWindow(index.toString(), window.startMs)
+                committed = SegmentMerge.append(committed, part)
                 lastCompleted = index + 1
-                val merged = render(parts, "", detected)
-                onPartial(merged)
-                onCheckpoint(lastCompleted, total, merged, detected)
+                onPartial(committed.text)
+                onCheckpoint(lastCompleted, total, committed)
                 if (!decision.hasNext) break
                 index++
             }
-            check(render(parts, "", detected).isNotBlank()) {
+            check(committed.text.isNotBlank()) {
                 "音訊已解碼，但未辨識到語音。請確認人聲或選擇正確語言／其他模型後重試。"
             }
             onProgress(1f)
-            result(parts, detected, lastCompleted, maxOf(total, lastCompleted), cancelled = false)
+            StreamResult(committed, lastCompleted, maxOf(total, lastCompleted), cancelled = false)
         } finally {
             WhisperNative.nativeFree(ctx)
         }
-    }
-
-    private fun result(
-        parts: List<String>,
-        language: String?,
-        completed: Int,
-        total: Int,
-        cancelled: Boolean,
-    ): StreamResult = StreamResult(
-        transcript = Transcript(text = render(parts, "", language).trim(), detectedLanguage = language),
-        completedWindows = completed,
-        totalWindows = total,
-        cancelled = cancelled,
-    )
-
-    /** Normalize before matching seams: resumed priorText is already 正體, native text may not be. */
-    private fun render(parts: List<String>, live: String, language: String?): String {
-        val merged = SegmentMerge.merge(parts.map { OpenCcConverter.normalize(it, language) })
-        return joinLive(merged, OpenCcConverter.normalize(live, language))
     }
 
     /** Appends the in-flight (already-converted) live text to the committed text for a live preview. */

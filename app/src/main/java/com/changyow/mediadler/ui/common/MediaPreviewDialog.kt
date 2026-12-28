@@ -1,6 +1,7 @@
 package com.changyow.mediadler.ui.common
 
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -78,6 +79,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
 import com.changyow.mediadler.core.model.VideoPart
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 import kotlinx.coroutines.delay
 
 @Composable
@@ -85,6 +87,8 @@ internal fun MediaPreviewDialog(
     uri: Uri,
     label: String,
     isVideo: Boolean,
+    startMs: Int = 0,
+    subtitles: List<TranscriptSegment> = emptyList(),
     videoParts: List<VideoPart> = emptyList(),
     onDismiss: () -> Unit,
 ) {
@@ -98,7 +102,7 @@ internal fun MediaPreviewDialog(
     var failed by remember(uri) { mutableStateOf(false) }
     var video by remember(uri) { mutableStateOf<PreviewVideoView?>(null) }
     var duration by remember(uri) { mutableIntStateOf(0) }
-    var position by remember(uri) { mutableIntStateOf(0) }
+    var position by remember(uri, startMs) { mutableIntStateOf(startMs) }
     var playing by remember(uri) { mutableStateOf(false) }
     val mediaLabel = if (isVideo) "影片" else "圖片"
 
@@ -161,7 +165,7 @@ internal fun MediaPreviewDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isVideo) {
-                        key(uri, videoParts) {
+                        key(uri, videoParts, startMs) {
                             val videoLayout = if (zoom.ready) with(density) {
                                 Modifier.size((zoom.contentSize.width * zoom.fitScale).toDp(), (zoom.contentSize.height * zoom.fitScale).toDp())
                             } else Modifier.fillMaxSize()
@@ -172,6 +176,7 @@ internal fun MediaPreviewDialog(
                                         context,
                                         uri,
                                         videoParts,
+                                        startMs = startMs,
                                         canPlay = { lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
                                         onSize = { zoom.contentSize = it },
                                         onDuration = { duration = it },
@@ -189,6 +194,18 @@ internal fun MediaPreviewDialog(
                     when {
                         failed -> Text(if (isVideo) "無法播放這個影片" else "無法顯示這張圖片")
                         !zoom.ready && (!isVideo || duration == 0) -> CircularProgressIndicator(color = Color.White)
+                    }
+                    if (!failed && subtitles.isNotEmpty()) {
+                        val cue = subtitles.lastOrNull { cue ->
+                            val start = cue.startMs ?: return@lastOrNull false
+                            position >= start && position < requireNotNull(cue.endMs)
+                        }
+                        if (cue != null) Text(
+                            cue.originalText ?: cue.text,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
+                                .background(Color.Black.copy(alpha = 0.75f)).padding(8.dp),
+                            color = Color.White,
+                        )
                     }
                     Box(Modifier.matchParentSize()
                         .pointerInput(zoom) {
@@ -292,7 +309,7 @@ private fun PlaybackControls(playing: Boolean, position: Int, duration: Int, onT
     }
 }
 
-private fun playbackTime(milliseconds: Int, duration: Int): String {
+internal fun playbackTime(milliseconds: Int, duration: Int): String {
     val seconds = milliseconds / 1000
     val durationHours = duration / 3_600_000
     val hours = (seconds / 3600).toString().padStart(durationHours.toString().length, '0')

@@ -90,7 +90,12 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             }
             publishing = true
             setProgress(workDataOf(PLATFORM to platform.label, ARCHIVE_ID to archiveId, PUBLISHING to true))
-            container.postArchivePublisher.publish(archive)
+            if (backup.repair) {
+                container.postArchivePublisher.publishRepair(archiveId)
+            } else {
+                val note = if (archive.repairJobId != null) archive.publicationNote else backup.note?.trim()?.ifEmpty { null }
+                container.postArchivePublisher.publish(archive, note)
+            }
             val title = if (backup.repair) "${platform.label} 貼文備份已更新" else "${platform.label} 貼文已備份"
             report(notificationId, title, PostMarkdownActivity.intent(applicationContext, archiveId), archive.mediaWarning)
             return Result.success()

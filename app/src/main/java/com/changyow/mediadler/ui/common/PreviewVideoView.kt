@@ -21,6 +21,7 @@ internal class PreviewVideoView(
     private val onPosition: (Int) -> Unit,
     private val onPlaying: (Boolean) -> Unit,
     private val onFailure: () -> Unit,
+    startMs: Int = 0,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
     private val offsets = videoParts.runningFold(0) { start, part -> Math.toIntExact(start + part.durationMs) }
     private var partIndex = 0
@@ -30,7 +31,7 @@ internal class PreviewVideoView(
     private var prepared = false
     private var completed = false
     private var playWhenReady = true
-    private var resumePosition = 0
+    private var resumePosition = startMs
     private var pendingSeek: Int? = null
 
     val position: Int

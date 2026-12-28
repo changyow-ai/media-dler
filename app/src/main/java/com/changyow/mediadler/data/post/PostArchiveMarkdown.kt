@@ -28,12 +28,16 @@ internal object PostArchiveMarkdown {
             output.text("作者：${plain(author.lineSequence().joinToString(" "))}  \n")
         }
         output.writeSource(archive.sourceUrl)
+        output.text("$ARCHIVE_VERSION_PREFIX${archive.id}/${archive.createdAt}\n\n")
         archive.mediaWarning?.let { output.text("> ${plain(it)}\n\n") }
         var images = 0
         var videos = 0
         for (item in archive.mainMedia) {
             val index = if (item.isVideo) ++videos else ++images
             output.writeMedia(item, directory, index)
+        }
+        if (videos > 0 && archive.sourceVideoCount != null) {
+            output.text("[media-dler-video-count]: ${archive.sourceVideoCount}\n")
         }
     }
 
@@ -63,13 +67,15 @@ internal object PostArchiveMarkdown {
         text("來源：<${source.toASCIIString()}>\n\n")
     }
 
+    fun imagePrefix(media: PostArchiveMedia, index: Int) = "![圖片 $index](data:${media.mimeType};base64,"
+
     private suspend fun OutputStream.writeMedia(media: PostArchiveMedia, directory: File, index: Int) {
         if (media.isVideo) {
             text("[影片 $index](${media.relativePath})\n\n")
             return
         }
         val context = currentCoroutineContext()
-        text("![圖片 $index](data:${media.mimeType};base64,")
+        text(imagePrefix(media, index))
         val leaveOpen = object : FilterOutputStream(this) {
             override fun close() = flush()
             override fun write(bytes: ByteArray, offset: Int, count: Int) = out.write(bytes, offset, count)

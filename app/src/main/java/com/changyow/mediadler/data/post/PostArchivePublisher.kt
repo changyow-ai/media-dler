@@ -3,8 +3,10 @@ package com.changyow.mediadler.data.post
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.model.StorageMode
 import com.changyow.mediadler.core.repo.DownloadOutput
 import com.changyow.mediadler.core.repo.SettingsRepository
@@ -29,7 +31,23 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal data class PostBackupLocation(val path: String, val published: Boolean, val external: IndexedPostArchive?)
+internal data class PostBackupLocation(
+    val path: String,
+    val published: Boolean,
+    val external: IndexedPostArchive?,
+    val markdownUri: Uri? = null,
+)
+
+internal fun Uri.samePostDocument(other: Uri): Boolean =
+    this == other || authority == other.authority && DocumentsContract.isTreeUri(this) &&
+        DocumentsContract.isTreeUri(other) && DocumentsContract.getDocumentId(this) == DocumentsContract.getDocumentId(other)
+
+private fun Uri.hasSeparateCopy(id: String, copies: List<IndexedPostArchive>): Boolean =
+    if (DocumentsContract.isTreeUri(this)) copies.any { samePostDocument(it.markdownUri) }
+    else copies.any { it.managedId == id }
+
+internal fun PostBackupLocation.isSeparate(id: String, separateCopies: List<IndexedPostArchive>): Boolean =
+    markdownUri?.hasSeparateCopy(id, separateCopies) == true
 
 internal data class PublishedPostFiles(val markdown: Uri, val article: Uri?, val videos: Map<String, Uri>)
 
@@ -55,7 +73,12 @@ internal class PostArchivePublisher(
         require(ARCHIVE_ID.matches(id))
         return File(archiveRoot, id).list().orEmpty().mapNotNull { name ->
             RECORD.matchEntire(name)?.groupValues?.get(1)?.toInt()
-        }.sorted().associateWith { index -> checkNotNull(journal(index).read(id)) }
+        }.sorted().associateWith { index ->
+            val record = checkNotNull(journal(index).read(id))
+            if (File(record.sourcePath).name == ".queued.md") {
+                record.copy(sourcePath = File(archiveRoot, "$id/post.md").canonicalPath)
+            } else record
+        }
     }
 
     suspend fun repair(id: String, post: SocialPost, repairJobId: String? = null): PostArchive = withContext(Dispatchers.IO) {
@@ -69,9 +92,18 @@ internal class PostArchivePublisher(
         }
     }
 
-    suspend fun publish(archive: PostArchive): DownloadOutput = withContext(Dispatchers.IO) {
+    suspend fun publish(archive: PostArchive, note: String? = archive.publicationNote): DownloadOutput =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val current = checkNotNull(archives.load(archive.id)) { "找不到貼文備份" }
+                publishLocked(current.copy(publicationNote = note))
+            }
+        }
+
+    suspend fun publishRepair(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            publishLocked(checkNotNull(archives.load(archive.id)) { "找不到貼文備份" })
+            if (records(id).isEmpty()) return@withLock
+            publishLocked(checkNotNull(archives.load(id)) { "找不到貼文備份" })
         }
     }
 
@@ -108,10 +140,8 @@ internal class PostArchivePublisher(
         }
         val bySource = existing.entries.associateBy { it.value.sourcePath }
         var next = (existing.keys.maxOrNull() ?: 0) + 1
-        var output: DownloadOutput? = null
-        for (item in files) {
-            val source = item.source
-            val previous = bySource[source.canonicalPath]
+        suspend fun publishFile(item: Artifact, source: File): DownloadOutput {
+            val previous = bySource[item.source.canonicalPath]
             val number = previous?.key ?: next++
             val journal = journal(number)
             val old = previous?.value
@@ -125,8 +155,7 @@ internal class PostArchivePublisher(
                     check(remoteDigest(old) == digest) { "外部備份已變更，無法更新" }
                     if (old.postDigest == null) journal.write(id, old.copy(postDigest = digest))
                 }
-                output = DownloadOutput(checkNotNull(old.uri), old.displayName, old.mimeType)
-                continue
+                return DownloadOutput(checkNotNull(old.uri), old.displayName, old.mimeType)
             }
             if (old == null || !old.copied) {
                 check(source.length() > 0) { "貼文備份檔案無效" }
@@ -134,16 +163,20 @@ internal class PostArchivePublisher(
                     source.canonicalPath, source.length(), mode, tree,
                     item.folders, item.name, item.mimeType, "${id.replace("-", "")}-$number",
                 )
-                journal.write(id, record.copy(size = source.length(), postDigest = digest))
+                journal.write(id, record.copy(sourcePath = source.canonicalPath, size = source.length(), postDigest = digest))
             }
-            output = checkNotNull(journal.recover(id, ::target))
+            val output = checkNotNull(journal.recover(id, ::target))
             if (old?.copied == true) {
                 val published = checkNotNull(journal.read(id))
                 check(remoteDigest(published) == digest) { "外部備份已變更，無法更新" }
                 if (old.postDigest == null) journal.write(id, published.copy(postDigest = digest))
             }
+            return output
         }
-        return checkNotNull(output)
+        for (index in 0 until files.lastIndex) publishFile(files[index], files[index].source)
+        return archives.withPublicationMarkdown(archive.copy(note = archive.publicationNote)) { source ->
+            publishFile(files.last(), source)
+        }
     }
 
     private suspend fun replaceMarkdown(
@@ -212,12 +245,14 @@ internal class PostArchivePublisher(
                             val uri = Uri.parse(checkNotNull(main.uri))
                             val header = readIndexedArchiveHeader(checkNotNull(resolver.openInputStream(uri)), 256_000)
                             if (!header.isPostBackup && !(header.truncated && remoteDigest(main) == main.postDigest)) continue
+                            val files = publishedFiles(entries)
                             IndexedPostArchive(uri, uri, main.displayName.removeSuffix(".md"), header.text,
                                 header.articleTitle, header.mediaWarning, header.author, header.note, header.sourceUrl,
-                                directory.lastModified(), canDelete = true, managedId = id)
+                                directory.lastModified(), canDelete = true, managedId = id, articleUri = files.article,
+                                textTruncated = header.textTruncated, publishedVideos = files.videos)
                         } else null
                         val destination = path(first.mode, first.treeUri)
-                        put(id, PostBackupLocation(destination, complete, external))
+                        put(id, PostBackupLocation(destination, complete, external, file?.uri?.let(Uri::parse)))
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -229,14 +264,16 @@ internal class PostArchivePublisher(
     }
 
     suspend fun publishedFiles(id: String): PublishedPostFiles = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val files = records(id).values.associate { record ->
-                check(record.published && record.replacingDigest == null) { "外部備份未完整寫入" }
-                File(record.sourcePath).name to Uri.parse(checkNotNull(record.uri))
-            }
-            PublishedPostFiles(files.getValue("post.md"), files[POST_ARTICLE_MARKDOWN_NAME],
-                files.filterKeys { it.endsWith(".mp4") })
+        mutex.withLock { publishedFiles(records(id).values) }
+    }
+
+    private fun publishedFiles(entries: Collection<CompletedArtifact>): PublishedPostFiles {
+        val files = entries.associate { record ->
+            check(record.published && record.replacingDigest == null) { "外部備份未完整寫入" }
+            File(record.sourcePath).name to Uri.parse(checkNotNull(record.uri))
         }
+        return PublishedPostFiles(files.getValue("post.md"), files[POST_ARTICLE_MARKDOWN_NAME],
+            files.filterKeys { it.endsWith(".mp4") })
     }
 
     suspend fun removeLocal(id: String): Boolean = withContext(Dispatchers.IO) {
@@ -254,11 +291,19 @@ internal class PostArchivePublisher(
                 }
                 if (record.postDigest == null) journal(number).write(id, record.copy(postDigest = digest))
             }
+            if (archive.category != null) {
+                val markdown = publishedFiles(entries.values).markdown
+                val edits = context.appContainer.postEdits
+                val current = edits.external(markdown)
+                val metadata = PostMetadata(archive.note, archive.category)
+                if (current != null && current != metadata) return@withLock false
+                edits.save(markdown, metadata)
+            }
             archives.removeLocal(id)
         }
     }
 
-    suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun delete(id: String, separateCopies: List<IndexedPostArchive> = emptyList()): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!ARCHIVE_ID.matches(id)) return@withLock false
             val directory = File(archiveRoot, id).canonicalFile
@@ -266,6 +311,8 @@ internal class PostArchivePublisher(
             if (!directory.exists()) return@withLock true
             try {
                 val entries = records(id).values.sortedBy { File(it.sourcePath).name == "post.md" }
+                val publication = entries.singleOrNull { File(it.sourcePath).name == "post.md" }?.uri?.let(Uri::parse)
+                if (publication?.hasSeparateCopy(id, separateCopies) == true) return@withLock archives.delete(id)
                 for (record in entries.filter { it.published }) {
                     val current = remoteDigest(record) ?: continue
                     val digest = record.postDigest ?: File(record.sourcePath).inputStream().use { it.postDigest() }
@@ -285,6 +332,17 @@ internal class PostArchivePublisher(
             } catch (_: Exception) {
                 false
             }
+        }
+    }
+
+    fun publishedVideos(archive: PostArchive): Map<String, Uri> = buildMap {
+        val videos = archive.media.filter(PostArchiveMedia::isVideo)
+        if (videos.isEmpty()) return@buildMap
+        val published = records(archive.id).values.filter { it.published }.associateBy { it.sourcePath }
+        for (video in videos) {
+            val file = archives.mediaFile(archive.id, video.relativePath) ?: continue
+            val record = published[file.canonicalPath] ?: continue
+            put(video.relativePath, Uri.parse(checkNotNull(record.uri)))
         }
     }
 

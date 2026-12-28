@@ -10,6 +10,7 @@ import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.repo.MediaExtractor
 import com.changyow.mediadler.core.transcribe.SubtitleVtt
+import com.changyow.mediadler.core.transcribe.Transcript
 import com.changyow.mediadler.data.ytdlp.EngineInitializer
 import com.changyow.mediadler.data.ytdlp.EngineState
 import com.changyow.mediadler.data.ytdlp.toYoutubeDLRequest
@@ -32,8 +33,7 @@ class LinkAudioResolver(
     private val mediaExtractor: MediaExtractor,
 ) {
     sealed interface Resolved {
-        /** Captions found — already plain text, plus the subtitle's language code (for opencc). */
-        data class Captions(val text: String, val language: String?) : Resolved
+        data class Captions(val transcript: Transcript) : Resolved
         /** No captions; this best-audio file was downloaded for the engine. Caller deletes it. */
         data class Audio(val file: File) : Resolved
     }
@@ -98,8 +98,8 @@ class LinkAudioResolver(
             val chosen = dir.listFiles().orEmpty()
                 .filter { it.extension.equals("vtt", ignoreCase = true) }
                 .minByOrNull { priorityOf(it) } ?: return null
-            val text = SubtitleVtt.toPlainText(chosen.readText())
-            if (text.isBlank()) null else Resolved.Captions(text, langOf(chosen))
+            val transcript = SubtitleVtt.transcript(chosen.readText(), langOf(chosen))
+            if (transcript.text.isBlank()) null else Resolved.Captions(transcript.normalizedWindow("vtt", 0))
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {

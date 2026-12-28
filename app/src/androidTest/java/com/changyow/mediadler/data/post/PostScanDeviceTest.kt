@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.changyow.mediadler.appContainer
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -32,7 +33,7 @@ class PostScanDeviceTest {
             override fun getApplicationContext(): Context = this
             override fun getSharedPreferences(name: String, mode: Int) = context.getSharedPreferences(run, mode)
         }
-        val library = PostArchiveLibrary(isolated)
+        val library = PostArchiveLibrary(isolated, edits = context.appContainer.postEdits)
         check(root.findFile(run) == null)
         val directory = checkNotNull(root.createDirectory(run))
 
@@ -64,7 +65,7 @@ class PostScanDeviceTest {
             val owned = media.add("video-01.mp4", "first")
             val shared = media.add("video-02.mp4", "second")
             val other = media.add("video-03.mp4", "third")
-            val reopened = PostArchiveLibrary(isolated)
+            val reopened = PostArchiveLibrary(isolated, edits = context.appContainer.postEdits)
             assertEquals(tree, reopened.selectedFolder())
             val index = reopened.scan(tree)
             assertFalse(index.unavailable)
@@ -90,7 +91,7 @@ class PostScanDeviceTest {
             assertEquals("[保留](media/video-02.mp4)", sibling.read())
             assertEquals("second", shared.read())
             assertEquals("third", other.read())
-            val refreshed = PostArchiveLibrary(isolated).scan(tree)
+            val refreshed = PostArchiveLibrary(isolated, edits = context.appContainer.postEdits).scan(tree)
             assertNotNull(refreshed.archives.singleOrNull { it.markdownUri == legacy.uri && it.text == "舊文" })
         } finally {
             context.deleteSharedPreferences(run)

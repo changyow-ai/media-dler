@@ -9,6 +9,7 @@ import com.changyow.mediadler.data.history.HistoryStore
 import com.changyow.mediadler.data.post.InstagramPostExtractor
 import com.changyow.mediadler.data.post.PostArchivePublisher
 import com.changyow.mediadler.data.post.PostArchiveStore
+import com.changyow.mediadler.data.post.PostEdits
 import com.changyow.mediadler.data.post.RedditPostExtractor
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.ThreadsPostExtractor
@@ -70,14 +71,12 @@ class AppContainer(private val application: Application, isAppForeground: () -> 
 
     val whisperModelManager = WhisperModelManager(application)
     val sherpaModelManager = SherpaModelManager(application)
-    val whisperCppEngine = WhisperCppEngine(application, whisperModelManager, settingsRepository)
-    val sherpaOnnxEngine = SherpaOnnxEngine(application, sherpaModelManager, settingsRepository)
 
     fun streamingEngine(settings: AppSettings): StreamingEngine = when (settings.transcribeEngine) {
         TranscribeEngine.CLOUD -> CloudTranscriptionEngine(application, settings)
         TranscribeEngine.ON_DEVICE -> when (settings.transcribeModel.backend) {
-            OnDeviceBackend.WHISPER_CPP -> whisperCppEngine
-            OnDeviceBackend.SHERPA -> sherpaOnnxEngine
+            OnDeviceBackend.WHISPER_CPP -> WhisperCppEngine(application, whisperModelManager, settings.transcribeModel)
+            OnDeviceBackend.SHERPA -> SherpaOnnxEngine(application, sherpaModelManager, settings.transcribeModel)
         }
     }
 
@@ -93,6 +92,7 @@ class AppContainer(private val application: Application, isAppForeground: () -> 
     )
     private val postArchiveRoot = File(application.filesDir, "post-archives").canonicalFile
     val postArchives = PostArchiveStore(postArchiveRoot, engine)
+    internal val postEdits = PostEdits(application, postArchives)
     internal val postArchivePublisher = PostArchivePublisher(
         application, settingsRepository, mediaStoreStorage, safStorage, postArchiveRoot, postArchives,
     )

@@ -22,13 +22,17 @@ import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.core.model.SourceContext
 import com.changyow.mediadler.core.model.VideoQuality
+import com.changyow.mediadler.data.post.PostTrackingStore
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.download.DownloadService
 import com.changyow.mediadler.download.PostBackupWorker
 import com.changyow.mediadler.transcribe.AudioExtractionService
 import com.changyow.mediadler.transcribe.TranscriptJob
+import com.changyow.mediadler.transcribe.TranscriptStatus
+import com.changyow.mediadler.transcribe.TranscriptionRoute
 import com.changyow.mediadler.transcribe.TranscriptionService
+import com.changyow.mediadler.ui.picker.ImageTextDialog
 import com.changyow.mediadler.ui.picker.LocalMediaSheet
 import com.changyow.mediadler.ui.picker.ShareSheet
 import com.changyow.mediadler.ui.picker.SocialPostShareSheet
@@ -39,7 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+import java.io.IOException
 
 /** Transparent entry point for shared links/media and ACTION_PROCESS_TEXT selections. */
 open class ShareReceiverActivity : ComponentActivity() {
@@ -49,6 +53,18 @@ open class ShareReceiverActivity : ComponentActivity() {
         // The exported share entry always retains the normal chooser. Only our
         // non-exported Activity may use the explicit in-app transcription shortcut.
         val directTranscribe = this is TaskTranscribeActivity && intent.getBooleanExtra(EXTRA_TRANSCRIBE_ONLY, false)
+
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            val image = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+            if (image?.scheme != "content" || image.authority.isNullOrBlank()) {
+                Toast.makeText(this, "無法讀取分享的圖片", Toast.LENGTH_SHORT).show()
+                finish()
+                return
+            }
+            setContent { MediaDlerTheme { ImageTextDialog(image) { finish() } } }
+            return
+        }
 
         // A shared local media file: ask what to do. Video → 轉文字 or 取出聲音; audio → 轉文字 only.
         val mediaStream = extractMediaStream(intent)
@@ -82,8 +98,7 @@ open class ShareReceiverActivity : ComponentActivity() {
             return
         }
         if (directTranscribe) {
-            startTranscribe(TranscriptJob.idFor(url), url, isUrl = true, label = url)
-            finish()
+            transcribeUrl(url)
             return
         }
         if (SpecialSources.catalogOrNull(url) != null) {
@@ -101,19 +116,41 @@ open class ShareReceiverActivity : ComponentActivity() {
         }
         val forcePicker = intent.getBooleanExtra(EXTRA_MANUAL_PICKER, false)
         val socialPlatform = SocialPostPlatform.fromUrl(url)
+        val tracking = PostTrackingStore(applicationContext)
         setContent {
             MediaDlerTheme {
                 var download by rememberSaveable { mutableStateOf(forcePicker) }
-                val transcribe = {
-                    startTranscribe(TranscriptJob.idFor(url), url, isUrl = true, label = url)
-                    finish()
+                var sharedAt by rememberSaveable {
+                    mutableStateOf(if (intent.action == Intent.ACTION_SEND) System.currentTimeMillis() else null)
                 }
+                val transcribe = { transcribeUrl(url) }
                 if (!download && socialPlatform != null) {
                     SocialPostShareSheet(
                         platform = socialPlatform.label,
                         sharedUrl = url,
                         loadQuality = { appContainer.settingsRepository.settings.first().defaultVideoQuality },
-                        loadPost = { appContainer.postExtractors.getValue(socialPlatform).extract(url) },
+                        loadPost = {
+                            val post = appContainer.postExtractors.getValue(socialPlatform).extract(url)
+                            sharedAt?.let { received ->
+                                try {
+                                    tracking.recordShare(post, socialPlatform.label, received)
+                                } catch (_: IOException) {
+                                    Toast.makeText(this, "無法記錄今日分享", Toast.LENGTH_SHORT).show()
+                                }
+                                sharedAt = null
+                            }
+                            post
+                        },
+                        onSaveLater = { post, lifetime ->
+                            try {
+                                tracking.save(post, socialPlatform.label, lifetime)
+                                Toast.makeText(this, "已${lifetime.label}", Toast.LENGTH_SHORT).show()
+                                finish()
+                                null
+                            } catch (_: IOException) {
+                                "無法暫存貼文，請再試一次"
+                            }
+                        },
                         onBackup = { post, note, selection, quality ->
                             enqueuePostBackup(PostBackupWorker.Request(url, note, selection, quality), post)
                         },
@@ -184,42 +221,61 @@ open class ShareReceiverActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Copies the shared file into private storage (we hold the read grant here; the background
-     * service won't), then enqueues it. Done off the main thread for large videos.
-     */
-    private fun transcribeLocalFile(uri: Uri) {
-        val label = TranscribeActivity.displayName(this, uri)
-        val id = TranscriptJob.idFor(uri.toString())
+    private fun transcribeUrl(url: String) {
         lifecycleScope.launch {
-            val copied = runCatching { copyToPrivate(uri, id) }.getOrNull()
-            if (copied == null) {
-                Toast.makeText(this@ShareReceiverActivity, "無法讀取分享的檔案", Toast.LENGTH_SHORT).show()
-                finish()
-                return@launch
-            }
-            startTranscribe(id, Uri.fromFile(copied).toString(), isUrl = false, label = label)
+            val route = TranscriptionRoute.from(appContainer.settingsRepository.settings.first())
+            appContainer.transcriptionManager.awaitHydrated()
+            startTranscribe(TranscriptJob.idFor(url), url, isUrl = true, label = url, route = route)
             finish()
         }
     }
 
-    private suspend fun copyToPrivate(uri: Uri, id: String): File = withContext(Dispatchers.IO) {
-        val dir = File(cacheDir, "transcribe/input").apply { mkdirs() }
-        val dest = File(dir, id)
-        contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "no input stream" }
-            dest.outputStream().use { input.copyTo(it) }
+    private fun transcribeLocalFile(uri: Uri) {
+        val label = TranscribeActivity.displayName(this, uri)
+        val id = TranscriptJob.idFor(uri.toString())
+        lifecycleScope.launch {
+            val route = TranscriptionRoute.from(appContainer.settingsRepository.settings.first())
+            val manager = appContainer.transcriptionManager
+            manager.awaitHydrated()
+            val existing = manager.job(id)
+            if (existing != null && (!existing.isTerminal ||
+                    existing.status == TranscriptStatus.COMPLETED && existing.text.isNotBlank())) {
+                if (!existing.isTerminal) TranscriptionService.start(this@ShareReceiverActivity)
+                TranscribeActivity.start(this@ShareReceiverActivity, id, uri)
+                finish()
+                return@launch
+            }
+            val copied = try {
+                manager.copyInput(uri, id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(this@ShareReceiverActivity, "無法讀取分享的檔案", Toast.LENGTH_SHORT).show()
+                finish()
+                return@launch
+            }
+            startTranscribe(id, Uri.fromFile(copied).toString(), isUrl = false, label = label,
+                route = route, originalUri = uri.toString())
+            finish()
         }
-        dest
     }
 
     /** Enqueues a transcription job, starts the foreground service, and opens its result page. */
-    private fun startTranscribe(id: String, sourceUri: String, isUrl: Boolean, label: String) {
+    private fun startTranscribe(
+        id: String,
+        sourceUri: String,
+        isUrl: Boolean,
+        label: String,
+        route: TranscriptionRoute,
+        originalUri: String = sourceUri,
+    ) {
         appContainer.transcriptionManager.enqueue(
             id = id,
             sourceUri = sourceUri,
             isUrl = isUrl,
             label = label,
+            originalUri = originalUri,
+            confirmedRoute = route,
             now = System.currentTimeMillis(),
         )
         TranscriptionService.start(this)

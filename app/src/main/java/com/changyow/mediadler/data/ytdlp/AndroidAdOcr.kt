@@ -1,17 +1,12 @@
 package com.changyow.mediadler.data.ytdlp
 
 import android.graphics.BitmapFactory
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.changyow.mediadler.data.LocalTextRecognizer
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.concurrent.Executor
-import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -20,7 +15,7 @@ import kotlinx.serialization.json.put
 
 /** Job-private file exchange. No network listener, external OCR executable or cloud. */
 internal class AndroidAdOcr(private val directory: File) : Closeable {
-    private val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    private val recognizer = LocalTextRecognizer()
     private val seen = mutableSetOf<String>()
     private var unavailable: String? = null
 
@@ -58,11 +53,7 @@ internal class AndroidAdOcr(private val directory: File) : Closeable {
         check(bounds.outWidth in 1..1920 && bounds.outHeight in 1..4096 &&
             bounds.outWidth.toLong() * bounds.outHeight <= 8_000_000) { "invalid_ocr_dimensions" }
         val bitmap = checkNotNull(BitmapFactory.decodeFile(file.absolutePath)) { "invalid_ocr_png" }
-        val task = try { recognizer.process(InputImage.fromBitmap(bitmap, 0)) }
-        catch (error: Exception) { bitmap.recycle(); throw error }
-        // Recycle only after the underlying task completes, including an await timeout.
-        task.addOnCompleteListener(Executor { it.run() }) { bitmap.recycle() }
-        val text = Tasks.await(task, 20, TimeUnit.SECONDS)
+        val text = recognizer.recognize(bitmap)
         buildJsonObject {
             put("engine", WeightedHlsAds.OCR_ENGINE)
             put("observations", buildJsonArray {

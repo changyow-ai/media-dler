@@ -65,6 +65,7 @@ import com.changyow.mediadler.core.model.isTerminal
 import com.changyow.mediadler.data.api.ApiClient
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArticleBlock
+import com.changyow.mediadler.data.post.PostLifetime
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.mediaSelection
@@ -76,11 +77,15 @@ import com.changyow.mediadler.ui.common.RequestNotificationPermission
 import com.changyow.mediadler.ui.home.DownloadContent
 import com.changyow.mediadler.ui.home.contentType
 import com.changyow.mediadler.ui.home.hasDownloadedFile
+import com.changyow.mediadler.ui.transcribe.PostVideoTranscriptButton
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private enum class PostAction { BACKUP, DOWNLOAD }
+private enum class PostAction { BACKUP, DOWNLOAD, SAVE_LATER }
+private enum class ReadingAction(val label: String) {
+    TRANSLATE("翻譯整篇"), ASK("直接提問"), HIGHLIGHTS("貼文重點"), SUMMARY("用 OpenAI 整理貼文")
+}
 
 @Composable
 internal fun SocialPostShareSheet(
@@ -88,10 +93,12 @@ internal fun SocialPostShareSheet(
     sharedUrl: String,
     loadQuality: suspend () -> VideoQuality,
     loadPost: suspend () -> SocialPost,
+    onSaveLater: suspend (SocialPost, PostLifetime) -> String?,
     onBackup: suspend (SocialPost, String?, String?, VideoQuality) -> String?,
     onDownloadVideos: suspend (SocialPost, VideoQuality) -> String?,
     onDownload: () -> Unit,
     onTranscribe: () -> Unit,
+    generateText: suspend (ApiProfile, PostAiConfig, String, String) -> String = ApiClient::generateText,
     onClose: () -> Unit,
 ) {
     var note by rememberSaveable { mutableStateOf("") }
@@ -121,7 +128,7 @@ internal fun SocialPostShareSheet(
     val tasks by container.downloadQueue.tasks.collectAsStateWithLifecycle()
     val settings by container.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val post = result?.getOrNull()
-    var showSummary by remember(post) { mutableStateOf(false) }
+    var reading by remember(post) { mutableStateOf<ReadingAction?>(null) }
     val profile = settings.postProfile
     val sources = remember(post, sharedUrl) { setOfNotNull(sharedUrl, post?.sourceUrl) }
     val previous = remember(archives, sources) { archives.firstOrNull { it.sourceUrl in sources } }
@@ -151,8 +158,21 @@ internal fun SocialPostShareSheet(
         MediaPreviewDialog(Uri.parse(video.outputUri), video.title, isVideo = true,
             videoParts = video.videoParts, onDismiss = { playing = null })
     }
-    if (showSummary && post != null && profile != null) {
-        PostSummaryDialog(post, profile, settings.postAi) { showSummary = false }
+    if (post != null) reading?.let { action ->
+        val close = { reading = null }
+        if (profile == null) {
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text(action.label) },
+                text = { Text("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。") },
+                confirmButton = { TextButton(onClick = close) { Text("關閉") } },
+            )
+        } else when (action) {
+            ReadingAction.SUMMARY -> PostSummaryDialog(post, profile, settings.postAi, close)
+            ReadingAction.TRANSLATE -> PostTranslationDialog(post, profile, settings.postAi, generateText, close)
+            ReadingAction.ASK -> PostQuestionDialog(post, profile, settings.postAi, generateText, close)
+            ReadingAction.HIGHLIGHTS -> PostHighlightsDialog(post, profile, settings.postAi, generateText, close)
+        }
     }
     PickerDialog(onClose = { if (!busy) onClose() }) {
         LazyColumn(
@@ -249,7 +269,9 @@ internal fun SocialPostShareSheet(
                         } else {
                             Icon(fallbackIcon, null, Modifier.size(48.dp))
                         }
-                        Text(name, style = MaterialTheme.typography.titleSmall)
+                        Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        if (isImage) PostImageTextButton(media, name, !busy)
+                        else PostVideoTranscriptButton(post, media, name, !busy, archives)
                     }
                 }
             }
@@ -294,11 +316,22 @@ internal fun SocialPostShareSheet(
                 }
                 if (!busy) {
                     LibraryMenu("更多操作", buildList {
-                        if (profile != null && (post.text.isNotBlank() || post.article != null)) {
-                            add("用 OpenAI 整理貼文" to { showSummary = true })
+                        PostLifetime.entries.forEach { lifetime ->
+                            add(lifetime.label to {
+                                submit(PostAction.SAVE_LATER) { onSaveLater(post, lifetime) }
+                            })
+                        }
+                        val hasText = post.text.isNotBlank() || post.article != null
+                        for (action in ReadingAction.entries) {
+                            val available = when (action) {
+                                ReadingAction.TRANSLATE -> hasText || post.media.any { it.kind == PostMediaKind.IMAGE }
+                                ReadingAction.SUMMARY -> hasText && profile != null
+                                ReadingAction.ASK, ReadingAction.HIGHLIGHTS -> hasText
+                            }
+                            if (available) add(action.label to { reading = action })
                         }
                         add("選擇其他下載格式" to onDownload)
-                        add("轉文字" to onTranscribe)
+                        if (post.media.none { it.kind == PostMediaKind.VIDEO }) add("轉文字" to onTranscribe)
                     })
                 }
             }

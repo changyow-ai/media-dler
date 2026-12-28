@@ -26,7 +26,8 @@ object FfmpegPcm {
                 addAll(listOf("-fs", (MAX_EOF_SAMPLES.toLong() * 2 + 1).toString()))
             }
             addAll(listOf("-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "2",
-                "-ac", "1", "-ar", SAMPLE_RATE.toString(), "-c:a", "pcm_s16le", "-f", "s16le",
+                "-af", "aresample=$SAMPLE_RATE:first_pts=0", "-ac", "1", "-ar", SAMPLE_RATE.toString(),
+                "-c:a", "pcm_s16le", "-f", "s16le",
                 output.absolutePath))
         }
     }

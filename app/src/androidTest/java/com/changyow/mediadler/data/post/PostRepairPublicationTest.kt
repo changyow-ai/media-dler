@@ -209,6 +209,28 @@ class PostRepairPublicationTest {
         assertEquals(0, publishedCount())
     }
 
+    @Test fun localRepairDoesNotPublishAnImportedArchiveOrLaterNoteEdits() = runBlocking {
+        val original = post.copy(media = listOf(clip))
+        failures += clip.url
+        val saved = store.save(original, "initial", id, VideoQuality.P720)
+        val zip = File(root, "local.zip")
+        zip.outputStream().use { store.exportZip(saved.id, it) }
+        assertTrue(store.delete(id))
+        assertTrue(zip.inputStream().use { store.importZip(it, root) })
+        failures.clear()
+        val repaired = publisher.repair(id, original)
+        publisher.publishRepair(id)
+        assertEquals(0, publishedCount())
+        assertFalse(id in publisher.locations())
+        val markdown = Uri.parse(publisher.publish(repaired).uri)
+        store.edit(id, PostMetadata("private", "reading"))
+        publisher.publishRepair(id)
+        assertTrue("initial" in read(markdown))
+        assertFalse("private" in read(markdown))
+        assertEquals("private", requireNotNull(store.load(id)).note)
+        assertTrue(publisher.delete(id))
+    }
+
     @Test fun externalEditBlocksOverwriteAndDeleteEvenAtSameLength() = runBlocking {
         val original = post.copy(media = listOf(clip))
         failures += clip.url

@@ -1,8 +1,12 @@
 package com.changyow.mediadler.transcribe
 
 import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.changyow.mediadler.core.transcribe.TranscriptSegment
 import com.changyow.mediadler.data.transcribe.TranscriptStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
 
@@ -69,11 +74,8 @@ class TranscriptionManager(
             loaded.filter { it.status == TranscriptStatus.QUEUED && it.id !in queue }
                 .forEach { queue.add(it.id) }
         }
-        // Sweep input copies orphaned by a crash/old build: keep only those a resumable local-file
-        // job still needs (URL jobs re-download; completed/cancelled jobs don't resume).
-        val keep = loaded.filter {
-            !it.isUrl && (it.status == TranscriptStatus.QUEUED || it.status == TranscriptStatus.FAILED)
-        }.mapTo(HashSet()) { it.id }
+        val keep = _jobs.value.filter { !it.isUrl && it.status != TranscriptStatus.CANCELLED }
+            .mapTo(HashSet()) { it.id }
         pruneOrphanInputs(keep)
         _hydrated.value = true
     }
@@ -84,28 +86,27 @@ class TranscriptionManager(
      * Creates or resumes a job. [id] is stable across re-shares (derived from the original source);
      * [sourceUri] is what the engine reads (a private file copy for local shares). Returns the id.
      */
-    fun enqueue(id: String, sourceUri: String, isUrl: Boolean, label: String, now: Long): String {
+    fun enqueue(
+        id: String,
+        sourceUri: String,
+        isUrl: Boolean,
+        label: String,
+        now: Long,
+        originalUri: String = sourceUri,
+        confirmedRoute: TranscriptionRoute = TranscriptionRoute.onDevice(),
+    ): String {
         val existing = job(id)
         val job = when {
-            existing == null -> TranscriptJob(
-                id = id, sourceUri = sourceUri, isUrl = isUrl, label = label,
-                status = TranscriptStatus.QUEUED, createdAt = now,
+            existing == null || existing.status == TranscriptStatus.CANCELLED ||
+                existing.status == TranscriptStatus.COMPLETED && existing.text.isBlank() -> TranscriptJob(
+                id = id, sourceUri = sourceUri, isUrl = isUrl, label = label, originalUri = originalUri,
+                status = TranscriptStatus.QUEUED, createdAt = now, confirmedRoute = confirmedRoute,
             )
-            existing.status == TranscriptStatus.COMPLETED && existing.text.isNotBlank() -> return id
-            // Older versions marked empty decoder/model output COMPLETED and removed its input.
-            // A fresh share supplies a readable source; do not keep returning that blank result.
-            existing.status == TranscriptStatus.COMPLETED -> existing.copy(
-                sourceUri = sourceUri, status = TranscriptStatus.QUEUED, progress = 0f, text = "",
-                completedWindows = 0, totalWindows = 0, language = null, error = null,
-                seen = false, createdAt = now,
+            existing.status == TranscriptStatus.FAILED -> existing.copy(
+                sourceUri = sourceUri, originalUri = originalUri, status = TranscriptStatus.QUEUED,
+                error = null, seen = false, confirmedRoute = confirmedRoute,
             )
-            existing.status == TranscriptStatus.RUNNING ||
-                existing.status == TranscriptStatus.QUEUED -> return id // already in flight
-            // FAILED resumes from its checkpoint; CANCELLED restarts clean.
-            existing.status == TranscriptStatus.CANCELLED ->
-                existing.copy(status = TranscriptStatus.QUEUED, progress = 0f, text = "",
-                    completedWindows = 0, error = null, seen = false, createdAt = now)
-            else -> existing.copy(status = TranscriptStatus.QUEUED, error = null, seen = false)
+            else -> return id
         }
         cancelRequested.remove(id)
         put(job)
@@ -132,14 +133,8 @@ class TranscriptionManager(
      * differs from the one that wrote the checkpoint (different window scheme), the checkpoint is
      * discarded so the job re-transcribes cleanly instead of stitching incompatible windows.
      */
-    fun beginRun(id: String, engineId: String): TranscriptJob? {
-        val job = mutate(id) {
-            if (it.engineId != null && it.engineId != engineId) {
-                it.copy(engineId = engineId, completedWindows = 0, totalWindows = 0, text = "", language = null)
-            } else {
-                it.copy(engineId = engineId)
-            }
-        } ?: return null
+    fun beginRun(id: String, engineId: String, method: String): TranscriptJob? {
+        val job = mutate(id) { it.forEngine(engineId, method) } ?: return null
         persistUpsert(job)
         return job
     }
@@ -151,10 +146,19 @@ class TranscriptionManager(
 
     fun setLiveText(id: String, text: String) = mutate(id) { it.copy(text = text) }
 
-    /** Records the human-readable transcription method (engine + model) for display; persisted. */
-    fun setMethod(id: String, method: String) {
-        val job = mutate(id) { it.copy(method = method) } ?: return
-        persistUpsert(job)
+    suspend fun copyInput(uri: Uri, id: String): File = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "transcribe/input").apply { mkdirs() }
+        val dest = File(dir, id)
+        val pending = File.createTempFile("input-", ".part", dir)
+        try {
+            checkNotNull(context.contentResolver.openInputStream(uri)) { "無法讀取分享的檔案" }.use { input ->
+                pending.outputStream().use { input.copyTo(it) }
+            }
+            check(pending.length() > 0 && pending.renameTo(dest)) { "無法暫存分享的檔案" }
+        } finally {
+            pending.delete()
+        }
+        dest
     }
 
     /** Repoints a job at a private-storage copy (so it survives the share grant / process death). */
@@ -165,15 +169,27 @@ class TranscriptionManager(
 
     // --- persisted ---
 
-    fun checkpoint(id: String, completedWindows: Int, totalWindows: Int, text: String, language: String?) {
+    fun checkpoint(
+        id: String,
+        completedWindows: Int,
+        totalWindows: Int,
+        text: String,
+        language: String?,
+        segments: List<TranscriptSegment> = emptyList(),
+    ) {
         val job = mutate(id) {
             it.copy(completedWindows = completedWindows, totalWindows = totalWindows,
-                text = text, language = language)
+                text = text, language = language, segments = segments)
         } ?: return
         persistUpsert(job)
     }
 
-    fun complete(id: String, text: String, language: String?) {
+    fun complete(
+        id: String,
+        text: String,
+        language: String?,
+        segments: List<TranscriptSegment> = emptyList(),
+    ) {
         // All paths, including embedded captions, must preserve the input on an empty result.
         check(text.isNotBlank()) { "未辨識到語音，已保留輸入檔案供重試。" }
         // Finished in the foreground ⇒ the user was watching it stream, so treat it as already seen
@@ -182,7 +198,7 @@ class TranscriptionManager(
         val seen = isAppForeground()
         val job = mutate(id) {
             it.copy(status = TranscriptStatus.COMPLETED, progress = 1f, text = text,
-                language = language, seen = seen, error = null)
+                language = language, segments = segments, seen = seen, error = null)
         } ?: return
         persistUpsert(job)
     }
@@ -204,7 +220,7 @@ class TranscriptionManager(
         cancelRequested.add(id)
         synchronized(queue) { queue.remove(id) }
         _jobs.update { list -> list.filterNot { it.id == id } }
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             persistMutex.withLock { store.remove(id) }
             // Only this job's scratch; a running job's downloaded audio is freed by the service.
             deleteInputCopy(id)
@@ -217,7 +233,7 @@ class TranscriptionManager(
         synchronized(queue) { queue.remove(id) }
         cancelRequested.remove(id)
         _jobs.update { list -> list.filterNot { it.id == id } }
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             persistMutex.withLock { store.remove(id) }
             deleteInputCopy(id)
         }
@@ -226,7 +242,7 @@ class TranscriptionManager(
     fun clearAll() {
         synchronized(queue) { queue.clear() }
         _jobs.value = emptyList()
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             persistMutex.withLock { store.clear() }
             clearTempFiles()
         }
@@ -260,10 +276,13 @@ class TranscriptionManager(
      * the cancel's removal reach the store.
      */
     private fun persistUpsert(job: TranscriptJob) {
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             persistMutex.withLock {
                 if (job.id in cancelRequested) return@withLock
                 store.upsert(job)
+                if (job.isTerminal) {
+                    Log.d("Transcription", "stage=store status=${job.status} windows=${job.completedWindows} chars=${job.text.length}")
+                }
             }
         }
     }
