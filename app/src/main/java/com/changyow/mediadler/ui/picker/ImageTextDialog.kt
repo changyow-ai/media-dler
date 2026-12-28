@@ -8,6 +8,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -124,8 +125,8 @@ internal fun ImageTextDialog(
                 text == null -> Text("無法辨識圖片", color = MaterialTheme.colorScheme.error)
                 text.isEmpty() -> Text("未辨識到文字")
                 else -> {
-                    SelectionContainer(Modifier.weight(0.55f, fill = false).verticalScroll(rememberScrollState())) {
-                        Text(text)
+                    Box(Modifier.weight(0.55f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        SelectionContainer { Text(text) }
                     }
                     Button(onClick = {
                         clipboard.setText(AnnotatedString(text))

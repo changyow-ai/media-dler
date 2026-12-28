@@ -59,8 +59,6 @@ internal fun editedPostLabels(original: PostLabels, shortTitle: String, tags: St
     ).also { it.validate() }
 }
 
-private val resourceLink = Regex("""(?:https?://|content://|file://|data:[\w.+-]+/)[^\s]+""", RegexOption.IGNORE_CASE)
-
 internal fun postLabelText(document: PostMarkdownDocument, article: PostMarkdownDocument?): String {
     val text = buildList {
         add(document.text)
@@ -76,7 +74,7 @@ internal fun postLabelText(document: PostMarkdownDocument, article: PostMarkdown
                 for (section in part.sections) if (section is PostMarkdownSection.Paragraph) add(section.text)
             }
         }
-    }.map { it.articleText().replace(resourceLink, "").trim() }.filter(String::isNotEmpty).joinToString("\n\n")
+    }.map { it.postAnalysisText() }.filter(String::isNotEmpty).joinToString("\n\n")
     require(text.isNotEmpty()) { "沒有可用來產生標籤或短標題的文字" }
     return text
 }

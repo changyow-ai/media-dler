@@ -43,7 +43,26 @@ private fun SocialPost.link(platform: String) = PostLink(
 )
 
 @Serializable
-internal data class SharedPost(val link: PostLink, val sharedAt: Long)
+internal data class SharedPost(val link: PostLink, val sharedAt: Long, val excerpt: String = "")
+
+private const val EXCERPT_LIMIT = 1200
+
+private fun SocialPost.digestExcerpt(): String = buildString {
+    fun appendPart(raw: String) {
+        val part = raw.postAnalysisText()
+        if (part.isBlank()) return
+        if (isNotEmpty()) appendLine()
+        append(part.take((EXCERPT_LIMIT - length).coerceAtLeast(0)))
+    }
+    appendPart(text)
+    if (article != null && length < EXCERPT_LIMIT) {
+        appendPart(article.title)
+        for (block in article.blocks) {
+            if (length >= EXCERPT_LIMIT) break
+            if (block is PostArticleBlock.Text) appendPart(block.markdown.unescapePostMarkdown())
+        }
+    }
+}.trimEnd().dropLastWhile(Char::isHighSurrogate)
 
 @Serializable
 internal data class TemporaryPost(val link: PostLink, val expiresAt: Long)
@@ -106,8 +125,11 @@ internal class PostTrackingStore(
         update { state ->
             if (state.enabledSince == null || sharedAt < state.enabledSince) return@update state
             val id = postSourceKey(post.sourceUrl)
-            if (id in state.today) return@update state
-            state.copy(today = state.today + (id to SharedPost(post.link(platform), sharedAt)))
+            val existing = state.today[id]
+            if (existing != null && (existing.excerpt.isNotBlank() || existing.sharedAt > sharedAt)) return@update state
+            val excerpt = post.digestExcerpt()
+            val share = existing?.copy(excerpt = excerpt) ?: SharedPost(post.link(platform), sharedAt, excerpt)
+            state.copy(today = state.today + (id to share))
         }
     }
 

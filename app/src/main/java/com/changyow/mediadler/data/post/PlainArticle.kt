@@ -12,3 +12,7 @@ internal fun String.articleText(): String {
     val text = if ('<' in visible) postHtmlText(visible) else visible
     return text.replace(markdownPrefix, "").replace(markdownEmphasis) { it.groupValues[2] }
 }
+
+private val resourceLink = Regex("""(?:https?://|content://|file://|data:[\w.+-]+/)[^\s]+""", RegexOption.IGNORE_CASE)
+
+internal fun String.postAnalysisText() = articleText().replace(resourceLink, "").trim()

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,8 +32,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.changyow.mediadler.PostMarkdownActivity
+import com.changyow.mediadler.core.model.ApiProfile
+import com.changyow.mediadler.core.model.PostAiConfig
+import com.changyow.mediadler.data.api.ApiClient
 import com.changyow.mediadler.data.post.PostLink
 import com.changyow.mediadler.data.post.PostTrackingStore
 import com.changyow.mediadler.data.post.postSourceKey
@@ -82,11 +88,16 @@ internal fun TrackedPostList(
     list: PostList,
     tracking: PostTrackingStore,
     archives: List<Pair<String, ArchiveLocation>>,
+    generateText: suspend (ApiProfile, PostAiConfig, String, String) -> String = ApiClient::generateText,
 ) {
     val records by tracking.posts.collectAsStateWithLifecycle(initialValue = null, minActiveState = Lifecycle.State.RESUMED)
     val state = records ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val today = remember(state.today) { state.today.entries.sortedByDescending { it.value.sharedAt } }
+    val readable = remember(today) { today.map { it.value }.filter { it.excerpt.isNotBlank() } }
+    var digest by remember(list, state.today) { mutableStateOf(false) }
+    if (digest) DailyDigestDialog(tracking, state.today, readable, generateText) { digest = false }
     val backups = remember(archives) {
         buildMap<String, ArchiveLocation> {
             archives.forEach { (url, location) -> putIfAbsent(postSourceKey(url), location) }
@@ -116,10 +127,21 @@ internal fun TrackedPostList(
                         Text("記錄今日分享", modifier = Modifier.weight(1f))
                         Switch(checked = enabled, onCheckedChange = null)
                     }
+                    Text(
+                        "在手機保留當天的連結和文字節錄，換日或關閉時清除。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                if (enabled && state.today.isEmpty()) item { Text("今天還沒有分享貼文") }
+                if (enabled) item {
+                    when {
+                        today.isEmpty() -> Text("今天還沒有分享貼文")
+                        readable.isEmpty() -> Text("今天的分享沒有可整理的文字")
+                        else -> Button(onClick = { digest = true }) { Text("今日摘要") }
+                    }
+                }
                 val time = DateFormat.getTimeInstance(DateFormat.SHORT)
-                items(state.today.entries.sortedByDescending { it.value.sharedAt }, key = { it.key }) { (id, share) ->
+                items(today, key = { it.key }) { (id, share) ->
                     TrackedPostRow(share.link, time.format(Date(share.sharedAt)), backups[id])
                 }
             } else {
@@ -134,7 +156,7 @@ internal fun TrackedPostList(
 }
 
 @Composable
-private fun TrackedPostRow(post: PostLink, time: String, backup: ArchiveLocation?) {
+internal fun TrackedPostRow(post: PostLink, time: String? = null, backup: ArchiveLocation? = null) {
     val context = LocalContext.current
     Card {
         Row(
@@ -150,7 +172,7 @@ private fun TrackedPostRow(post: PostLink, time: String, backup: ArchiveLocation
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(post.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text("${post.platform} · $time", style = MaterialTheme.typography.bodySmall)
+                Text(listOfNotNull(post.platform, time).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             }
             if (backup != null) {
                 TextButton(onClick = { context.startActivity(backup.intent(context)) }) { Text("開啟備份") }

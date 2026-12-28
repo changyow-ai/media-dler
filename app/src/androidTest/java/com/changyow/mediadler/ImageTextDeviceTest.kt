@@ -10,9 +10,16 @@ import android.graphics.Paint
 import android.media.ExifInterface
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.EditText
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
@@ -111,12 +118,91 @@ class ImageTextDeviceTest {
     }
 
     @Test
-    fun longScreenshotAndScripts() = runBlocking {
-        val long = image(820, 7400) {
-            paint.textSize = 68f
-            repeat(71) { row -> drawText("自由旅行 ${row + 1}", 60f, 88f + row * 102f, paint) }
-            drawText("海上日出", 60f, 7340f, paint)
+    @SdkSuppress(minSdkVersion = 29)
+    fun copyFromLongSharedImage() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
+        val sample = longScreenshot()
+        share(sample) { scenario ->
+            fun SemanticsNode.text() = config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text
+            suspend fun awaitResult(inspect: (SemanticsNode, List<SemanticsNode>) -> Boolean) = withTimeout(30_000) {
+                var ready = false
+                while (!ready) {
+                    scenario.onActivity {
+                        val nodes = visiblePostNodes()
+                        val result = nodes.firstOrNull { it.text()?.contains('\n') == true } ?: return@onActivity
+                        ready = inspect(result, nodes)
+                    }
+                    if (!ready) delay(100)
+                }
+            }
+            lateinit var expected: List<String>
+            awaitResult { result, _ ->
+                expected = checkNotNull(result.text()).lines()
+                true
+            }
+            screenshot("long-initial") { screen ->
+                check(expected.size == 72 && expected.last() == "海上日出") { expected }
+                scenario.onActivity { activity ->
+                    val nodes = visiblePostNodes()
+                    val density = activity.resources.displayMetrics.density
+                    val button = checkNotNull(nodes.firstOrNull { it.text() == "複製文字" }) { "Missing 複製文字" }
+                    val bounds = button.boundsInWindow
+                    check(bounds.height >= 40 * density - 1 && bounds.height >= button.size.height - 1 &&
+                        bounds.width >= button.size.width - 1) { "Clipped 複製文字: $bounds, ${button.size}" }
+                    val image = checkNotNull(nodes.firstOrNull {
+                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("原圖") == true
+                    }) { "Missing 原圖" }.boundsInWindow
+                    val row = IntArray(image.width.toInt())
+                    check((image.top.toInt() until image.bottom.toInt()).any { y ->
+                        screen.getPixels(row, 0, row.size, image.left.toInt(), y, row.size, 1)
+                        row.count { Color.green(it) - Color.red(it) > 40 } > row.size / 5
+                    }) { "Missing OCR outlines in $image" }
+                    report("原圖 $image，複製文字 $bounds")
+                }
+            }
+            fun viewport(result: SemanticsNode) = generateSequence(result) { it.parent }
+                .first { it.config.contains(SemanticsActions.ScrollBy) }
+            awaitResult { result, _ ->
+                val scroll = viewport(result)
+                val distance = scroll.config[SemanticsProperties.VerticalScrollAxisRange].maxValue()
+                check(distance > 0)
+                check(scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f, distance))
+                true
+            }
+            awaitResult { result, nodes ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                check(result.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts))
+                val layout = layouts.single()
+                val line = layout.lineCount - 1
+                val top = result.positionInWindow.y + layout.getLineTop(line)
+                val bottom = result.positionInWindow.y + layout.getLineBottom(line)
+                val visible = viewport(result).boundsInWindow
+                val button = nodes.first { it.text() == "複製文字" }.boundsInWindow
+                if (top < visible.top - 1 || bottom > visible.bottom + 1 || bottom > button.top) return@awaitResult false
+                check(layout.layoutInput.text.text.substring(layout.getLineStart(line)) == expected.last())
+                report("末行 海上日出 $top–$bottom，文字區 $visible")
+                true
+            }
+            copy("long-scrolled", expected)
+            scenario.onActivity { activity ->
+                val field = EditText(activity).apply {
+                    showSoftInputOnFocus = false
+                    setBackgroundColor(Color.WHITE)
+                }
+                activity.setContentView(field)
+                check(field.requestFocus())
+                check(field.onTextContextMenuItem(android.R.id.paste))
+                check(field.text.toString().lines() == expected)
+            }
+            screenshot("long-paste")
+            report("已貼上 ${expected.size} 行，末行 ${expected.last()}")
         }
+        sample.recycle()
+    }
+
+    @Test
+    fun longScreenshotAndScripts() = runBlocking {
+        val long = longScreenshot()
         val lines = recognizeImageText(long)
         report("長圖 ${lines.size} 行，末行 ${lines.lastOrNull()}")
         check(lines.size == 72 && lines.last().text == "海上日出" && lines.last().bounds.contains(190, 7310)) {
@@ -135,13 +221,23 @@ class ImageTextDeviceTest {
         }
     }
 
+    private fun longScreenshot() = image(820, 7400) {
+        paint.textSize = 68f
+        repeat(71) { row -> drawText("自由旅行 ${row + 1}", 60f, 88f + row * 102f, paint) }
+        drawText("海上日出", 60f, 7340f, paint)
+    }
+
     private fun image(width: Int, height: Int, draw: Canvas.() -> Unit): Bitmap =
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.WHITE)
             Canvas(this).draw()
         }
 
-    private suspend fun share(image: Bitmap, rotated: Boolean = false, verify: suspend () -> Unit) {
+    private suspend fun share(
+        image: Bitmap,
+        rotated: Boolean = false,
+        verify: suspend (ActivityScenario<ShareReceiverActivity>) -> Unit,
+    ) {
         val directory = File(context.cacheDir, "post-shares").apply { mkdirs() }
         val file = Files.createTempFile(directory.toPath(), "ocr-", if (rotated) ".jpg" else ".png").toFile()
         try {
@@ -157,7 +253,7 @@ class ImageTextDeviceTest {
                 .setType(if (rotated) "image/jpeg" else "image/png").putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             check(intent.resolveActivity(context.packageManager)?.className == ShareReceiverActivity::class.java.name)
-            ActivityScenario.launch<ShareReceiverActivity>(intent).use { verify() }
+            ActivityScenario.launch<ShareReceiverActivity>(intent).use { verify(it) }
         } finally {
             file.delete()
         }
@@ -186,11 +282,15 @@ class ImageTextDeviceTest {
         it.text?.toString() == label || it.contentDescription?.toString() == label
     }
 
-    private suspend fun screenshot(name: String) {
+    private suspend fun screenshot(name: String, inspect: (Bitmap) -> Unit = {}) {
         delay(350)
         val screen = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         File(context.cacheDir, "ocr-$name.png").outputStream().use { check(screen.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        screen.recycle()
+        try {
+            inspect(screen)
+        } finally {
+            screen.recycle()
+        }
     }
 
     private fun report(message: String) {
