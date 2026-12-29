@@ -212,8 +212,10 @@ class YtDlpDownloader(
             } else AdCleanupResult(produced, 0, 0.0)
             cleaned.useForPublication(produced, { publisher.hasPublicationRecord(processId) }) { file ->
                 val selection = request.selection
+                if (file.extension.equals("mp4", ignoreCase = true) && xVideoUri(plan.resource.url) != null) {
+                    engine.requirePostVideo(file, remuxIfNeeded = true)
+                }
                 if (selection is FormatSelection.PostVideo) {
-                    if (xVideoUri(request.item.sourceUrl) != null) engine.requirePostVideo(file, remuxIfNeeded = true)
                     engine.capVideoResolution(file, selection.quality) {
                         reportProgress(DownloadProgress(DownloadPhase.PROCESSING, detail = "正在調整影片畫質"))
                     }

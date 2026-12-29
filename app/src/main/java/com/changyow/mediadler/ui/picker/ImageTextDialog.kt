@@ -59,12 +59,18 @@ internal fun PostImageTextButton(media: PostMedia, name: String, enabled: Boolea
     if (open) ImageTextDialog(Uri.parse(media.url), "$name 取字", media.headers) { open = false }
 }
 
-internal suspend fun Context.loadTextImage(uri: Uri, headers: Map<String, String>): ImageResult {
+internal suspend fun Context.loadPostImage(
+    uri: Uri,
+    headers: Map<String, String>,
+    width: Int = 2048,
+    height: Int = 8192,
+    precision: Precision = Precision.INEXACT,
+): ImageResult {
     val request = ImageRequest.Builder(this)
         .data(uri)
-        .size(2048, 8192)
+        .size(width, height)
         .scale(Scale.FIT)
-        .precision(Precision.INEXACT)
+        .precision(precision)
         .allowHardware(false)
         .memoryCachePolicy(CachePolicy.DISABLED)
         .apply { headers.forEach { (key, value) -> setHeader(key, value) } }
@@ -90,7 +96,7 @@ internal fun ImageTextDialog(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val image by produceState<ImageResult?>(null, uri, headers) {
-        value = context.loadTextImage(uri, headers)
+        value = context.loadPostImage(uri, headers)
     }
     val bitmap = (image?.drawable as? BitmapDrawable)?.bitmap
     val result by produceState<Result<List<ImageTextLine>>?>(null, bitmap) {

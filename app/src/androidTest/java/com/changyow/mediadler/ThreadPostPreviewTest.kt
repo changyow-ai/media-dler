@@ -1,17 +1,29 @@
 package com.changyow.mediadler
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.net.Uri
 import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import androidx.core.content.IntentCompat
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.post.PostArticle
 import com.changyow.mediadler.data.post.PostArticleBlock
+import com.changyow.mediadler.data.post.PostEntry
 import com.changyow.mediadler.data.post.PostMedia
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
@@ -22,6 +34,10 @@ import com.changyow.mediadler.data.post.selectedAttachments
 import com.changyow.mediadler.data.post.threadPost
 import com.changyow.mediadler.ui.picker.SocialPostShareSheet
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -100,6 +116,102 @@ class ThreadPostPreviewTest {
             captureCollection("thread-preview-selection")
             find("儲存貼文", click = true)
             assertEquals(listOf(false, true, true), withTimeout(5_000L) { saved.await() })
+        }
+    }
+
+    @Test @OptIn(ExperimentalCoilApi::class)
+    fun longImageSharesOnlyTheSelectedPicturesAndOriginalThread() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val cache = checkNotNull(context.imageLoader.diskCache)
+        val colors = listOf(Color.rgb(24, 147, 159), Color.MAGENTA, Color.rgb(243, 149, 62))
+        val photos = colors.map { PostMedia("https://example.org/${UUID.randomUUID()}.png", PostMediaKind.IMAGE) }
+        val source = "https://www.threads.com/@paper.colors/post/"
+        val post = threadPost(listOf(
+            PostEntry("101", source + "First", "第一張色票。\n雨後的湖水綠。", "@paper.colors",
+                "2026-01-01T06:26:00Z", media = photos.take(2)),
+            PostEntry("102", source + "Second", "第二張色票。\n午後的橘子汽水。", "@paper.colors",
+                "2026-01-01T06:31:00Z", replyTo = "101", media = photos.takeLast(1)),
+            PostEntry("103", source + "Last", "試印筆記\n\n先印湖水綠。\n等紙乾了，\n再印橘色。\n最後一行也要保留。", "@paper.colors",
+                replyTo = "102"),
+        ))
+        val outgoing = LinkedBlockingQueue<Intent>()
+        val folder = File(context.cacheDir, "post-shares").apply { mkdirs() }
+        val saved = File.createTempFile("export-", ".png", folder)
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action == Intent.ACTION_CREATE_DOCUMENT) {
+                    assertEquals("image/png", intent.type)
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.post-share", saved)
+                    return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+                }
+                if (intent.action != Intent.ACTION_CHOOSER) return null
+                outgoing.add(intent)
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        suspend fun share(label: String): Bitmap {
+            clickPostNode("更多操作")
+            clickPostNode("串文轉長圖")
+            postNode("看全圖")
+            captureCollection("thread-long-$label")
+            clickPostNode("看全圖")
+            postNode("閱讀大小")
+            captureCollection("thread-long-$label-fit")
+            clickPostNode("分享長圖")
+            val chooser = checkNotNull(outgoing.poll(10, TimeUnit.SECONDS))
+            val send = checkNotNull(IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java))
+            assertEquals(Intent.ACTION_SEND, send.action)
+            assertEquals("image/png", send.type)
+            check(send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            check(send.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION == 0 && !send.hasExtra(Intent.EXTRA_TEXT))
+            val uri = checkNotNull(IntentCompat.getParcelableExtra(send, Intent.EXTRA_STREAM, Uri::class.java))
+            val clip = checkNotNull(send.clipData)
+            assertEquals(1, clip.itemCount)
+            assertEquals(uri, clip.getItemAt(0).uri)
+            val bytes = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
+            if (label == "first") {
+                clickPostNode("儲存長圖")
+                withTimeout(8_000) { while (saved.length() != bytes.size.toLong()) delay(100) }
+                check(saved.readBytes().contentEquals(bytes))
+            }
+            if (InstrumentationRegistry.getArguments().getString("collectionScreenshots") == "true") {
+                File(context.filesDir, "collection-thread-long-$label-output.png").writeBytes(bytes)
+            }
+            val options = BitmapFactory.Options()
+            val result = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
+            assertEquals("image/png", options.outMimeType)
+            return result
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            photos.forEachIndexed { index, photo ->
+                val image = Bitmap.createBitmap(720, 860, Bitmap.Config.ARGB_8888).apply { eraseColor(colors[index]) }
+                val editor = checkNotNull(cache.openEditor(photo.url))
+                editor.data.toFile().outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                editor.commit()
+                image.recycle()
+            }
+            preview("Threads", post) {
+                find("主貼 · 圖片 2", ToggleableState.On, click = true)
+                find("主貼 · 圖片 2", ToggleableState.Off)
+                val first = share("first")
+                val bands = (0 until first.height step 8).map { first.getPixel(first.width / 2, it) }
+                assertEquals(listOf(colors.first(), colors.last()), bands.filter { it in colors }.distinct())
+                clickPostNode("關閉")
+                find(source + "Last")
+                clickPostNode("加入備註")
+                enterPostText("私人備註，請勿公開")
+                val last = share("last")
+                check(first.sameAs(last)) { "Changing the scroll position or private note changed the shared image" }
+                first.recycle()
+                last.recycle()
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            saved.delete()
+            photos.forEach { cache.remove(it.url) }
         }
     }
 

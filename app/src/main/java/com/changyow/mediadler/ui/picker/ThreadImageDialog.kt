@@ -1,0 +1,157 @@
+package com.changyow.mediadler.ui.picker
+
+import android.content.ActivityNotFoundException
+import android.provider.DocumentsContract
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.sharePostFile
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun ThreadImageDialog(platform: String, post: SocialPost?, excluded: IntArray, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var pending by rememberSaveable { mutableStateOf<File?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val source = pending
+        pending = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        checkNotNull(source)
+        scope.launch {
+            saving = true
+            var complete = false
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: throw IOException()
+                    output.use { target -> source.inputStream().use { it.copyTo(target) } }
+                    complete = true
+                }
+                "已儲存長圖"
+            } catch (_: IOException) {
+                "無法儲存長圖，請確認儲存空間後再試"
+            } catch (_: SecurityException) {
+                "沒有權限寫入這個位置"
+            } finally {
+                saving = false
+                if (!complete) withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+    if (post == null || post.entries.size < 2) return
+    var attempt by remember { mutableIntStateOf(0) }
+    val result by produceState<Result<ThreadImage>?>(null, post, excluded, attempt) {
+        value = null
+        value = try {
+            Result.success(context.createThreadImage(platform, post, excluded))
+        } catch (failure: IOException) {
+            Result.failure(failure)
+        }
+    }
+    val image = result?.getOrNull()
+    val close = { if (!saving) onClose() }
+    PickerDialog(close) {
+        Column(Modifier.padding(start = 20.dp, top = 16.dp, end = 12.dp, bottom = 12.dp)) {
+            PickerHeader("長圖預覽", image?.let { "PNG · ${it.width} × ${it.height}" }, close)
+        }
+        if (image == null) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (result == null) {
+                    Text("正在產生長圖…")
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    Text(checkNotNull(result?.exceptionOrNull()?.message), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { attempt++ }) { Text("重試") }
+                }
+            }
+        } else {
+            var full by remember { mutableStateOf(false) }
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val width = if (full) minOf(maxWidth, maxHeight * (image.width.toFloat() / image.height)) else maxWidth
+                Column(Modifier.width(width).verticalScroll(rememberScrollState())) {
+                    image.tiles.forEachIndexed { index, tile ->
+                        Image(
+                            tile.asImageBitmap(),
+                            if (index == 0) "$platform 串文長圖，共 ${post.entries.size} 則" else null,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(tile.width.toFloat() / tile.height),
+                            contentScale = ContentScale.FillBounds,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { full = !full }, modifier = Modifier.weight(1f)) {
+                    Text(if (full) "閱讀大小" else "看全圖")
+                }
+                IconButton(onClick = {
+                    pending = image.file
+                    save.launch(image.file.name)
+                }, enabled = !saving) {
+                    Icon(Icons.Outlined.Download, contentDescription = "儲存長圖")
+                }
+                Button(onClick = {
+                    try {
+                        context.sharePostFile(image.file, "image/png", "分享長圖")
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, "找不到能分享圖片的應用程式", Toast.LENGTH_SHORT).show()
+                    }
+                }, enabled = !saving) {
+                    Icon(Icons.Outlined.Share, contentDescription = null)
+                    Text("分享長圖", Modifier.padding(start = 8.dp))
+                }
+            }
+        }
+    }
+}

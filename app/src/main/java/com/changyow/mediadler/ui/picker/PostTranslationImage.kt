@@ -40,7 +40,7 @@ internal data class TranslationImage(
 
 internal suspend fun Context.readTranslationImage(source: PostReadingImage, firstId: Int): TranslationImage {
     val media = source.media
-    val drawable = postHttpsUri(media.url)?.let { loadTextImage(Uri.parse(media.url), media.headers).drawable }
+    val drawable = postHttpsUri(media.url)?.let { loadPostImage(Uri.parse(media.url), media.headers).drawable }
     val image = (drawable as? BitmapDrawable)?.bitmap
         ?: return TranslationImage(null, emptyList(), emptyList(), "無法讀取圖片")
     val lines = image.readImageLines().getOrNull()

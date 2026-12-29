@@ -118,8 +118,10 @@ internal fun SocialPost.selectedAttachments(selection: String?): List<Boolean> {
     return choices.map(Char::isUpperCase)
 }
 
-internal fun SocialPost.withMediaSelection(selection: String?): SocialPost {
-    val selected = selectedAttachments(selection)
+internal fun SocialPost.withMediaSelection(selection: String?): SocialPost =
+    withSelectedAttachments(selectedAttachments(selection))
+
+internal fun SocialPost.withSelectedAttachments(selected: List<Boolean>): SocialPost {
     if (entries.isNotEmpty()) {
         var index = 0
         return threadPost(entries.map { entry ->

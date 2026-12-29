@@ -51,6 +51,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -133,6 +134,7 @@ internal fun SocialPostShareSheet(
     val tasks by container.downloadQueue.tasks.collectAsStateWithLifecycle()
     val settings by container.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val post = result?.getOrNull()
+    var longImage by rememberSaveable { mutableStateOf(false) }
     var reading by remember(post) { mutableStateOf<ReadingAction?>(null) }
     val profile = settings.postProfile
     val sources = remember(post, sharedUrl) { setOfNotNull(sharedUrl, post?.sourceUrl) }
@@ -158,6 +160,10 @@ internal fun SocialPostShareSheet(
     }
 
     RequestNotificationPermission()
+
+    if (longImage) {
+        ThreadImageDialog(platform, post, excluded) { longImage = false }
+    }
 
     playing?.let { video ->
         MediaPreviewDialog(Uri.parse(video.outputUri), video.title, isVideo = true,
@@ -349,7 +355,12 @@ internal fun SocialPostShareSheet(
                     TextButton(onClick = { showNote = true }, enabled = !busy) { Text("加入備註") }
                 }
                 if (!busy) {
+                    val focus = LocalFocusManager.current
                     LibraryMenu("更多操作", buildList {
+                        if (post.entries.size > 1) add("串文轉長圖" to {
+                            focus.clearFocus()
+                            longImage = true
+                        })
                         PostLifetime.entries.forEach { lifetime ->
                             add(lifetime.label to {
                                 submit(PostAction.SAVE_LATER) { onSaveLater(post, lifetime) }

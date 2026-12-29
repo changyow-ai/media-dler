@@ -1,6 +1,5 @@
 package com.changyow.mediadler
 
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -50,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import com.changyow.mediadler.data.post.POST_ARTICLE_MARKDOWN_NAME
 import com.changyow.mediadler.data.post.PostMarkdownDocument
 import com.changyow.mediadler.data.post.PostMediaHit
@@ -71,7 +69,6 @@ import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -393,15 +390,15 @@ open class PostMarkdownActivity : ComponentActivity() {
             scope.launch {
                 sharing = true
                 val success = try {
-                    val file = withContext(Dispatchers.IO) { stageShareFile(name, asZip) { write(it, includeNotes) } }
-                    val uri = FileProvider.getUriForFile(this@PostMarkdownActivity, "$packageName.post-share", file)
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = if (asZip) "application/zip" else "text/markdown"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        clipData = ClipData.newRawUri(file.name, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val (extension, mimeType, title) = if (asZip) {
+                        Triple("zip", "application/zip", "分享貼文存檔")
+                    } else {
+                        Triple("md", "text/markdown", "分享 Markdown")
                     }
-                    startActivity(Intent.createChooser(send, if (asZip) "分享貼文存檔" else "分享 Markdown"))
+                    val file = withContext(Dispatchers.IO) {
+                        stagePostShare(name, extension) { write(it, includeNotes) }
+                    }
+                    sharePostFile(file, mimeType, title)
                     true
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -445,25 +442,6 @@ open class PostMarkdownActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun stageShareFile(name: String, asZip: Boolean, write: suspend (OutputStream) -> Unit): File {
-        val root = File(cacheDir, "post-shares")
-        check(root.mkdirs() || root.isDirectory) { "無法建立分享資料夾" }
-        val staleBefore = System.currentTimeMillis() - SHARE_CACHE_AGE_MS
-        root.listFiles().orEmpty().filter { it.name.startsWith("share-") && it.lastModified() < staleBefore }
-            .forEach(File::deleteRecursively)
-        val directory = Files.createTempDirectory(root.toPath(), "share-").toFile()
-        val extension = if (asZip) "zip" else "md"
-        val destination = File(directory, "${safeShareName(name)}.$extension")
-        var complete = false
-        try {
-            destination.outputStream().buffered().use { write(it) }
-            complete = true
-            return destination
-        } finally {
-            if (!complete) directory.deleteRecursively()
-        }
-    }
-
     private suspend fun copyExternalForShare(
         markdown: Uri,
         post: ExternalPost,
@@ -478,9 +456,6 @@ open class PostMarkdownActivity : ComponentActivity() {
             }
         }
     }
-
-    private fun safeShareName(name: String): String =
-        name.replace(UNSAFE_SHARE_FILENAME, "_").trim().take(80).ifBlank { "貼文備份" }
 
     private suspend fun InputStream.copyForShare(output: OutputStream) {
         val context = currentCoroutineContext()
@@ -539,8 +514,6 @@ open class PostMarkdownActivity : ComponentActivity() {
         private const val MATCH_SECTION = "matchSection"
         private const val MATCH_ARTICLE = "matchArticle"
         private const val MATCH_START = "matchStart"
-        private const val SHARE_CACHE_AGE_MS = 24 * 60 * 60 * 1000L
-        private val UNSAFE_SHARE_FILENAME = Regex("""[\\/:*?\"<>|\p{Cc}]""")
         private val SHARE_VIDEO_NAME = Regex("""video-[0-9]{2,}\.mp4""")
         private val MARKDOWN_TYPES = setOf("text/markdown", "text/x-markdown")
 
