@@ -17,6 +17,7 @@ import androidx.core.graphics.withSave
 import androidx.core.graphics.withTranslation
 import coil.size.Precision
 import com.changyow.mediadler.data.post.PostArticleBlock
+import com.changyow.mediadler.data.post.PostEntry
 import com.changyow.mediadler.data.post.PostMedia
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
@@ -46,12 +47,52 @@ private const val TILE_HEIGHT = 3072
 
 internal data class ThreadImage(val file: File, val width: Int, val height: Int, val tiles: List<Bitmap>)
 
+internal class ThreadImageContent(post: SocialPost, excluded: IntArray) {
+    val selected = post.withSelectedAttachments(post.media.indices.map { it !in excluded })
+    private val segments = mutableListOf<PostParagraph>()
+    val paragraphs: List<PostParagraph> get() = segments
+    val entries = selected.entries.mapIndexed { index, entry -> Entry(index, entry) }
+
+    inner class Entry(private val index: Int, val source: PostEntry) {
+        val body = text(source.text)
+        val quote = source.quote?.let { text(it.text) }
+        val title = source.article?.let { text(it.title, isTitle = true) }
+        val articleText = source.article?.blocks?.mapNotNull { block ->
+            if (block is PostArticleBlock.Text) text(block.markdown.articleText().unescapePostMarkdown()) else null
+        }
+
+        private fun text(value: String, isTitle: Boolean = false): Text {
+            val ranges = value.translationRanges()
+            val firstId = segments.size + 1
+            ranges.forEachIndexed { offset, range ->
+                segments.add(PostParagraph(firstId + offset, value.substring(range), isTitle, index))
+            }
+            return Text(value, firstId, ranges)
+        }
+    }
+
+    class Text(private val original: String, private val firstId: Int, private val ranges: List<IntRange>) {
+        fun display(translations: Map<Int, String>?): String {
+            if (translations == null) return original
+            return buildString {
+                var start = 0
+                ranges.forEachIndexed { offset, range ->
+                    append(original, start, range.first)
+                    append(translations.getValue(firstId + offset))
+                    start = range.last + 1
+                }
+                append(original, start, original.length)
+            }
+        }
+    }
+}
+
 internal suspend fun Context.createThreadImage(
     platform: String,
-    post: SocialPost,
-    excluded: IntArray,
+    content: ThreadImageContent,
+    translations: Map<Int, String>?,
 ): ThreadImage = withContext(Dispatchers.IO) {
-    val selected = post.withSelectedAttachments(post.media.indices.map { it !in excluded })
+    val selected = content.selected
     val imageCount = selected.media.count { it.kind == PostMediaKind.IMAGE }
     val imageWidth = minOf(RIGHT - LEFT, sqrt(MAX_PIXELS / (2.0 * imageCount.coerceAtLeast(1))).toInt())
     val ink = 0xff17201d.toInt()
@@ -117,30 +158,32 @@ internal suspend fun Context.createThreadImage(
     ) + 34
     val divider = y.toFloat()
     selected.interruptionLabel?.let { paragraph(it, 40, 0xffb3261e.toInt()) }
-    for ((index, entry) in selected.entries.withIndex()) {
+    for ((index, item) in content.entries.withIndex()) {
         ensureActive()
+        val entry = item.source
         y += if (index == 0) 52 else 90
         nodes += y + 29
         val date = entry.publishedAt?.postDateLabel()
         val byline = text(entry.author ?: postEntryLabel(index), 48, bold = true, right = if (date == null) RIGHT else 668)
         val time = if (date == null) 0 else text(date, 34, muted, left = 676, align = Layout.Alignment.ALIGN_OPPOSITE)
         y += maxOf(byline, time)
-        paragraph(entry.text)
+        paragraph(item.body.display(translations))
         entry.quote?.let { quote ->
             val start = y + 24
             paragraph(listOfNotNull("引用", quote.author, quote.publishedAt?.postDateLabel()).joinToString(" · "),
                 38, teal, true, LEFT + 32)
-            paragraph(quote.text, 44, left = LEFT + 32)
+            paragraph(checkNotNull(item.quote).display(translations), 44, left = LEFT + 32)
             quote.sourceUrl?.let { paragraph(it, 34, muted, left = LEFT + 32) }
             val end = y
             layers += { drawRect(LEFT.toFloat(), start.toFloat(), LEFT + 6f, end.toFloat(), Paint().apply { color = teal }) }
         }
-        for (item in entry.media) image(item, index)
+        for (media in entry.media) image(media, index)
         entry.article?.let { article ->
-            paragraph(article.title, 52, bold = true)
+            paragraph(checkNotNull(item.title).display(translations), 52, bold = true)
+            val blocks = checkNotNull(item.articleText).iterator()
             val inline = entry.articleMedia.iterator()
             for (block in article.blocks) when (block) {
-                is PostArticleBlock.Text -> paragraph(block.markdown.articleText().unescapePostMarkdown())
+                is PostArticleBlock.Text -> paragraph(blocks.next().display(translations))
                 is PostArticleBlock.Media -> image(inline.next(), index)
             }
             if (article.sourceUrl != entry.sourceUrl) paragraph(article.sourceUrl, 34, muted)
@@ -169,7 +212,8 @@ internal suspend fun Context.createThreadImage(
     }
     layers.clear()
     val file = try {
-        stagePostShare("${platform}串文", "png") { stream ->
+        val name = if (translations == null) "${platform}串文" else "${platform}串文-繁中"
+        stagePostShare(name, "png") { stream ->
             if (!output.compress(Bitmap.CompressFormat.PNG, 100, stream)) throw IOException("PNG encoding failed")
             ensureActive()
         }

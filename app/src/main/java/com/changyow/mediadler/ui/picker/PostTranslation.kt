@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 
 private const val BATCH_CHARS = 1800
 private const val BATCH_PARAGRAPHS = 40
+private val translationLine = Regex("""[^\r\n]+""")
 
 internal sealed interface PostReadingItem {
     val entryIndex: Int?
@@ -30,22 +31,33 @@ internal data class PostReadingImage(val media: PostMedia, override val entryInd
 
 internal fun SocialPost.readingParagraphs(): List<PostParagraph> = readingItems().filterIsInstance<PostParagraph>()
 
+internal fun String.translationRanges(): List<IntRange> {
+    val ranges = mutableListOf<IntRange>()
+    for (line in translationLine.findAll(this)) {
+        var start = line.range.first
+        val limit = line.range.last + 1
+        while (start < limit) {
+            var end = minOf(limit, start + BATCH_CHARS)
+            if (end < limit) {
+                val boundary = (end - 1 downTo start + BATCH_CHARS / 2).firstOrNull { this[it] in " 。！？.!?…" }
+                if (boundary != null) end = boundary + 1
+                else if (this[end - 1].isHighSurrogate()) end--
+            }
+            var last = end - 1
+            while (start <= last && this[start].isWhitespace()) start++
+            while (last >= start && this[last].isWhitespace()) last--
+            if (start <= last) ranges.add(start..last)
+            start = end
+        }
+    }
+    return ranges
+}
+
 internal fun SocialPost.readingItems(): List<PostReadingItem> = buildList {
     var paragraphId = 0
     fun appendText(source: String, entryIndex: Int?, isTitle: Boolean = false) {
-        for (line in source.lineSequence()) {
-            var start = 0
-            while (start < line.length) {
-                var end = minOf(line.length, start + BATCH_CHARS)
-                if (end < line.length) {
-                    val boundary = (end - 1 downTo start + BATCH_CHARS / 2).firstOrNull { line[it] in " 。！？.!?…" }
-                    if (boundary != null) end = boundary + 1
-                    else if (line[end - 1].isHighSurrogate()) end--
-                }
-                val text = line.substring(start, end).trim()
-                if (text.isNotEmpty()) add(PostParagraph(++paragraphId, text, isTitle, entryIndex))
-                start = end
-            }
+        for (range in source.translationRanges()) {
+            add(PostParagraph(++paragraphId, source.substring(range), isTitle, entryIndex))
         }
     }
     fun appendImage(media: PostMedia, index: Int?) {

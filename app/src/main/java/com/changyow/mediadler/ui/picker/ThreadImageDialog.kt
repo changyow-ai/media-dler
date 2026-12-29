@@ -19,17 +19,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -42,6 +48,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.changyow.mediadler.core.model.ApiProfile
+import com.changyow.mediadler.core.model.PostAiConfig
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.sharePostFile
 import java.io.File
@@ -52,7 +60,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ThreadImageDialog(platform: String, post: SocialPost?, excluded: IntArray, onClose: () -> Unit) {
+internal fun ThreadImageDialog(
+    platform: String,
+    post: SocialPost?,
+    excluded: IntArray,
+    profile: ApiProfile?,
+    config: PostAiConfig,
+    generate: suspend (ApiProfile, PostAiConfig, String, String) -> String,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -86,25 +102,64 @@ internal fun ThreadImageDialog(platform: String, post: SocialPost?, excluded: In
         }
     }
     if (post == null || post.entries.size < 2) return
-    var attempt by remember { mutableIntStateOf(0) }
-    val result by produceState<Result<ThreadImage>?>(null, post, excluded, attempt) {
-        value = null
-        value = try {
-            Result.success(context.createThreadImage(platform, post, excluded))
-        } catch (failure: IOException) {
-            Result.failure(failure)
-        }
-    }
-    val image = result?.getOrNull()
+    val content = produceState<ThreadImageContent?>(null, post, excluded) {
+        value = withContext(Dispatchers.Default) { ThreadImageContent(post, excluded) }
+    }.value
+    val paragraphCount = content?.paragraphs?.size ?: 0
+    val translations = remember(content, profile, config) { mutableStateMapOf<Int, String>() }
+    var showTranslation by remember(content, profile, config) { mutableStateOf(false) }
+    var confirm by remember(content, profile, config) { mutableStateOf(false) }
     val close = { if (!saving) onClose() }
     PickerDialog(close) {
+        val translated = showTranslation
+        var attempt by remember { mutableIntStateOf(0) }
+        var result by remember(content, translated, attempt) { mutableStateOf<Result<ThreadImage>?>(null) }
+        LaunchedEffect(content, translated, attempt) {
+            if (content == null) return@LaunchedEffect
+            result = try {
+                val text = if (translated) {
+                    val selected = checkNotNull(profile)
+                    translatePost(content.paragraphs, translations) { input, instructions ->
+                        generate(selected, config, input, instructions)
+                    }
+                    translations.toMap()
+                } else null
+                Result.success(context.createThreadImage(platform, content, text))
+            } catch (failure: IOException) {
+                Result.failure(failure)
+            }
+        }
+        val image = result?.getOrNull()
         Column(Modifier.padding(start = 20.dp, top = 16.dp, end = 12.dp, bottom = 12.dp)) {
             PickerHeader("長圖預覽", image?.let { "PNG · ${it.width} × ${it.height}" }, close)
+            if (paragraphCount > 0) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp)) {
+                    SegmentedButton(
+                        selected = !translated,
+                        onClick = { showTranslation = false },
+                        enabled = !saving,
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    ) { Text("原文") }
+                    SegmentedButton(
+                        selected = translated,
+                        onClick = {
+                            if (!translated) {
+                                if (translations.size == paragraphCount) showTranslation = true
+                                else confirm = true
+                            }
+                        },
+                        enabled = !saving,
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    ) { Text("繁中") }
+                }
+            }
         }
         if (image == null) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (result == null) {
-                    Text("正在產生長圖…")
+                    if (translated && translations.size < paragraphCount) {
+                        Text("正在翻譯 ${translations.size} / $paragraphCount 段…")
+                    } else Text("正在產生長圖…")
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else {
                     Text(checkNotNull(result?.exceptionOrNull()?.message), color = MaterialTheme.colorScheme.error)
@@ -153,5 +208,29 @@ internal fun ThreadImageDialog(platform: String, post: SocialPost?, excluded: In
                 }
             }
         }
+    }
+    if (confirm) {
+        val dismiss = { confirm = false }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("翻譯串文長圖") },
+            text = {
+                if (profile == null) {
+                    Text("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。")
+                } else {
+                    Text("將串文、引用和文章的文字傳送到 ${profile.name}（${config.model}），可能產生費用。圖片和個人備註不會送出。")
+                }
+            },
+            confirmButton = {
+                if (profile == null) TextButton(onClick = dismiss) { Text("關閉") }
+                else TextButton(onClick = {
+                    confirm = false
+                    showTranslation = true
+                }) { Text("送出") }
+            },
+            dismissButton = {
+                if (profile != null) TextButton(onClick = dismiss) { Text("取消") }
+            },
+        )
     }
 }

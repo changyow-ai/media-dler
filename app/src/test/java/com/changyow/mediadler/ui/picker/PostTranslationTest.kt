@@ -26,6 +26,20 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 
 class PostTranslationTest {
+    @Test fun longImageKeepsSpacesAndBlankLinesAcrossTranslationBatches() {
+        val sentence = "A".repeat(1795) + "New York"
+        val body = "$sentence\n\n${"海".repeat(1801)}"
+        val post = threadPost(listOf(
+            PostEntry("1", "https://x.com/i/status/1", body),
+            PostEntry("2", "https://x.com/i/status/2", "New York"),
+        ))
+        val content = ThreadImageContent(post, intArrayOf())
+        val translations = mapOf(1 to "到達 New", 2 to "York", 3 to "海", 4 to "邊", 5 to "紐約")
+        assertEquals(body, content.entries.first().body.display(null))
+        assertEquals("到達 New York\n\n海邊", content.entries.first().body.display(translations))
+        assertEquals("紐約", content.entries.last().body.display(translations))
+    }
+
     @Test fun repeatedImagesKeepTheirEntryAndArticlePositionsWithoutRenumberingText() {
         val image = PostMedia("same", PostMediaKind.IMAGE)
         val video = PostMedia("clip", PostMediaKind.VIDEO)

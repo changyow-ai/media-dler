@@ -162,7 +162,7 @@ internal fun SocialPostShareSheet(
     RequestNotificationPermission()
 
     if (longImage) {
-        ThreadImageDialog(platform, post, excluded) { longImage = false }
+        ThreadImageDialog(platform, post, excluded, profile, settings.postAi, generateText) { longImage = false }
     }
 
     playing?.let { video ->

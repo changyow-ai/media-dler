@@ -20,12 +20,16 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
+import com.changyow.mediadler.core.model.ApiProfile
+import com.changyow.mediadler.core.model.ApiProvider
+import com.changyow.mediadler.core.model.PostAiConfig
 import com.changyow.mediadler.core.model.VideoQuality
 import com.changyow.mediadler.data.post.PostArticle
 import com.changyow.mediadler.data.post.PostArticleBlock
 import com.changyow.mediadler.data.post.PostEntry
 import com.changyow.mediadler.data.post.PostMedia
 import com.changyow.mediadler.data.post.PostMediaKind
+import com.changyow.mediadler.data.post.PostQuote
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.parseThreadsPost
 import com.changyow.mediadler.data.post.parseXPost
@@ -36,10 +40,13 @@ import com.changyow.mediadler.ui.picker.SocialPostShareSheet
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -120,23 +127,33 @@ class ThreadPostPreviewTest {
     }
 
     @Test @OptIn(ExperimentalCoilApi::class)
-    fun longImageSharesOnlyTheSelectedPicturesAndOriginalThread() = runBlocking<Unit> {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
+    fun longImageSharesSelectedPicturesWithOriginalOrTranslatedText() = runBlocking<Unit> {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("disposablePostFixture") == "true")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val settings = context.appContainer.settingsRepository
+        val original = settings.settings.first()
+        check(original.postProfile == null)
+        val profile = ApiProfile("long-image", "長圖測試", ApiProvider.OPENAI, "https://example.invalid", "fixture")
+        val config = PostAiConfig(profile.id, "fixture-model", "medium")
+        val requests = CopyOnWriteArrayList<String>()
         val cache = checkNotNull(context.imageLoader.diskCache)
         val colors = listOf(Color.rgb(24, 147, 159), Color.MAGENTA, Color.rgb(243, 149, 62))
         val photos = colors.map { PostMedia("https://example.org/${UUID.randomUUID()}.png", PostMediaKind.IMAGE) }
         val source = "https://www.threads.com/@paper.colors/post/"
         val post = threadPost(listOf(
-            PostEntry("101", source + "First", "第一張色票。\n雨後的湖水綠。", "@paper.colors",
+            PostEntry("101", source + "First", "First swatch.\nLet it dry.", "@paper.colors",
                 "2026-01-01T06:26:00Z", media = photos.take(2)),
-            PostEntry("102", source + "Second", "第二張色票。\n午後的橘子汽水。", "@paper.colors",
-                "2026-01-01T06:31:00Z", replyTo = "101", media = photos.takeLast(1)),
-            PostEntry("103", source + "Last", "試印筆記\n\n先印湖水綠。\n等紙乾了，\n再印橘色。\n最後一行也要保留。", "@paper.colors",
-                replyTo = "102"),
+            PostEntry("102", source + "Second", "Let it dry.", "@paper.colors",
+                "2026-01-01T06:31:00Z", replyTo = "101", media = photos.takeLast(1),
+                quote = PostQuote("https://www.threads.com/@press/post/Quote", "Orange soda.", "@press")),
+            PostEntry("103", source + "Last", "Final print.", "@paper.colors", replyTo = "102",
+                article = PostArticle("https://x.com/i/article/300", "Printing notes",
+                    listOf(PostArticleBlock.Text("Keep the **last line**.")))),
         ))
         val outgoing = LinkedBlockingQueue<Intent>()
+        val openChooser = AtomicBoolean()
         val folder = File(context.cacheDir, "post-shares").apply { mkdirs() }
         val saved = File.createTempFile("export-", ".png", folder)
         val monitor = object : Instrumentation.ActivityMonitor() {
@@ -148,17 +165,18 @@ class ThreadPostPreviewTest {
                 }
                 if (intent.action != Intent.ACTION_CHOOSER) return null
                 outgoing.add(intent)
+                if (openChooser.getAndSet(false)) return null
                 return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
             }
         }
-        suspend fun share(label: String): Bitmap {
-            clickPostNode("更多操作")
-            clickPostNode("串文轉長圖")
+        suspend fun share(label: String, deliver: Boolean = false): Bitmap {
             postNode("看全圖")
             captureCollection("thread-long-$label")
             clickPostNode("看全圖")
             postNode("閱讀大小")
             captureCollection("thread-long-$label-fit")
+            val external = deliver && args.getString("pngReceiver") == "true"
+            openChooser.set(external)
             clickPostNode("分享長圖")
             val chooser = checkNotNull(outgoing.poll(10, TimeUnit.SECONDS))
             val send = checkNotNull(IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java))
@@ -171,17 +189,28 @@ class ThreadPostPreviewTest {
             assertEquals(1, clip.itemCount)
             assertEquals(uri, clip.getItemAt(0).uri)
             val bytes = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
-            if (label == "first") {
+            if (external) {
+                clickPostNode("PNG Check 11")
+                instrumentation.awaitPostNode("PNG OK") {
+                    it.packageName == "com.changyow.pngcheck11" && it.text?.startsWith("PNG OK") == true
+                }
+                postNode("分享長圖")
+            }
+            if (label == "first" || label == "translated") {
                 clickPostNode("儲存長圖")
                 withTimeout(8_000) { while (saved.length() != bytes.size.toLong()) delay(100) }
                 check(saved.readBytes().contentEquals(bytes))
             }
-            if (InstrumentationRegistry.getArguments().getString("collectionScreenshots") == "true") {
+            if (args.getString("collectionScreenshots") == "true") {
                 File(context.filesDir, "collection-thread-long-$label-output.png").writeBytes(bytes)
             }
             val options = BitmapFactory.Options()
             val result = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
             assertEquals("image/png", options.outMimeType)
+            val bands = (0 until result.height step 8).map { result.getPixel(result.width / 2, it) }
+            assertEquals(listOf(colors.first(), colors.last()), bands.filter { it in colors }.distinct())
+            clickPostNode("閱讀大小")
+            postNode("看全圖")
             return result
         }
         instrumentation.addMonitor(monitor)
@@ -193,31 +222,83 @@ class ThreadPostPreviewTest {
                 editor.commit()
                 image.recycle()
             }
-            preview("Threads", post) {
+            preview("Threads", post, generateText = { selected, ai, input, _ ->
+                check(selected == profile && ai == config)
+                requests.add(input)
+                when (requests.size) {
+                    1 -> """[{"id":2,"text":"讓湖水綠自然風乾。"},{"id":1,"text":"第一張色票。"}]"""
+                    2 -> """[{"id":3,"text":"讓橘色自然風乾。"}]"""
+                    3 -> """[{"id":5,"text":"最後一次試印。"},{"id":6,"text":"印刷筆記"},
+                        {"id":7,"text":"排版時請保留最後一行，務必確認換行後的每一個字都能完整讀取，直到這段文字的末尾。"}]"""
+                    4 -> """[{"id":4,"text":"橘子汽水。"}]"""
+                    else -> error("已完成的段落再次送出")
+                }
+            }) {
                 find("主貼 · 圖片 2", ToggleableState.On, click = true)
                 find("主貼 · 圖片 2", ToggleableState.Off)
+                clickPostNode("更多操作")
+                clickPostNode("串文轉長圖")
                 val first = share("first")
-                val bands = (0 until first.height step 8).map { first.getPixel(first.width / 2, it) }
-                assertEquals(listOf(colors.first(), colors.last()), bands.filter { it in colors }.distinct())
+                clickPostNode("繁中")
+                instrumentation.awaitPostNode("API 管理") { it.text?.contains("API 管理") == true }
+                captureCollection("thread-long-missing-profile")
                 clickPostNode("關閉")
+                postNode("看全圖")
+                clickPostNode("關閉")
+                settings.update { it.copy(apiProfiles = it.apiProfiles + profile, postAi = config) }
                 find(source + "Last")
                 clickPostNode("加入備註")
                 enterPostText("私人備註，請勿公開")
-                val last = share("last")
+                clickPostNode("更多操作")
+                clickPostNode("串文轉長圖")
+                val last = share("last", deliver = true)
                 check(first.sameAs(last)) { "Changing the scroll position or private note changed the shared image" }
-                first.recycle()
                 last.recycle()
+                clickPostNode("繁中")
+                postNode("送出")
+                captureCollection("thread-long-confirm")
+                clickPostNode("取消")
+                postNode("看全圖")
+                clickPostNode("繁中")
+                postNode("送出")
+                check(requests.isEmpty())
+                clickPostNode("送出")
+                postNode("重試")
+                captureCollection("thread-long-retry")
+                clickPostNode("重試")
+                val translated = share("translated", deliver = true)
+                check(translated.height > first.height)
+                clickPostNode("原文")
+                postNode("PNG · ${first.width} × ${first.height}")
+                val back = share("original-again")
+                check(first.sameAs(back))
+                first.recycle()
+                back.recycle()
+                clickPostNode("繁中")
+                postNode("PNG · ${translated.width} × ${translated.height}")
+                val repeated = share("translated-again")
+                check(translated.sameAs(repeated))
+                translated.recycle()
+                repeated.recycle()
+                assertEquals(listOf(
+                    """{"1":"First swatch.","2":"Let it dry."}""",
+                    """{"3":"Let it dry.","4":"Orange soda."}""",
+                    """{"5":"Final print.","6":"Printing notes","7":"Keep the last line."}""",
+                    """{"4":"Orange soda."}""",
+                ), requests)
             }
         } finally {
             instrumentation.removeMonitor(monitor)
             saved.delete()
             photos.forEach { cache.remove(it.url) }
+            settings.update { it.copy(apiProfiles = original.apiProfiles, postAi = original.postAi) }
         }
     }
 
     private suspend fun preview(
         platform: String,
         post: SocialPost,
+        generateText: suspend (ApiProfile, PostAiConfig, String, String) -> String = { _, _, _, _ -> error("Unexpected API call") },
         verify: suspend ActivityScenario<MainActivity>.(CompletableDeferred<List<Boolean>>) -> Unit,
     ) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
@@ -237,6 +318,7 @@ class ThreadPostPreviewTest {
                                 null
                             },
                             onDownloadVideos = { _, _ -> error("Unexpected download") },
+                            generateText = generateText,
                             onDownload = {}, onTranscribe = {}, onClose = {},
                         )
                     }
