@@ -44,6 +44,7 @@ internal data class ParsedXPost(
     val quote: PostQuote? = null,
     val threadId: String? = null,
     val expectedMedia: Int = 0,
+    val expectedPhotos: Int = 0,
     val textTruncated: Boolean = false,
     val handle: String? = null,
     val articleExpected: Boolean = false,
@@ -106,6 +107,7 @@ internal fun mergeXPosts(posts: List<ParsedXPost>): ParsedXPost? {
         quote = quote,
         threadId = posts.firstNotNullOfOrNull(ParsedXPost::threadId),
         expectedMedia = posts.maxOf(ParsedXPost::expectedMedia),
+        expectedPhotos = posts.maxOf(ParsedXPost::expectedPhotos),
         articleExpected = posts.any(ParsedXPost::articleExpected),
         articleLink = link,
         article = posts.mapNotNull(ParsedXPost::article).maxByOrNull { it.media.size },
@@ -159,7 +161,8 @@ private fun parseFxStatus(status: JsonObject): ParsedXPost? {
     val handle = author?.postString("screen_name")
     val media = status.postObject("media") ?: return null
     val items = media.postArray("all").ifEmpty { media.postArray("photos") + media.postArray("videos") }
-    val attachments = items.filterIsInstance<JsonObject>().mapNotNull(::xNativeMedia)
+    val native = items.filterIsInstance<JsonObject>()
+    val attachments = native.mapNotNull(::xNativeMedia)
     val article = status.postObject("article")
     val articleLink = article?.postString("id")?.takeIf(xId::matches)?.let { "https://x.com/i/article/$it" }
     val document = article?.let { parseXArticle(it, articleLink ?: source) }
@@ -185,6 +188,7 @@ private fun parseFxStatus(status: JsonObject): ParsedXPost? {
         publishedAt = status.xPublishedAt(),
         quote = quote,
         expectedMedia = expected,
+        expectedPhotos = native.count { it.postString("type") == "photo" },
         handle = handle,
         articleExpected = article != null,
         articleLink = articleLink,

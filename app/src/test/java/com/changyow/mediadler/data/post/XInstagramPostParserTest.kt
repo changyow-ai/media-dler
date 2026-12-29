@@ -50,6 +50,32 @@ class XInstagramPostParserTest {
         }
     }
 
+    @Test fun xRestoresPhotosByPositionAroundVideosEvenWhenTheSamePictureAppearsTwice() {
+        val image = "https://pbs.twimg.com/media/photo?format=png&name=small"
+        val links = requireNotNull(postJsonObject("""{"3":"$image","1":"$image"}"""))
+        val video = PostMedia("https://video.twimg.com/clip.mp4", PostMediaKind.VIDEO)
+        val original = "https://pbs.twimg.com/media/photo?format=png&name=orig"
+
+        val media = requireNotNull(restoreXPhotos(listOf(video, requireNotNull(xPhoto(image))), links))
+
+        assertEquals(listOf(original, video.url, original), media.map(PostMedia::url))
+    }
+
+    @Test fun xWaitsForEveryPhotoAndRejectsConflictingOrUnrelatedImages() {
+        fun read(value: String) = restoreXPhotos(emptyList(), requireNotNull(postJsonObject(value)))
+        val image = "https://pbs.twimg.com/media/photo.jpg"
+        assertNull(read("""{"1":"$image","2":null}"""))
+        assertNull(read("""{"1":"https://example.org/media/other.jpg"}"""))
+        assertNull(read("""{"1":"https://pbs.twimg.com/profile_images/avatar.jpg"}"""))
+
+        val known = listOf(requireNotNull(xPhoto(image)))
+        val missingSlot = requireNotNull(postJsonObject("""{"1":"$image","3":"$image"}"""))
+        val other = "https://pbs.twimg.com/media/other.jpg"
+        val conflicting = requireNotNull(postJsonObject("""{"1":"$other","2":"$other"}"""))
+        assertNull(restoreXPhotos(known, missingSlot))
+        assertNull(restoreXPhotos(known, conflicting))
+    }
+
     @Test fun instagramKeepsMixedCarouselOrderAndIgnoresOtherPosts() {
         val html = """
             <script type="application/json" data-sjs>{"items":[

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class XPostExtractor(
+    private val recoverPhotos: suspend (id: String, media: List<PostMedia>, expected: Int) -> List<PostMedia>?,
     private val pages: SitePageClient = SitePageClient(maxChars = 4 * 1024 * 1024),
     private val fetchInfo: PostInfoReader? = null,
 ) : PostExtractor {
@@ -19,7 +20,9 @@ internal class XPostExtractor(
                 ?: error("無法取得 X 文章全文。請改從發佈這篇文章的公開貼文分享連結。")
             return threadPost(listOf(PostEntry(id, source, "", article = article.document, articleMedia = article.media)))
         }
-        val id = xArticlePostId(url) ?: requireNotNull(xPostId(url)) { "無法辨識 X 貼文連結" }
+        val status = xStatusMatch(url)
+        val id = xArticlePostId(url) ?: requireNotNull(status?.groupValues?.get(1)) { "無法辨識 X 貼文連結" }
+        val requestedPhoto = status?.groups?.get(2)?.value?.toIntOrNull() ?: 0
         val source = xStatusUrl(id)
         val webpage = recoverPostExtraction {
             suspend fun readStatus(target: String) =
@@ -36,7 +39,7 @@ internal class XPostExtractor(
         val fx = readFxTwitterPost(id, "thread")
         val thread = mergeXPosts(listOfNotNull(webpage, fx))
         val requestedArticle = xArticlePostId(url)?.let { "https://x.com${requireNotNull(xPageUri(url)).path}" }
-        val main = resolvePost(id, thread, requestedArticle, fx == null)
+        val main = resolvePost(id, thread, requestedArticle, fx == null, requestedPhoto)
         val fxReplies = fx?.candidates.orEmpty().mapTo(mutableSetOf(), ParsedXPost::id)
         return main.toSocialPost { reply ->
             recoverPostExtraction { resolvePost(reply.id, reply, null, reply.id !in fxReplies) }
@@ -48,9 +51,11 @@ internal class XPostExtractor(
         initial: ParsedXPost?,
         requestedArticle: String?,
         lookupStatus: Boolean,
+        requestedPhoto: Int = 0,
     ): ParsedXPost {
         val source = xStatusUrl(id)
-        if (initial?.complete == true && (requestedArticle == null || initial.article != null) &&
+        if (initial?.complete == true && initial.root.media.size >= requestedPhoto &&
+            (requestedArticle == null || initial.article != null) &&
             (!lookupStatus || initial.root.media.isNotEmpty() || initial.article != null)
         ) return initial
         val embed = recoverPostExtraction {
@@ -81,9 +86,16 @@ internal class XPostExtractor(
         val fallback = if (missingMedia || needsText && !articleExpected) readYtDlpPost(fetchInfo, source) else null
         val root = current.root
         val media = if (missingMedia || post == null) mergeXMedia(root.media, fallback?.media.orEmpty()) else root.media
+        val expected = maxOf(current.expectedMedia, requestedPhoto)
+        val needsPhotos = requestedPhoto > media.size || post == null && media.isEmpty() ||
+            media.count { it.kind == PostMediaKind.IMAGE } < current.expectedPhotos
+        val restored = if (needsPhotos && !articleExpected) {
+            recoverPostExtraction { recoverPhotos(id, media, expected) }
+        } else null
         val text = fallback?.text?.takeIf { needsText && it.length > root.text.length } ?: root.text
         val resolved = current.copy(
-            root = root.copy(text = text, author = root.author ?: fallback?.author, media = media),
+            root = root.copy(text = text, author = root.author ?: fallback?.author, media = restored ?: media),
+            expectedMedia = expected,
             article = article,
             textTruncated = current.textTruncated && text == root.text,
         )
@@ -127,7 +139,7 @@ private val xHandle = Regex("[a-zA-Z0-9_]{1,15}")
 internal val xId = Regex("[0-9]{1,20}")
 private const val X_STATUS_PREFIX = """^/(?:[a-z0-9_]+|i/web)/status"""
 private val xStatusPath = Regex("""$X_STATUS_PREFIX(?:/([^/]*)|$)""", RegexOption.IGNORE_CASE)
-private val xPostPath = Regex("""$X_STATUS_PREFIX/(${xId.pattern})(?:/(?:photo|video)/[0-9]+)?/?$""", RegexOption.IGNORE_CASE)
+private val xPostPath = Regex("""$X_STATUS_PREFIX/(${xId.pattern})(?:/(?:photo/([0-9]+)|video/[0-9]+))?/?$""", RegexOption.IGNORE_CASE)
 private val xArticlePostPath = Regex("""^/(?!i/)[a-z0-9_]{1,15}/article/([0-9]{1,20})/?$""", RegexOption.IGNORE_CASE)
 private val xStandaloneArticlePath = Regex("""^/i/article/([0-9]{1,20})/?$""", RegexOption.IGNORE_CASE)
 private val xHosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com")
@@ -139,7 +151,9 @@ private fun xPageUri(url: String): URI? {
     return postHttpsUri(secure)?.takeIf { it.host.lowercase() in xHosts }
 }
 
-internal fun xPostId(url: String): String? = xPageUri(url)?.path?.let(xPostPath::matchEntire)?.groupValues?.get(1)
+private fun xStatusMatch(url: String): MatchResult? = xPageUri(url)?.path?.let(xPostPath::matchEntire)
+
+internal fun xPostId(url: String): String? = xStatusMatch(url)?.groupValues?.get(1)
 
 internal fun xArticlePostId(url: String): String? = xPageUri(url)?.path?.let(xArticlePostPath::matchEntire)?.groupValues?.get(1)
 
@@ -248,17 +262,18 @@ private fun parseXPostObject(
     }.ifEmpty {
         details.postObject("entities")?.postArray("media").orEmpty().filterIsInstance<JsonObject>()
     }
+    val photos = tweet.postArray("photos")
     val media = native.mapNotNull(::xNativeMedia).ifEmpty {
-        val photos = tweet.postArray("photos").filterIsInstance<JsonObject>().mapNotNull { photo ->
+        val images = photos.filterIsInstance<JsonObject>().mapNotNull { photo ->
             xPhoto(photo.postString("url"))
         }
         val video = tweet.postObject("video")?.let(::xVideo)
-        photos + listOfNotNull(video)
+        images + listOfNotNull(video)
     }
     val author = tweet.xUser()
     val user = author?.postObject("core") ?: author?.postObject("legacy") ?: tweet.postObject("user")
     val mediaCount = if (native.isNotEmpty()) native.size else
-        tweet.postArray("photos").size + if (tweet.postObject("video") != null) 1 else 0
+        photos.size + if (tweet.postObject("video") != null) 1 else 0
     val authorId = (author?.postString("rest_id") ?: details.postString("user_id_str")
         ?: user?.postString("id_str"))?.takeIf(xId::matches)
     val replyTo = (tweet.postObject("reply_to_results")?.postString("rest_id")
@@ -279,6 +294,7 @@ private fun parseXPostObject(
             media = media,
         ),
         expectedMedia = mediaCount,
+        expectedPhotos = if (native.isEmpty()) photos.size else native.count { it.postString("type") == "photo" },
         textTruncated = noteBody == null &&
             (note?.postString("is_expandable") == "true" || details.postString("truncated") == "true"),
         handle = user?.postString("screen_name"),

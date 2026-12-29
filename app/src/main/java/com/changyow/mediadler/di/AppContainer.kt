@@ -14,6 +14,7 @@ import com.changyow.mediadler.data.post.RedditPostExtractor
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.ThreadsPostExtractor
 import com.changyow.mediadler.data.post.XPostExtractor
+import com.changyow.mediadler.data.post.recoverXPhotos
 import com.changyow.mediadler.data.queue.SqliteDownloadQueueStore
 import com.changyow.mediadler.data.catalog.SiteSeriesCatalogExtractor
 import com.changyow.mediadler.data.catalog.SiteSeriesSearch
@@ -99,7 +100,7 @@ class AppContainer(private val application: Application, isAppForeground: () -> 
     internal val postExtractors = mapOf(
         SocialPostPlatform.THREADS to ThreadsPostExtractor(threads = threads),
         SocialPostPlatform.INSTAGRAM to InstagramPostExtractor(fetchInfo = ytDlp::extractInfo),
-        SocialPostPlatform.X to XPostExtractor(fetchInfo = ytDlp::extractInfo),
+        SocialPostPlatform.X to XPostExtractor(recoverPhotos = application::recoverXPhotos, fetchInfo = ytDlp::extractInfo),
         SocialPostPlatform.REDDIT to RedditPostExtractor(),
     )
     val seriesSearch: SeriesSearch = SiteSeriesSearch(sitePages)
