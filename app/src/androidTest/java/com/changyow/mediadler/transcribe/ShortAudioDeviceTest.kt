@@ -50,7 +50,7 @@ class ShortAudioDeviceTest {
             "ocean.mp4", "offset.mp4",
         ) + controls + "window.mp4"
         val selection = args.getString("clips")?.split(",") ?: cases
-        require(selection.all { it in cases && File(directory, it).isFile })
+        require(selection.all { File(it).name == it && File(directory, it).isFile })
         val failures = mutableListOf<String>()
         for (name in selection) {
             if (name == "offset.mp4" && !verifyDelayedTrack(File(directory, name))) failures.add("$name PCM")

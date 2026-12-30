@@ -15,6 +15,7 @@ import com.changyow.mediadler.data.post.withPostZip
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.Files
+import java.util.zip.ZipException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +76,7 @@ internal class PostLibraryTransfer(
             } catch (error: Exception) {
                 val message = when (error) {
                     is SerializationException -> "無法辨識貼文備份清單"
+                    is ZipException -> "無法讀取貼文 ZIP，請確認檔案完整"
                     is IllegalArgumentException, is IllegalStateException -> error.message ?: "貼文備份格式錯誤"
                     is SecurityException -> "無法存取檔案，請重新選擇"
                     else -> "無法完成備份作業，請檢查檔案與可用空間"
@@ -109,9 +111,9 @@ internal class PostLibraryTransfer(
         runTransfer("正在檢查貼文 ZIP…") {
             val input = checkNotNull(context.contentResolver.openInputStream(uri)) { "無法開啟 ZIP" }
             input.use {
-                withPostZip(it, context.cacheDir) { zip, manifest ->
-                    val errors = manifest.unreadable.mapTo(mutableListOf()) { it.description() }
-                    val items = manifest.items
+                withPostZip(it, context.cacheDir) { backup ->
+                    val errors = backup.unreadable.mapTo(mutableListOf()) { it.description() }
+                    val items = backup.items
                     val names = items.mapIndexed { index, item -> "${index + 1}. ${item.archive.displayTitle()}" }
                     val selected = if (items.size > 1) {
                         val request = CompletableDeferred<Int?>()
@@ -129,7 +131,7 @@ internal class PostLibraryTransfer(
                         mutableState.value = LibraryTransferState.Busy("正在還原 ${position + 1} / ${indices.count()}")
                         try {
                             val separate = context.hasExternalConflict(item, published[item.archive.id], scanned)
-                            val added = context.appContainer.postArchives.restoreItem(zip, item, context.cacheDir, separate) {
+                            val added = context.appContainer.postArchives.restoreItem(backup, item, context.cacheDir, separate) {
                                 val request = CompletableDeferred<Boolean>()
                                 conflict = request
                                 mutableState.value = LibraryTransferState.Conflict(names[index])

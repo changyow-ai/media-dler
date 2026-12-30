@@ -10,10 +10,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.work.WorkManager
 import com.changyow.mediadler.core.extract.UrlExtractor
 import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.DownloadRequest
@@ -35,6 +37,7 @@ import com.changyow.mediadler.transcribe.TranscriptionRoute
 import com.changyow.mediadler.transcribe.TranscriptionService
 import com.changyow.mediadler.ui.picker.ImageTextDialog
 import com.changyow.mediadler.ui.picker.LocalMediaSheet
+import com.changyow.mediadler.ui.picker.PostBackupSheet
 import com.changyow.mediadler.ui.picker.ShareSheet
 import com.changyow.mediadler.ui.picker.SocialPostShareSheet
 import com.changyow.mediadler.ui.series.SeriesPickerScreen
@@ -45,6 +48,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.UUID
 
 /** Transparent entry point for shared links/media and ACTION_PROCESS_TEXT selections. */
 open class ShareReceiverActivity : ComponentActivity() {
@@ -81,9 +85,11 @@ open class ShareReceiverActivity : ComponentActivity() {
                         isVideo = isVideo,
                         onText = { transcribeLocalFile(mediaStream) },
                         onAudio = {
-                            AudioExtractionService.start(this, mediaStream)
-                            Toast.makeText(this, "開始取出聲音…", Toast.LENGTH_SHORT).show()
-                            finish()
+                            lifecycleScope.launch {
+                                val message = AudioExtractionService.start(this@ShareReceiverActivity, mediaStream)
+                                Toast.makeText(this@ShareReceiverActivity, message, Toast.LENGTH_LONG).show()
+                                finish()
+                            }
                         },
                         onClose = { finish() },
                     )
@@ -126,11 +132,16 @@ open class ShareReceiverActivity : ComponentActivity() {
         setContent {
             MediaDlerTheme {
                 var download by rememberSaveable { mutableStateOf(forcePicker) }
+                var backupId by rememberSaveable { mutableStateOf<UUID?>(null) }
                 var sharedAt by rememberSaveable {
                     mutableStateOf(if (intent.action == Intent.ACTION_SEND) System.currentTimeMillis() else null)
                 }
                 val transcribe = { transcribeUrl(url) }
-                if (!download && socialPlatform != null) {
+                val jobId = backupId
+                if (jobId != null) {
+                    val work = remember(jobId) { WorkManager.getInstance(this).getWorkInfoByIdFlow(jobId) }
+                    PostBackupSheet(work, onClose = { finish() })
+                } else if (!download && socialPlatform != null) {
                     SocialPostShareSheet(
                         platform = socialPlatform.label,
                         sharedUrl = url,
@@ -158,7 +169,15 @@ open class ShareReceiverActivity : ComponentActivity() {
                             }
                         },
                         onBackup = { post, note, selection, quality ->
-                            enqueuePostBackup(PostBackupWorker.Request(url, note, selection, quality), post)
+                            val backup = PostBackupWorker.Request(url, note, selection, quality)
+                            try {
+                                backupId = PostBackupWorker.enqueue(this, backup, preview = post)
+                                if (backupId == null) "這則貼文正在備份，這次的選擇與備註尚未儲存" else null
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                "無法開始貼文備份，請再試一次"
+                            }
                         },
                         onDownloadVideos = { post, quality -> enqueuePostVideos(post, quality, socialPlatform) },
                         onDownload = { download = true },
@@ -175,21 +194,6 @@ open class ShareReceiverActivity : ComponentActivity() {
                     )
                 }
             }
-        }
-    }
-
-    private suspend fun enqueuePostBackup(backup: PostBackupWorker.Request, post: SocialPost): String? {
-        return try {
-            if (!PostBackupWorker.enqueue(this, backup, preview = post)) {
-                return "這則貼文正在備份，這次的選擇與備註尚未儲存"
-            }
-            Toast.makeText(this, "已加入貼文備份", Toast.LENGTH_SHORT).show()
-            finish()
-            null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            "無法開始貼文備份，請再試一次"
         }
     }
 

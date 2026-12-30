@@ -10,6 +10,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +38,17 @@ class EmbeddingEvaluationTest {
         "solar power for homes" to listOf("Wie Sie Ihr Haus mit Solarstrom versorgen", "Energie sparen mit einer Wärmepumpe", "The future of nuclear power"),
         "sleeping through the night" to listOf("改善半夜頻繁醒來的睡眠問題", "怎樣安排午睡時間", "When to get up in the morning"),
     )
+    private val probes = linkedMapOf(
+        "如何清理咖啡機" to listOf("Descaling an espresso machine", "Grinding coffee beans at home", "如何清理烤箱"),
+        "取消旅館訂房" to listOf("ホテルの予約をキャンセルする方法", "ホテルへの行き方", "取消航班需要多少手續費"),
+        "手機電池更換" to listOf("Remplacer la batterie de votre smartphone", "Choisir un chargeur pour son téléphone", "如何更換汽車輪胎"),
+        "防止番茄裂果" to listOf("How to keep tomatoes from splitting", "How to make tomato soup", "防止盆栽積水"),
+        "train station lockers" to listOf("車站的行李寄物櫃使用指南", "車站附近的平價旅館", "How to buy a train ticket"),
+        "waterproof hiking boots" to listOf("登山におすすめの防水シューズ", "登山用の軽量テント", "Waterproof watches for swimming"),
+        "guitar tuning" to listOf("기타 조율하는 방법", "피아노 연습 방법", "Guitar chord charts"),
+        "recover deleted files" to listOf("找回誤刪的檔案", "刪除重複照片", "Recover a forgotten password"),
+    )
+    private val topTwo = setOf("如何做酸種麵包", "修理腳踏車煞車", "vegetarian restaurants")
     private val passages = samples.values.flatten().mapIndexed { i, text -> SemanticPassage(i.toString(), text) }
 
     @Test
@@ -65,8 +78,8 @@ class EmbeddingEvaluationTest {
                         val latency = elapsedRealtime() - launched
                         check(results.size == passages.size)
                         val rank = results.indexOfFirst { it.text == targets.first() } + 1
-                        check(rank > 0)
                         report("run=$run query=$query ms=$latency rank=$rank target=${targets.first()} top=${results.first().text} scores=${results.joinToString { it.key + '=' + it.score }}")
+                        assertEquals(query, 1, rank)
                     }
                     val revised = passages.dropLast(1) + passages.last().copy(text = "本週記帳與生活開銷規劃")
                     var changed = 0
@@ -85,12 +98,18 @@ class EmbeddingEvaluationTest {
                             longArrayOf(0, 46692, 12, 63985, 178370, 413, 29800, 80471, 210549, 1571, 29152, 2),
                             encoder.tokenizer.encode("passage: 체지방을 줄이는 효과적인 방법"),
                         )
-                        val unseen = holdout.values.flatten().mapIndexed { i, text -> SemanticPassage(i.toString(), text) }
-                        for ((query, targets) in holdout) {
+                    }
+                    for ((name, cases) in listOf("holdout" to holdout, "probe" to probes)) {
+                        val unseen = cases.values.flatten().mapIndexed { i, text -> SemanticPassage(i.toString(), text) }
+                        for ((query, targets) in cases) {
                             val results = index.search(query, unseen, encoder::encode)
                             val rank = results.indexOfFirst { it.text == targets.first() } + 1
                             check(rank > 0 && results.size == unseen.size)
-                            report("holdout query=$query rank=$rank top=${results.first().text}")
+                            report("$name run=$run query=$query rank=$rank target=${targets.first()} top=${results.first().text} targetScore=${results[rank - 1].score} topScore=${results.first().score}")
+                            when (query) {
+                                in topTwo -> assertTrue("$query ranked $rank, expected top two", rank <= 2)
+                                in holdout -> assertEquals(query, 1, rank)
+                            }
                         }
                     }
                 }

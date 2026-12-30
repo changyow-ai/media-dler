@@ -21,6 +21,9 @@ import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +37,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -41,6 +45,92 @@ import org.junit.runner.RunWith
 class PostZipRestoreTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val container = context.appContainer
+
+    @Test
+    fun restoreOriginal036ShareAfterRemovingTheZipAndReopeningTheLibrary() = runBlocking<Unit> {
+        val fixture = InstrumentationRegistry.getArguments().getString("legacyPostZip")
+        assumeTrue(fixture != null)
+        val temp = Files.createTempDirectory(context.cacheDir.toPath(), "legacy-").toFile()
+        try {
+            val share = File(context.cacheDir, requireNotNull(fixture)).copyTo(File(temp, "share.zip"))
+            val originals = ZipFile(share).use { source ->
+                assertEquals(2, source.size())
+                listOf("post.md", "article.md").map { name ->
+                    val images = Files.createTempDirectory(temp.toPath(), "original-images-").toFile()
+                    val input = source.getInputStream(checkNotNull(source.getEntry(name)))
+                    readPostMarkdown(input, name, images) { null }
+                }
+            }
+            val directory = File(temp, "library")
+            val store = PostArchiveStore(directory, container.engine)
+            assertTrue(share.inputStream().use { store.importZip(it, temp) })
+            assertFalse(share.inputStream().use { store.importZip(it, temp) })
+            check(share.delete())
+            val reopened = PostArchiveStore(directory, container.engine)
+            val saved = reopened.list().single()
+            val post = saved.toDocument(reopened, container.postArchivePublisher)
+            val article = saved.readArticle(reopened, container.postArchivePublisher, temp)
+            assertTrue(post.sourceUrl != null && post.sourceUrl == originals[0].sourceUrl)
+            assertTrue(post.text.isNotBlank() && post.text == originals[0].text)
+            assertTrue(post.note?.lines()?.size == 2 && post.note == originals[0].note)
+            assertTrue(post.articleTitle == article.title && article.title == originals[1].title)
+            assertTrue(article.sourceUrl != null && article.sourceUrl == originals[1].sourceUrl)
+            assertTrue(article.sections.filterIsInstance<PostMarkdownSection.Paragraph>() ==
+                originals[1].sections.filterIsInstance<PostMarkdownSection.Paragraph>())
+            for ((original, restored) in originals.zip(listOf(post, article))) {
+                val file = File(checkNotNull(restored.attachments.single().uri?.path))
+                val expected = File(checkNotNull(original.attachments.single().uri?.path))
+                assertTrue(expected.readBytes().contentEquals(file.readBytes()))
+                checkNotNull(BitmapFactory.decodeFile(file.path)).recycle()
+            }
+        } finally {
+            check(temp.deleteRecursively())
+        }
+    }
+
+    @Test
+    fun legacyShareRequiresItsVideoAndPlaysOfflineWithoutTheZip() = runBlocking<Unit> {
+        val temp = Files.createTempDirectory(context.cacheDir.toPath(), "legacy-video-").toFile()
+        try {
+            val directory = File(temp, "library")
+            val store = PostArchiveStore(directory, container.engine)
+            val clip = File(temp, "video.mp4")
+            val share = File(temp, "share.zip")
+            val path = "media/video-01.mp4"
+            val markdown = "海邊\n\n來源：<https://x.com/i/status/543>\n\n[影片 1]($path)\n\n"
+            fun writeShare() = ZipOutputStream(share.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("post.md"))
+                zip.write(markdown.toByteArray())
+                if (clip.exists()) {
+                    zip.putNextEntry(ZipEntry(path))
+                    clip.inputStream().use { it.copyTo(zip) }
+                }
+            }
+            suspend fun restore() = share.inputStream().use { store.importZip(it, temp) }
+            createVideo(clip)
+            writeShare()
+            assertTrue(restore())
+            assertFalse(restore())
+            check(clip.delete())
+            writeShare()
+            val failure = runCatching { restore() }.exceptionOrNull()
+            assertTrue(failure is IllegalArgumentException && failure.message.orEmpty().contains(path))
+            check(share.delete())
+            val reopened = PostArchiveStore(directory, container.engine)
+            val post = reopened.list().single().toDocument(reopened, container.postArchivePublisher)
+            assertEquals("海邊", post.text)
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(checkNotNull(post.attachments.single().uri?.path))
+                assertEquals("yes", retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
+                checkNotNull(retriever.getFrameAtTime(0)).recycle()
+            } finally {
+                retriever.release()
+            }
+        } finally {
+            check(temp.deleteRecursively())
+        }
+    }
 
     @Test
     fun exportAndReimportFromTheLibraryWithDocumentPickerResults() = runBlocking<Unit> {

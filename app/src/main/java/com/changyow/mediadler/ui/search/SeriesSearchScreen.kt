@@ -54,13 +54,14 @@ import com.changyow.mediadler.ShareReceiverActivity
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.core.extract.SpecialSources
 import com.changyow.mediadler.core.model.SearchItem
+import com.changyow.mediadler.core.repo.SeriesSearch
 import com.changyow.mediadler.ui.common.ScreenHeader
 
 @Composable
-internal fun SeriesSearchScreen() {
+internal fun SeriesSearchScreen(search: SeriesSearch = LocalContext.current.appContainer.seriesSearch) {
     val context = LocalContext.current
     val model: SeriesSearchViewModel = viewModel(factory = viewModelFactory {
-        initializer { SeriesSearchViewModel(context.appContainer.seriesSearch) }
+        initializer { SeriesSearchViewModel(search) }
     })
     val state = model.state.collectAsStateWithLifecycle().value
     val focus = LocalFocusManager.current
@@ -162,12 +163,12 @@ internal fun SeriesSearchScreen() {
 }
 
 @Composable
-private fun SearchRow(item: SearchItem, compact: Boolean, onDownload: () -> Unit) {
-    val download = @Composable {
+private fun SearchRow(item: SearchItem, compact: Boolean, onSelectEpisodes: () -> Unit) {
+    val selectEpisodes = @Composable {
         OutlinedButton(
-            onClick = onDownload,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "下載《${item.title}》" },
-        ) { Text("下載") }
+            onClick = onSelectEpisodes,
+            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "選取《${item.title}》集數" },
+        ) { Text("選集") }
     }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
@@ -193,10 +194,10 @@ private fun SearchRow(item: SearchItem, compact: Boolean, onDownload: () -> Unit
                 Text(details, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             item.progress?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("站方標示「$it」", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (compact) download()
+            if (compact) selectEpisodes()
         }
-        if (!compact) download()
+        if (!compact) selectEpisodes()
     }
 }

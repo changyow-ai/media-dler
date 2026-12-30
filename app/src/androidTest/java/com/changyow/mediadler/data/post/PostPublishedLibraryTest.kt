@@ -127,19 +127,20 @@ class PostPublishedLibraryTest {
                 val conflict = context.hasExternalConflict(edited, location, emptyList())
                 assertTrue(conflict)
                 var prompts = 0
-                assertFalse(store.restoreItem(zip, edited, root, preservePublished = conflict) {
+                val backup = PostArchiveZip.openBackup(zip)
+                assertFalse(store.restoreItem(backup, edited, root, preservePublished = conflict) {
                     prompts++
                     false
                 })
                 assertEquals(1, prompts)
                 assertTrue(store.list(refresh = true).none { it.id == id || it.originalId == id })
                 assertEquals(original, readPublication())
-                assertTrue(store.restoreItem(zip, edited, root, preservePublished = conflict) {
+                assertTrue(store.restoreItem(backup, edited, root, preservePublished = conflict) {
                     prompts++
                     true
                 })
                 assertEquals(2, prompts)
-                assertFalse(store.restoreItem(zip, edited, root, preservePublished = conflict) {
+                assertFalse(store.restoreItem(backup, edited, root, preservePublished = conflict) {
                     error("重複還原不應再次詢問")
                 })
                 val alternate = store.list(refresh = true).single { it.originalId == id }

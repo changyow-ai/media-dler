@@ -83,6 +83,7 @@ import com.changyow.mediadler.data.post.PostBackupLocation
 import com.changyow.mediadler.data.post.PostLabels
 import com.changyow.mediadler.data.post.PostMediaHit
 import com.changyow.mediadler.data.post.SocialPostPlatform
+import com.changyow.mediadler.data.post.isNote
 import com.changyow.mediadler.data.post.isSeparate
 import com.changyow.mediadler.data.post.isWebLink
 import com.changyow.mediadler.download.PostBackupWorker
@@ -121,6 +122,7 @@ internal fun PostArchiveScreen() {
 
     var query by rememberSaveable { mutableStateOf("") }
     var filters by rememberSaveable { mutableStateOf(PostFilters()) }
+    var askLibrary by remember { mutableStateOf(false) }
     var confirmLabels by rememberSaveable { mutableStateOf(false) }
     var export by rememberSaveable { mutableStateOf<LibraryExport?>(null) }
     var postList by rememberSaveable { mutableStateOf(PostList.SAVED) }
@@ -175,8 +177,7 @@ internal fun PostArchiveScreen() {
                 val remaining = filtered.associateBy { it.location.key } - local.map { it.location.key }.toSet()
                 local + semantic.hits.filter { it.key in remaining }.relatedPassages()
                     .map { hit ->
-                        val passage = PostMediaHit(-1, hit.article, "相關段落", hit.text, null, listOf(hit.text))
-                        remaining.getValue(hit.key).copy(passage = passage)
+                        remaining.getValue(hit.key).copy(passage = hit.passageHit())
                     }
             }
         }
@@ -242,6 +243,10 @@ internal fun PostArchiveScreen() {
                     LibraryHeader(
                         title = "貼文",
                         options = listOfNotNull(
+                            if (savedActions && archivesReady && archiveRows.isNotEmpty()) "向收藏庫提問" to {
+                                focus.clearFocus()
+                                askLibrary = true
+                            } else null,
                             if (savedActions && selectableKeys.isNotEmpty()) "選取貼文" to {
                                 focus.clearFocus()
                                 selectionMode = true
@@ -361,7 +366,7 @@ internal fun PostArchiveScreen() {
                         val hit = hits?.get(location.key) ?: archive.passage
                         PostArchiveRow(
                             archive = archive,
-                            match = hit?.let { "${it.label} · ${it.snippet}" },
+                            match = hit,
                             dateLabel = archive.createdAt.takeIf { it > 0 }?.let { dateFormat.format(Date(it)) },
                             selectionMode = selectionMode,
                             selected = location.key in selectedSet,
@@ -438,10 +443,13 @@ internal fun PostArchiveScreen() {
         }
     }
 
-    SemanticConsent(model.semantic, semantic)
+    SemanticConsent(semantic) { model.semantic.clear() }
     PostLibraryTransferDialog(model.transfer, transferState)
     export?.let { request ->
         PostLibraryExportDialog(request, if (archivesReady) archiveRows else null, model.transfer) { export = null }
+    }
+    if (askLibrary) {
+        LibraryQuestionDialog(archiveRows, state.archives.orEmpty(), model.semantic) { askLibrary = false }
     }
     if (confirmLabels) {
         BatchLabelDialog(
@@ -564,7 +572,7 @@ private fun ArchiveRemovalDialog(
 @Composable
 private fun PostArchiveRow(
     archive: ArchiveListItem,
-    match: String?,
+    match: PostMediaHit?,
     dateLabel: String?,
     selectionMode: Boolean,
     selected: Boolean,
@@ -631,7 +639,7 @@ private fun PostArchiveRow(
                 )
                 if (match != null) {
                     Text(
-                        match, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        "${match.label} · ${match.snippet}", maxLines = 4, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
                     )
                 } else if (archive.text.isNotBlank()) {
@@ -653,11 +661,11 @@ private fun PostArchiveRow(
                         }
                     }
                 }
-                archive.note?.let { note ->
+                if (archive.note != null && match?.isNote != true) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.AutoMirrored.Outlined.Notes, contentDescription = "我的備註", tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            note, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            archive.note, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
                         )
                     }

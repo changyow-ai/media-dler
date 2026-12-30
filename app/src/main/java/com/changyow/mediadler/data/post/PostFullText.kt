@@ -7,6 +7,10 @@ import java.util.Base64
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+private const val NOTE = "備註"
+
+internal val PostMediaHit.isNote: Boolean get() = label == NOTE
+
 internal class PostFullText(private val db: SQLiteDatabase) {
     private val existing = mutableMapOf<String, String>()
 
@@ -87,11 +91,10 @@ internal class PostFullText(private val db: SQLiteDatabase) {
     companion object {
         private const val BODY = "正文"
         private const val ARTICLE = "X 文章"
-        private const val NOTE = "備註"
 
         fun primaryHit(matches: Map<String, PostMediaHit>): PostMediaHit {
             val hit = matches.values.firstOrNull { it.label == BODY || it.article }
-                ?: matches.values.firstOrNull { it.label == NOTE }
+                ?: matches.values.firstOrNull { it.isNote }
                 ?: return matches.values.first()
             return hit.copy(terms = matches.filterValues { it.label == hit.label }.keys.toList())
         }

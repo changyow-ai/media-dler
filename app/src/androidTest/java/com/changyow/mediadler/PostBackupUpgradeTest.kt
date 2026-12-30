@@ -87,11 +87,12 @@ class PostBackupUpgradeTest {
     @Test
     fun legacyBeforePreview() = runBlocking {
         val old = delayedWork(normalized = false)
-        check(!PostBackupWorker.enqueue(context, backup, preview)) { "Preview duplicated legacy work $old" }
+        check(PostBackupWorker.enqueue(context, backup, preview) == null) { "Preview duplicated legacy work $old" }
         check(work().single().id == old)
         manager.cancelWorkById(old).result.get()
-        check(PostBackupWorker.enqueue(context, backup, preview))
+        val id = checkNotNull(PostBackupWorker.enqueue(context, backup, preview))
         val current = work().single { it.id != old }
+        check(current.id == id)
         check("$TAG:$canonical" in current.tags && "$TAG-original:$raw" in current.tags)
     }
 
@@ -109,14 +110,14 @@ class PostBackupUpgradeTest {
     @Test
     fun sameNameAndDifferentPosts() = runBlocking {
         val old = delayedWork(normalized = false)
-        check(!PostBackupWorker.enqueue(context, backup))
+        check(PostBackupWorker.enqueue(context, backup) == null)
         check(work().single().id == old)
         val other = "https://x.com/i/article/$nonce"
         val another = PostBackupWorker.Request(other, null, null, VideoQuality.BEST, archiveId)
         val name = "$TAG:$other"
         check(manager.getWorkInfosForUniqueWork(name).get().isEmpty())
         names += name
-        check(PostBackupWorker.enqueue(context, another, SocialPost(other, "other")))
+        checkNotNull(PostBackupWorker.enqueue(context, another, SocialPost(other, "other")))
         check(work().single { it.id != old }.tags.contains(name))
     }
 
@@ -124,7 +125,7 @@ class PostBackupUpgradeTest {
     fun retrySavedArchive() = runBlocking {
         archives.save(preview.copy(media = emptyList()), backup.note, archiveId)
         saved += archiveId
-        check(PostBackupWorker.enqueue(context, backup, preview))
+        checkNotNull(PostBackupWorker.enqueue(context, backup, preview))
         val first = failedWork()
         check(PostBackupWorker.retry(context, first))
         val second = failedWork()

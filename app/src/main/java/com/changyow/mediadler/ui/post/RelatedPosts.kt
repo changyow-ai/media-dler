@@ -28,20 +28,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.data.post.PostArchiveLibrary
+import com.changyow.mediadler.data.post.PostMediaHit
 import com.changyow.mediadler.data.post.postSourceKey
+import com.changyow.mediadler.data.semantic.E5Encoder
+import com.changyow.mediadler.data.semantic.SemanticHit
 import com.changyow.mediadler.data.semantic.SemanticPassage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal const val SEMANTIC_PASSAGE = "相關段落"
+
+internal fun SemanticHit.passageHit() = PostMediaHit(-1, article, SEMANTIC_PASSAGE, text, null, listOf(text))
+
 private data class RelatedPost(val location: ArchiveLocation, val source: String, val title: String)
 
 private sealed interface RelatedPosts {
     data class Message(val text: String) : RelatedPosts
-    data class Missing(val passages: List<SemanticPassage>) : RelatedPosts
-    data class Matches(val posts: List<Pair<RelatedPost, String>>) : RelatedPosts
+    data class Missing(val passages: List<SemanticPassage>, val needsDownload: Boolean) : RelatedPosts
+    data class Matches(val posts: List<Pair<RelatedPost, PostMediaHit>>) : RelatedPosts
 }
 
 private suspend fun Context.relatedPosts(
@@ -69,11 +77,11 @@ private suspend fun Context.relatedPosts(
     val selected = passages.filter { it.key == source.location.key }
     if (selected.isEmpty()) return@withContext RelatedPosts.Message("這篇貼文沒有可比對的文字")
     val hits = search.related(source.location.key, passages)
-        ?: return@withContext RelatedPosts.Missing(selected)
+        ?: return@withContext RelatedPosts.Missing(selected, !E5Encoder.installed(this@relatedPosts))
     val matches = hits.filterNot { byKey.getValue(it.key).source == source.source }
         .distinctBy { byKey.getValue(it.key).source }
         .relatedPassages()
-        .map { byKey.getValue(it.key) to it.text }
+        .map { byKey.getValue(it.key) to it.passageHit() }
     if (matches.isEmpty()) RelatedPosts.Message("已建立索引的收藏中沒有相似貼文")
     else RelatedPosts.Matches(matches)
 }
@@ -101,7 +109,10 @@ internal fun RelatedPostsButton(current: (ArchiveLocation) -> Boolean) {
         }
     }
     if (state.confirmDownload != null) {
-        SemanticConsent(search, state)
+        SemanticConsent(state) {
+            search.clear()
+            open = false
+        }
         return
     }
     val response = result
@@ -112,17 +123,19 @@ internal fun RelatedPostsButton(current: (ArchiveLocation) -> Boolean) {
             when (response) {
                 null -> Text("正在比對收藏…")
                 is RelatedPosts.Message -> Text(response.text)
-                is RelatedPosts.Missing -> Text(state.progress ?: "這篇貼文還沒有離線索引")
+                is RelatedPosts.Missing -> Text(state.progress ?: if (response.needsDownload) {
+                    "需先下載離線搜尋模型（約 $semanticDownloadSize）"
+                } else "這篇貼文還沒有離線索引")
                 is RelatedPosts.Matches -> LazyColumn {
                     items(response.posts, key = { it.first.location.key }) { (post, passage) ->
                         ListItem(
                             headlineContent = { Text(post.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(passage, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text(passage.snippet, maxLines = 3, overflow = TextOverflow.Ellipsis) },
                             trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             modifier = Modifier.clickable {
                                 open = false
-                                context.startActivity(post.location.intent(context))
+                                context.startActivity(PostMarkdownActivity.atMatch(post.location.intent(context), passage, emptyList()))
                             },
                         )
                     }

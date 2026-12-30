@@ -29,6 +29,7 @@ import kotlinx.serialization.json.Json
 internal object PostArchiveZip {
     private const val VERSION = 2
     private const val MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+    private const val MAX_SHARE_MARKDOWN_MIB = 64L
     private val headerJson = Json { ignoreUnknownKeys = true }
 
     data class Source(
@@ -69,6 +70,12 @@ internal object PostArchiveZip {
         val count: Int,
         val items: List<Item>,
         val unreadable: List<Failure>,
+    )
+
+    class Import(
+        val items: List<Item>,
+        val unreadable: List<Failure>,
+        val restore: suspend (Item, File) -> PostArchive,
     )
 
     @Serializable
@@ -205,7 +212,7 @@ internal object PostArchiveZip {
     }
 
     fun inspect(zip: ZipFile): Manifest {
-        val entry = requireNotNull(zip.getEntry(METADATA_NAME)) { "缺少 archive.json，請選擇含備份清單的貼文 ZIP" }
+        val entry = requireNotNull(zip.getEntry(METADATA_NAME)) { "備份缺少 archive.json" }
         require(entry.size in 1L..MAX_MANIFEST_BYTES.toLong()) { "備份清單大小異常" }
         val bytes = ByteArray(entry.size.toInt())
         zip.getInputStream(entry).use { stream ->
@@ -242,10 +249,47 @@ internal object PostArchiveZip {
         return manifest
     }
 
+    fun openBackup(zip: ZipFile): Import {
+        val manifest = inspect(zip)
+        return Import(manifest.items, manifest.unreadable) { item, directory -> restore(zip, item, directory) }
+    }
+
+    suspend fun openShare(zip: ZipFile, staged: File): Import {
+        val names = mutableSetOf<String>()
+        for (entry in zip.entries()) {
+            require(names.add(entry.name)) { "ZIP 含有重複檔案" }
+        }
+        val markdown = requireNotNull(zip.getEntry(MARKDOWN_NAME)) { "備份缺少 post.md" }
+        val captured = readStagedPost(staged, markdown.time) { path ->
+            require(names.remove(path)) { missingFiles(listOf(path)) }
+            val entry = checkNotNull(zip.getEntry(path))
+            if (path.endsWith(".md")) require(entry.size <= MAX_SHARE_MARKDOWN_MIB * 1024 * 1024) {
+                "$path 超過舊版分享包的 $MAX_SHARE_MARKDOWN_MIB MiB 匯入上限"
+            }
+            val file = File(staged, path)
+            extract(zip, entry, file)
+            if (path == MARKDOWN_NAME) {
+                val header = readIndexedArchiveHeader(file.inputStream(), 256_000)
+                require(header.isPostBackup) { "無法辨識 post.md 為貼文備份" }
+            }
+            file
+        }
+        require(names.isEmpty()) { "ZIP 含有非貼文檔案" }
+        val archive = captured.archive
+        val hashes = fileHashes(archive, staged, captured.originalId, captured.version)
+        val item = Item("", archive, "單篇分享包", captured.originalId, captured.version, hashes)
+        return Import(listOf(item), emptyList()) { _, directory ->
+            for (file in checkNotNull(staged.listFiles())) {
+                Files.move(file.toPath(), File(directory, file.name).toPath())
+            }
+            archive
+        }
+    }
+
     suspend fun restore(input: InputStream, directory: File): PostArchive =
-        withPostZip(input, directory) { zip, manifest ->
-            require(manifest.items.size == 1) { "請選擇單篇貼文備份" }
-            restore(zip, manifest.items.single(), directory)
+        withPostZip(input, directory) { backup ->
+            require(backup.items.size == 1) { "請選擇單篇貼文備份" }
+            backup.restore(backup.items.single(), directory)
         }
 
     suspend fun restore(zip: ZipFile, item: Item, directory: File): PostArchive {
@@ -254,25 +298,14 @@ internal object PostArchiveZip {
         val paths = archive.paths()
         val files = paths.associateWith { zip.getEntry(item.path(it)) }
         val missing = files.filterValues { it == null }.keys
-        require(missing.isEmpty()) { "備份缺少 ${missing.joinToString("、")}" }
-        var available = directory.usableSpace
+        require(missing.isEmpty()) { missingFiles(missing) }
         if (archive.media.isNotEmpty() || paths.any { it.startsWith("media/") }) {
             check(File(directory, "media").mkdir()) { "無法建立附件資料夾" }
         }
         for ((path, entry) in files) {
             context.ensureActive()
-            val file = checkNotNull(entry)
-            require(file.size > 0L) { "檔案內容不完整 $path" }
-            require(file.size <= available) { "儲存空間不足，無法還原貼文" }
-            available -= file.size
-            try {
-                CheckedInputStream(zip.getInputStream(file), CRC32()).use { stream ->
-                    val hash = File(directory, path).outputStream().use { stream.copyAndHash(it, file.size) }
-                    require(hash == item.sha256[path] && stream.checksum.value == file.crc) { "檔案校驗失敗 $path" }
-                }
-            } catch (error: IOException) {
-                throw IOException("無法還原 $path", error)
-            }
+            val hash = extract(zip, checkNotNull(entry), File(directory, path))
+            require(hash == item.sha256[path]) { "檔案校驗失敗 $path" }
         }
         val images = archive.mainMedia.filterNot(PostArchiveMedia::isVideo)
         if (images.isNotEmpty()) restoreImages(directory, images)
@@ -281,6 +314,24 @@ internal object PostArchiveZip {
             require(hash == item.sha256[MARKDOWN_NAME]) { "串文內容或附件位置與 $MARKDOWN_NAME 不符" }
         }
         return archive
+    }
+
+    private fun missingFiles(paths: Collection<String>) = "備份缺少" + paths.joinToString("、") {
+        if (it.endsWith(".mp4")) "影片 $it" else " $it"
+    }
+
+    private suspend fun extract(zip: ZipFile, entry: ZipEntry, file: File): String {
+        require(entry.size > 0L) { "檔案內容不完整 ${entry.name}" }
+        require(entry.size <= checkNotNull(file.parentFile).usableSpace) { "儲存空間不足，無法還原貼文" }
+        try {
+            return CheckedInputStream(zip.getInputStream(entry), CRC32()).use { stream ->
+                val hash = file.outputStream().use { stream.copyAndHash(it, entry.size) }
+                require(stream.checksum.value == entry.crc) { "檔案校驗失敗 ${entry.name}" }
+                hash
+            }
+        } catch (error: IOException) {
+            throw IOException("無法還原 ${entry.name}", error)
+        }
     }
 
     private fun PostArchive.validate(originalId: String?, version: String?) {
@@ -398,7 +449,7 @@ internal object PostArchiveZip {
 internal suspend fun <T> withPostZip(
     input: InputStream,
     cache: File,
-    action: suspend (ZipFile, PostArchiveZip.Manifest) -> T,
+    action: suspend (PostArchiveZip.Import) -> T,
 ): T {
     val source = File.createTempFile("post-import-", ".zip", cache)
     try {
@@ -412,7 +463,15 @@ internal suspend fun <T> withPostZip(
                 output.write(buffer, 0, count)
             }
         }
-        return ZipFile(source).use { zip -> action(zip, PostArchiveZip.inspect(zip)) }
+        return ZipFile(source).use { zip ->
+            if (zip.getEntry(METADATA_NAME) != null) return@use action(PostArchiveZip.openBackup(zip))
+            val staged = Files.createTempDirectory(cache.toPath(), "post-share-").toFile()
+            try {
+                action(PostArchiveZip.openShare(zip, staged))
+            } finally {
+                staged.deleteRecursively()
+            }
+        }
     } finally {
         Files.deleteIfExists(source.toPath())
     }

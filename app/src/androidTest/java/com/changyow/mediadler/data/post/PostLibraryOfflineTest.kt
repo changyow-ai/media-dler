@@ -101,14 +101,14 @@ class PostLibraryOfflineTest {
             for (directory in listOf(previous, local, identical, edited, clip)) check(directory.deleteRecursively())
             assertNull(network.activeNetwork)
             ZipFile(backup).use { zip ->
-                val manifest = PostArchiveZip.inspect(zip)
+                val manifest = PostArchiveZip.openBackup(zip)
                 assertTrue(manifest.unreadable.isEmpty())
-                assertEquals(4, manifest.count)
+                assertEquals(4, manifest.items.size)
                 val versions = manifest.items.filter { it.originalId == old.id }.map { it.version }
                 assertEquals(2, versions.count { it == "${old.id}/${current.createdAt}" })
                 assertEquals(1, versions.count { it == "${old.id}/${old.createdAt}" })
-                for (item in manifest.items) assertTrue(store.restoreItem(zip, item, temp) { true })
-                for (item in manifest.items) assertFalse(store.restoreItem(zip, item, temp) { error("Duplicate") })
+                for (item in manifest.items) assertTrue(store.restoreItem(manifest, item, temp) { true })
+                for (item in manifest.items) assertFalse(store.restoreItem(manifest, item, temp) { error("Duplicate") })
             }
             check(temp.deleteRecursively())
             val restored = store.list(refresh = true)

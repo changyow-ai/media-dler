@@ -16,11 +16,16 @@ import android.text.TextPaint
 import androidx.core.graphics.withSave
 import androidx.core.graphics.withTranslation
 import coil.size.Precision
+import com.changyow.mediadler.data.post.PostArticle
 import com.changyow.mediadler.data.post.PostArticleBlock
 import com.changyow.mediadler.data.post.PostEntry
+import com.changyow.mediadler.data.post.PostMarkdownAttachment
+import com.changyow.mediadler.data.post.PostMarkdownDocument
+import com.changyow.mediadler.data.post.PostMarkdownSection
 import com.changyow.mediadler.data.post.PostMedia
 import com.changyow.mediadler.data.post.PostMediaKind
 import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.data.post.articleHeading
 import com.changyow.mediadler.data.post.articleText
 import com.changyow.mediadler.data.post.interruptionLabel
 import com.changyow.mediadler.data.post.postDateLabel
@@ -47,11 +52,59 @@ private const val TILE_HEIGHT = 3072
 
 internal data class ThreadImage(val file: File, val width: Int, val height: Int, val tiles: List<Bitmap>)
 
-internal class ThreadImageContent(post: SocialPost, excluded: IntArray) {
-    val selected = post.withSelectedAttachments(post.media.indices.map { it !in excluded })
+private fun PostMarkdownDocument.imageEntries(articles: PostMarkdownDocument?): List<PostEntry> {
+    fun PostMarkdownAttachment.image(): PostMedia? {
+        if (isVideo || uri == null) return null
+        return PostMedia(uri.toString(), PostMediaKind.IMAGE)
+    }
+
+    val media = attachments.iterator()
+    var articleNumber = 0
+    return entries.map { entry ->
+        val photos = List(entry.mediaCount) { media.next() }.mapNotNull { it.image() }
+        val inline = mutableListOf<PostMedia>()
+        val article = entry.articleTitle?.articleHeading()?.let { title ->
+            val saved = articles?.article(++articleNumber)?.takeIf { it.title.articleHeading() == title }
+            val link = saved?.sourceUrl ?: entry.sourceUrl ?: sourceUrl ?: return@let null
+            val blocks = saved?.sections.orEmpty().mapNotNull { section ->
+                when (section) {
+                    is PostMarkdownSection.Paragraph -> PostArticleBlock.Text(section.markdown)
+                    is PostMarkdownAttachment -> section.image()?.let { image ->
+                        inline += image
+                        PostArticleBlock.Media(image.url)
+                    }
+                }
+            }
+            PostArticle(link, title, blocks)
+        }
+        PostEntry(entry.id, entry.sourceUrl, entry.text, entry.author, entry.publishedAt, entry.replyTo,
+            entry.quote, photos, article, inline)
+    }
+}
+
+internal class ThreadImageContent private constructor(
+    sources: List<PostEntry>,
+    val interruption: String?,
+    val saved: Boolean,
+) {
+    constructor(post: SocialPost, excluded: IntArray) : this(
+        post.withSelectedAttachments(post.media.indices.map { it !in excluded }).entries,
+        post.interruptionLabel,
+        false,
+    )
+
+    constructor(document: PostMarkdownDocument, articles: PostMarkdownDocument?) : this(
+        document.imageEntries(articles),
+        if (document.threadInterrupted) interruptionLabel(document.entries.size) else null,
+        true,
+    )
+
     private val segments = mutableListOf<PostParagraph>()
     val paragraphs: List<PostParagraph> get() = segments
-    val entries = selected.entries.mapIndexed { index, entry -> Entry(index, entry) }
+    val entries = sources.mapIndexed { index, entry -> Entry(index, entry) }
+    val imageCount = sources.sumOf { entry ->
+        (entry.media + entry.articleMedia).count { it.kind == PostMediaKind.IMAGE }
+    }
 
     inner class Entry(private val index: Int, val source: PostEntry) {
         val body = text(source.text)
@@ -62,7 +115,7 @@ internal class ThreadImageContent(post: SocialPost, excluded: IntArray) {
         }
 
         private fun text(value: String, isTitle: Boolean = false): Text {
-            val ranges = value.translationRanges()
+            val ranges = if (saved) emptyList() else value.translationRanges()
             val firstId = segments.size + 1
             ranges.forEachIndexed { offset, range ->
                 segments.add(PostParagraph(firstId + offset, value.substring(range), isTitle, index))
@@ -92,8 +145,7 @@ internal suspend fun Context.createThreadImage(
     content: ThreadImageContent,
     translations: Map<Int, String>?,
 ): ThreadImage = withContext(Dispatchers.IO) {
-    val selected = content.selected
-    val imageCount = selected.media.count { it.kind == PostMediaKind.IMAGE }
+    val imageCount = content.imageCount
     val imageWidth = minOf(RIGHT - LEFT, sqrt(MAX_PIXELS / (2.0 * imageCount.coerceAtLeast(1))).toInt())
     val ink = 0xff17201d.toInt()
     val teal = 0xff006b5e.toInt()
@@ -135,11 +187,17 @@ internal suspend fun Context.createThreadImage(
 
     suspend fun image(item: PostMedia, index: Int) {
         if (item.kind != PostMediaKind.IMAGE) return
-        val drawable = postHttpsUri(item.url)?.let {
-            loadPostImage(Uri.parse(item.url), item.headers, imageWidth, imageWidth * 2, Precision.EXACT).drawable
-        }
+        val uri = Uri.parse(item.url)
+        val allowed = if (content.saved) uri.scheme == "file" else postHttpsUri(item.url) != null
+        val drawable = if (allowed) {
+            loadPostImage(uri, item.headers, imageWidth, imageWidth * 2, Precision.EXACT).drawable
+        } else null
         val bitmap = (drawable as? BitmapDrawable)?.bitmap
-            ?: throw IOException("${postEntryLabel(index)}的圖片無法讀取，請重試或取消勾選該圖片。")
+        if (bitmap == null) {
+            if (!content.saved) throw IOException("${postEntryLabel(index)}的圖片無法讀取，請重試或取消勾選該圖片。")
+            paragraph("備份圖片無法開啟", 34, muted)
+            return
+        }
         y += 32
         val bounds = RectF(LEFT.toFloat(), y.toFloat(), RIGHT.toFloat(),
             y + (RIGHT - LEFT) * bitmap.height.toFloat() / bitmap.width)
@@ -154,10 +212,10 @@ internal suspend fun Context.createThreadImage(
 
     y += maxOf(
         text(platform, 57, bold = true, left = 48, right = 610),
-        text("${selected.entries.size} 則貼文", 45, teal, true, left = 610, align = Layout.Alignment.ALIGN_OPPOSITE),
+        text("${content.entries.size} 則貼文", 45, teal, true, left = 610, align = Layout.Alignment.ALIGN_OPPOSITE),
     ) + 34
     val divider = y.toFloat()
-    selected.interruptionLabel?.let { paragraph(it, 40, 0xffb3261e.toInt()) }
+    content.interruption?.let { paragraph(it, 40, 0xffb3261e.toInt()) }
     for ((index, item) in content.entries.withIndex()) {
         ensureActive()
         val entry = item.source
@@ -193,7 +251,7 @@ internal suspend fun Context.createThreadImage(
     val height = y + 62
     val scale = minOf(1.0, sqrt(MAX_PIXELS / (WIDTH.toDouble() * height)), MAX_HEIGHT.toDouble() / height)
     if (WIDTH * scale < MIN_WIDTH) {
-        throw IOException(if (imageCount == 0) "串文太長，無法產生單張長圖。" else "串文太長，請減少勾選的圖片後再試。")
+        throw IOException(if (imageCount == 0 || content.saved) "串文太長，無法產生單張長圖。" else "串文太長，請減少勾選的圖片後再試。")
     }
     val output = Bitmap.createBitmap((WIDTH * scale).roundToInt(), (height * scale).roundToInt(), Bitmap.Config.ARGB_8888)
     val canvas = Canvas(output)

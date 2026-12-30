@@ -49,10 +49,6 @@ import com.changyow.mediadler.transcribe.TranscriptJob
 import com.changyow.mediadler.transcribe.TranscriptStatus
 import kotlin.math.roundToInt
 
-/**
- * Result page for a transcription [job]. Streams live text + progress while RUNNING (with a 放棄
- * cancel), then the selectable transcript with copy / share, or an error.
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TranscribeScreen(
@@ -149,7 +145,11 @@ internal fun TranscribeScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    if (job?.status == TranscriptStatus.FAILED) "轉錄失敗" else "逐字稿",
+                                    when {
+                                        running -> "已加入「轉錄記錄」"
+                                        job?.status == TranscriptStatus.FAILED -> "轉錄失敗"
+                                        else -> "逐字稿"
+                                    },
                                     modifier = Modifier.weight(1f),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = if (job?.status == TranscriptStatus.FAILED) {
@@ -182,12 +182,7 @@ internal fun TranscribeScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                running -> Text(
-                                    "辨識出的文字會顯示在這裡。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                else -> Text(
+                                job == null -> Text(
                                     "找不到這筆轉錄記錄。",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -203,10 +198,13 @@ internal fun TranscribeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("關閉") }
                     if (running) {
-                        OutlinedButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) { Text("放棄") }
+                        TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("停止轉錄", color = MaterialTheme.colorScheme.error)
+                        }
+                        Button(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("在背景繼續") }
                     } else {
+                        TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("關閉") }
                         OutlinedButton(
                             onClick = { copyToClipboard(context, displayText) },
                             enabled = text.isNotBlank(),

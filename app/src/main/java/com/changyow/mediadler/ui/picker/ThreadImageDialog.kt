@@ -50,7 +50,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.PostAiConfig
+import com.changyow.mediadler.data.post.PostMarkdownDocument
 import com.changyow.mediadler.data.post.SocialPost
+import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.sharePostFile
 import java.io.File
 import java.io.IOException
@@ -60,6 +62,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
+internal fun SavedThreadImageDialog(
+    document: PostMarkdownDocument,
+    article: Result<PostMarkdownDocument>?,
+    onClose: () -> Unit,
+) {
+    val platform = remember(document.sourceUrl) {
+        document.sourceUrl?.let(SocialPostPlatform::fromUrl)?.label ?: "貼文備份"
+    }
+    val content by produceState<ThreadImageContent?>(null, document, article) {
+        if (document.articleTitle == null || article != null) {
+            value = withContext(Dispatchers.Default) { ThreadImageContent(document, article?.getOrNull()) }
+        }
+    }
+    ThreadImagePreview(platform, content, null, onClose)
+}
+
+@Composable
 internal fun ThreadImageDialog(
     platform: String,
     post: SocialPost?,
@@ -67,6 +86,26 @@ internal fun ThreadImageDialog(
     profile: ApiProfile?,
     config: PostAiConfig,
     generate: suspend (ApiProfile, PostAiConfig, String, String) -> String,
+    onClose: () -> Unit,
+) {
+    if (post == null || post.entries.size < 2) return
+    val content by produceState<ThreadImageContent?>(null, post, excluded) {
+        value = withContext(Dispatchers.Default) { ThreadImageContent(post, excluded) }
+    }
+    ThreadImagePreview(platform, content, ThreadTranslation(profile, config, generate), onClose)
+}
+
+private class ThreadTranslation(
+    val profile: ApiProfile?,
+    val config: PostAiConfig,
+    val generate: suspend (ApiProfile, PostAiConfig, String, String) -> String,
+)
+
+@Composable
+private fun ThreadImagePreview(
+    platform: String,
+    content: ThreadImageContent?,
+    translation: ThreadTranslation?,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -101,10 +140,8 @@ internal fun ThreadImageDialog(
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
-    if (post == null || post.entries.size < 2) return
-    val content = produceState<ThreadImageContent?>(null, post, excluded) {
-        value = withContext(Dispatchers.Default) { ThreadImageContent(post, excluded) }
-    }.value
+    val profile = translation?.profile
+    val config = translation?.config
     val paragraphCount = content?.paragraphs?.size ?: 0
     val translations = remember(content, profile, config) { mutableStateMapOf<Int, String>() }
     var showTranslation by remember(content, profile, config) { mutableStateOf(false) }
@@ -118,9 +155,10 @@ internal fun ThreadImageDialog(
             if (content == null) return@LaunchedEffect
             result = try {
                 val text = if (translated) {
-                    val selected = checkNotNull(profile)
+                    val request = checkNotNull(translation)
+                    val selected = checkNotNull(request.profile)
                     translatePost(content.paragraphs, translations) { input, instructions ->
-                        generate(selected, config, input, instructions)
+                        request.generate(selected, request.config, input, instructions)
                     }
                     translations.toMap()
                 } else null
@@ -132,7 +170,7 @@ internal fun ThreadImageDialog(
         val image = result?.getOrNull()
         Column(Modifier.padding(start = 20.dp, top = 16.dp, end = 12.dp, bottom = 12.dp)) {
             PickerHeader("長圖預覽", image?.let { "PNG · ${it.width} × ${it.height}" }, close)
-            if (paragraphCount > 0) {
+            if (translation != null && paragraphCount > 0) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp)) {
                     SegmentedButton(
                         selected = !translated,
@@ -177,7 +215,7 @@ internal fun ThreadImageDialog(
                     image.tiles.forEachIndexed { index, tile ->
                         Image(
                             tile.asImageBitmap(),
-                            if (index == 0) "$platform 串文長圖，共 ${post.entries.size} 則" else null,
+                            if (index == 0) "$platform 串文長圖，共 ${checkNotNull(content).entries.size} 則" else null,
                             modifier = Modifier.fillMaxWidth().aspectRatio(tile.width.toFloat() / tile.height),
                             contentScale = ContentScale.FillBounds,
                         )
@@ -209,7 +247,7 @@ internal fun ThreadImageDialog(
             }
         }
     }
-    if (confirm) {
+    if (confirm && translation != null) {
         val dismiss = { confirm = false }
         AlertDialog(
             onDismissRequest = dismiss,
@@ -218,7 +256,7 @@ internal fun ThreadImageDialog(
                 if (profile == null) {
                     Text("請在「設定 → API 管理 → 貼文整理」選擇 OpenAI 金鑰與文字模型。")
                 } else {
-                    Text("將串文、引用和文章的文字傳送到 ${profile.name}（${config.model}），可能產生費用。圖片和個人備註不會送出。")
+                    Text("將串文、引用和文章的文字傳送到 ${profile.name}（${translation.config.model}），可能產生費用。圖片和個人備註不會送出。")
                 }
             },
             confirmButton = {

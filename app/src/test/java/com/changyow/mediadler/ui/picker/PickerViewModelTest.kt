@@ -13,14 +13,23 @@ import com.changyow.mediadler.core.repo.SettingsRepository
 import com.changyow.mediadler.data.web.SitePageClient
 import com.changyow.mediadler.download.DownloadQueue
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
@@ -38,11 +47,45 @@ class PickerViewModelTest {
     @After fun resetDispatcher() { Dispatchers.resetMain() }
     private val items = listOf("A", "B").map { MediaItem("https://example.com/$it", null, it, it, null, null, false, emptyList()) }
 
+    @Test fun stalledSourceTimesOutAndALateResultDoesNotReplaceTheRetry() = runTest {
+        val queue = DownloadQueue(Store(), temporary.newFolder())
+        val stalled = CompletableDeferred<List<MediaItem>>()
+        val extractor = object : MediaExtractor {
+            var first = true
+            override suspend fun extract(url: String): Result<List<MediaItem>> {
+                if (first) {
+                    first = false
+                    return Result.success(withContext(NonCancellable) { stalled.await() })
+                }
+                delay(20_000)
+                return Result.success(items)
+            }
+        }
+        val vm = PickerViewModel("https://example.com/media", extractor, settings(ShareMode.ASK), queue)
+        advanceTimeBy(90_000)
+        runCurrent()
+        assertIs<PickerViewModel.UiState.Error>(vm.state.value)
+        vm.retry()
+        advanceTimeBy(15_000)
+        assertIs<PickerViewModel.UiState.Resolving>(vm.state.value)
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(items, assertIs<PickerViewModel.UiState.Picker>(vm.state.value).items)
+        stalled.complete(emptyList())
+        runCurrent()
+        assertEquals(items, assertIs<PickerViewModel.UiState.Picker>(vm.state.value).items)
+        assertTrue(queue.tasks.value.isEmpty())
+    }
+
     @Test fun oneTapCommitsTheWholeBatchBeforeReportingSubmitted() = runBlocking {
         val store = Store()
         val queue = DownloadQueue(store, File(temporary.newFolder(), "work"))
         val initialTransactions = store.transactions
+        val commit = CountDownLatch(1)
+        store.commit = commit
         val vm = model(queue, ShareMode.ONE_TAP)
+        assertEquals(PickerViewModel.UiState.Queuing, vm.state.value)
+        commit.countDown()
         assertEquals(PickerViewModel.UiState.Submitted(2), withTimeout(5_000) { vm.state.first { it is PickerViewModel.UiState.Submitted } })
         assertEquals(initialTransactions + 1, store.transactions)
         assertEquals(listOf("A", "B"), queue.tasks.value.map { it.title })
@@ -75,9 +118,13 @@ class PickerViewModelTest {
         val store = Store()
         val queue = DownloadQueue(store, temporary.newFolder())
         val page = "https://play.8maple.st/play/test-2-4.html"
+        val commit = CountDownLatch(1)
+        store.commit = commit
         val vm = PickerViewModel(page, object : MediaExtractor {
             override suspend fun extract(url: String): Result<List<MediaItem>> = error("入列時不能解析串流")
         }, settings(ShareMode.ASK), queue)
+        assertEquals(PickerViewModel.UiState.Queuing, vm.state.value)
+        commit.countDown()
         assertEquals(PickerViewModel.UiState.Submitted(1), withTimeout(5_000) { vm.state.first { it is PickerViewModel.UiState.Submitted } })
         assertEquals(page, assertIs<QueuedSpec.Page>(store.records.single().spec).page.playbackUrl)
         assertEquals(null, store.records.single().resolvedRequest)
@@ -120,9 +167,11 @@ class PickerViewModelTest {
         var records = emptyList<QueuedDownload>()
         var transactions = 0
         var fail = false
+        var commit: CountDownLatch? = null
         override fun read() = records
         override fun transact(change: (List<QueuedDownload>) -> List<QueuedDownload>): List<QueuedDownload> {
             val updated = change(records)
+            commit?.let { check(it.await(5, TimeUnit.SECONDS)) }
             if (fail) error("無法保存任務")
             transactions++
             records = updated

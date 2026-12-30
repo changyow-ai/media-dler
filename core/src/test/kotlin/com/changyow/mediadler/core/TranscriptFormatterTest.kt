@@ -24,6 +24,26 @@ class TranscriptFormatterTest {
         )
     }
 
+    @Test fun spacesEnglishHoursWithoutSplittingProductNamesOrLinks() {
+        val cues = listOf(
+            TranscriptSegment("time", "Meet on Sunday at9,", 0, 1400),
+            TranscriptSegment("file", "play MP4 at10:30. At8pm visit https://example.com/at9.", 1400, 4600),
+        )
+        val raw = cues.joinToString(" ") { it.text }
+        val expected = "Meet on Sunday at 9, play MP4 at 10:30. At 8pm visit https://example.com/at9."
+        assertEquals(expected, TranscriptFormatter.spaceEnglishTimes(raw))
+        assertEquals(listOf(TranscriptParagraph(expected, listOf("time", "file"))), TranscriptFormatter.paragraphs(raw, cues))
+    }
+
+    @Test fun onlySpacesCompleteClockTimes() {
+        val raw = "Contact at9@example.org or visit at9.com at9:30 to read the at99-X manual. " +
+            "Start at23:59. Keep at24 and at7:60."
+        val expected = "Contact at9@example.org or visit at9.com at 9:30 to read the at99-X manual. " +
+            "Start at 23:59. Keep at24 and at7:60."
+        assertEquals(expected, TranscriptFormatter.spaceEnglishTimes(raw))
+        assertEquals(expected, TranscriptFormatter.format(raw))
+    }
+
     @Test fun usesConnectivesWhenPlainTextHasNoTimings() {
         val raw = "今天我們會介紹Android Studio然後打開專案看一下Gradle的設定接下來我們檢查版本最後記得關閉"
         val expected = "今天我們會介紹 Android Studio，然後打開專案看一下 Gradle 的設定。接下來我們檢查版本，最後記得關閉。"

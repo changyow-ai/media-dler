@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
 import coil.compose.AsyncImage
 import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.appContainer
@@ -87,11 +88,59 @@ import com.changyow.mediadler.ui.home.hasDownloadedFile
 import com.changyow.mediadler.ui.transcribe.PostVideoTranscriptButton
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private enum class PostAction { BACKUP, DOWNLOAD, SAVE_LATER }
 private enum class ReadingAction(val label: String) {
     TRANSLATE("翻譯整篇"), ASK("直接提問"), HIGHLIGHTS("貼文重點"), SUMMARY("用 OpenAI 整理貼文")
+}
+
+@Composable
+internal fun PostBackupSheet(work: Flow<WorkInfo?>, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val status by remember(work) {
+        work.map { job ->
+            val archive = if (job != null && job.state.isFinished) {
+                context.appContainer.postArchives.load(job.id.toString())
+            } else null
+            job to archive
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val job = status?.first
+    val archive = status?.second
+    val title = when (job?.state) {
+        null -> if (status == null) "正在查詢備份…" else "找不到這筆備份紀錄"
+        WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "貼文備份排隊中"
+        WorkInfo.State.RUNNING -> if (job.progress.getBoolean(PostBackupWorker.PUBLISHING, false)) {
+            "正在寫入備份資料夾"
+        } else "正在備份貼文"
+        WorkInfo.State.SUCCEEDED -> if (archive != null) "貼文已備份" else "找不到貼文備份"
+        WorkInfo.State.FAILED -> if (archive != null) "已存於 App，無法寫入備份資料夾" else "貼文備份失敗"
+        WorkInfo.State.CANCELLED -> "貼文備份已取消"
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (job != null && !job.state.isFinished) Text("關閉後仍會在背景備份。")
+                if (archive != null && archive.media.isNotEmpty()) Text("已儲存 ${archive.media.size} 個附件")
+                archive?.mediaWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                job?.outputData?.getString(PostBackupWorker.FAILURE)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            if (archive != null) {
+                TextButton(onClick = {
+                    context.startActivity(PostMarkdownActivity.intent(context, archive.id))
+                    onClose()
+                }) { Text("開啟貼文") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("關閉") } },
+    )
 }
 
 @Composable

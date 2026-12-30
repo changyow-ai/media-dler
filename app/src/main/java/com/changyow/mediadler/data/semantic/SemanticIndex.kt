@@ -18,7 +18,21 @@ internal data class SemanticPassage(val key: String, val text: String, val artic
 internal data class SemanticHit(val key: String, val text: String, val score: Float, val article: Boolean)
 
 internal fun semanticPassages(key: String, text: String, article: Boolean = false): List<SemanticPassage> = buildList {
-    for (paragraph in text.lineSequence()) {
+    text.forEachSemanticPassage { add(SemanticPassage(key, it, article)) }
+}
+
+internal fun String.semanticPassageOffset(passage: String): Int {
+    var offset = 0
+    forEachSemanticPassage { excerpt ->
+        val start = indexOf(excerpt, offset)
+        if (excerpt == passage) return start
+        offset = start + excerpt.length
+    }
+    return -1
+}
+
+private inline fun String.forEachSemanticPassage(emit: (String) -> Unit) {
+    for (paragraph in lineSequence()) {
         var start = 0
         while (start < paragraph.length) {
             var end = start
@@ -31,7 +45,7 @@ internal fun semanticPassages(key: String, text: String, article: Boolean = fals
             }
             if (end < paragraph.length && boundary > start) end = boundary
             val excerpt = paragraph.substring(start, end).trim()
-            if (excerpt.isNotEmpty()) add(SemanticPassage(key, excerpt, article))
+            if (excerpt.isNotEmpty()) emit(excerpt)
             start = end
         }
     }

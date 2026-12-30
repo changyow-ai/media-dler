@@ -55,7 +55,10 @@ class PostScanDeviceTest {
             val bare = directory.add("貼文備份 [${UUID.randomUUID()}].md", "$source\n\n")
             val legacy = directory.add("舊備份.md", "舊文\n\n作者：Alice\n\n$source\n\n")
             val stale = directory.add("舊文 [${UUID.randomUUID()}].md", "舊文\n\n$source\n\n")
-            val flat = directory.add("Alice 散步 [${UUID.randomUUID()}].md", "散步\n\n作者：Alice  \n$source\n\n")
+            val old = directory.add("Alice 散步 [${UUID.randomUUID()}].md", "散步\n\n作者：Alice\n\n$source\n\n")
+            val currentId = UUID.randomUUID()
+            val flat = directory.add("Bob 日出 [$currentId].md",
+                "日出\n\n作者：Bob  \n$source\n\n[media-dler-archive]: $currentId/123\n\n")
             val group = checkNotNull(directory.createDirectory("相簿 [${UUID.randomUUID()}]"))
             val grouped = group.add("post.md", "相簿\n\n[X 文章：遊記](article.md)\n\n$source\n\n" +
                 "[影片 1](media/video-01.mp4)\n\n[影片 2](media/video-02.mp4)\n\n")
@@ -72,16 +75,25 @@ class PostScanDeviceTest {
             assertFalse(index.incomplete)
             val docs = index.archives.filter { it.parentUri == directory.uri || it.parentUri == group.uri }
                 .associateBy(IndexedPostArchive::markdownUri)
-            assertEquals(setOf(legacy.uri, stale.uri, flat.uri, grouped.uri), docs.keys)
+            assertEquals(setOf(legacy.uri, stale.uri, old.uri, flat.uri, grouped.uri), docs.keys)
+            assertEquals(setOf(stale.uri, old.uri, flat.uri, grouped.uri), docs.filterValues { it.canDelete }.keys)
+            for (document in listOf(old, flat)) {
+                val opened = readPostMarkdown(checkNotNull(resolver.openInputStream(document.uri)),
+                    checkNotNull(document.name), null) { null }
+                assertEquals(if (document == old) "散步" else "日出", opened.text)
+                assertEquals("https://x.com/example/status/1", opened.sourceUrl)
+            }
             assertFalse(docs.getValue(legacy.uri).canDelete)
             assertFalse(reopened.delete(tree, docs.getValue(legacy.uri)))
             val changed = docs.getValue(stale.uri)
             assertTrue(changed.canDelete)
             stale.write("替換後的普通筆記\n\n$source\n\n")
             assertFalse(reopened.delete(tree, changed))
+            assertTrue(reopened.delete(tree, docs.getValue(old.uri)))
             assertTrue(reopened.delete(tree, docs.getValue(flat.uri)))
             assertTrue(reopened.delete(tree, docs.getValue(grouped.uri)))
             assertFalse(owned.exists())
+            assertFalse(old.exists())
             assertFalse(flat.exists())
             assertFalse(grouped.exists())
             assertEquals("私人筆記", plain.read())

@@ -3,6 +3,7 @@ package com.changyow.mediadler.data.post
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -57,7 +58,23 @@ class PostMetadataTest {
         val intent = Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_POST_ARCHIVES, true)
         try {
             ActivityScenario.launch<MainActivity>(intent).use {
-                enterPostText("西門集合")
+                enterPostText("書店")
+                postNode("正文 · 午後書店散步")
+                postNode("西門集合")
+                clickPostNode("清除搜尋")
+                postNode("午後書店散步")
+                postNode("西門集合")
+                enterPostText("西門")
+                postNode("備註 · 西門集合")
+                captureCollection("note-search-result")
+                val notes = buildList<String> {
+                    fun visit(node: AccessibilityNodeInfo) {
+                        node.text?.toString()?.takeIf { "西門集合" in it }?.let { add(it) }
+                        repeat(node.childCount) { node.getChild(it)?.let(::visit) }
+                    }
+                    visit(checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow))
+                }
+                assertEquals(listOf("備註 · 西門集合"), notes)
                 clickPostNode("備註 · 西門集合")
                 edit("西門集合", "東門集合", "讀書會")
                 clickPostNode("返回")

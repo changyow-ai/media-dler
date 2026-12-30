@@ -39,7 +39,9 @@ internal data class PostMarkdownDocument(
 }
 
 internal sealed interface PostMarkdownSection {
-    data class Paragraph(val text: String, val articleSource: String? = null) : PostMarkdownSection
+    data class Paragraph(val markdown: String, val articleSource: String? = null) : PostMarkdownSection {
+        val text = markdown.unescapePostMarkdown()
+    }
 }
 
 internal data class PostMarkdownAttachment(
@@ -192,7 +194,7 @@ internal suspend fun readPostMarkdown(
         sections = if (isArticle) buildList {
             var nextArticle = 2
             fun paragraph(text: String) {
-                if (text.isNotBlank()) add(PostMarkdownSection.Paragraph(text.trim().unescapePostMarkdown()))
+                if (text.isNotBlank()) add(PostMarkdownSection.Paragraph(text.trim()))
             }
             textBlocks.forEachIndexed { index, text ->
                 var start = 0
@@ -200,7 +202,7 @@ internal suspend fun readPostMarkdown(
                     val (number, title, source) = anchor.destructured
                     if (number.toIntOrNull() != nextArticle || !isWebLink(source)) continue
                     paragraph(text.substring(start, anchor.range.first))
-                    add(PostMarkdownSection.Paragraph(title.unescapePostMarkdown(), source))
+                    add(PostMarkdownSection.Paragraph(title, source))
                     start = anchor.range.last + 1
                     nextArticle++
                 }
@@ -300,9 +302,11 @@ internal fun isWebLink(url: String): Boolean = runCatching { URI(url) }.getOrNul
     (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) && uri.host != null && uri.rawUserInfo == null
 } ?: false
 
+internal const val MAX_INLINE_IMAGE_CHARS = 48_000_000
+
 private fun decodeInlineImage(line: String, start: Int, file: File): File? {
     val end = line.lastIndex
-    if (end - start !in 1..48_000_000) return null
+    if (end - start !in 1..MAX_INLINE_IMAGE_CHARS) return null
     val encoded = object : InputStream() {
         private var offset = start
         override fun read(): Int = if (offset < end) line[offset++].code else -1

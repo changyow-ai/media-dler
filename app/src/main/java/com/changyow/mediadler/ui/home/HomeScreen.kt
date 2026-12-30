@@ -612,29 +612,31 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
                                     })
                             }
                         }
-                        if (remember(menuTask.sourceUrl) { SocialPostPlatform.fromUrl(menuTask.sourceUrl) != null }) {
-                            DropdownMenuItem(text = { Text("儲存貼文") }, onClick = {
+                        val reselect = SpecialSources.catalogOrNull(menuTask.pageUrl) != null
+                        if (!menuTask.isAudioExtraction) {
+                            if (remember(menuTask.sourceUrl) { SocialPostPlatform.fromUrl(menuTask.sourceUrl) != null }) {
+                                DropdownMenuItem(text = { Text("儲存貼文") }, onClick = {
+                                    showMenu = false
+                                    context.startActivity(ShareReceiverActivity.forLink(context, menuTask.sourceUrl))
+                                })
+                            }
+                            DropdownMenuItem(text = { Text("複製原始連結") }, onClick = {
                                 showMenu = false
-                                context.startActivity(ShareReceiverActivity.forLink(context, menuTask.sourceUrl))
+                                context.getSystemService<ClipboardManager>()?.setPrimaryClip(ClipData.newPlainText("原始連結", task.sourceUrl))
+                                Toast.makeText(context, "已複製原始連結", Toast.LENGTH_SHORT).show()
+                            })
+                            DropdownMenuItem(text = { Text("開啟原始網頁") }, onClick = {
+                                showMenu = false
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(task.sourceUrl))) }
+                                    .onFailure { Toast.makeText(context, "無法開啟原始網頁", Toast.LENGTH_SHORT).show() }
+                            })
+                            DropdownMenuItem(text = { Text(if (reselect) "重新選集" else "手動選擇格式") }, enabled = !busy, onClick = {
+                                showMenu = false
+                                context.startActivity(ShareReceiverActivity.forLink(context, menuTask.pageUrl)
+                                    .putExtra(ShareReceiverActivity.EXTRA_MANUAL_PICKER, !reselect))
                             })
                         }
-                        DropdownMenuItem(text = { Text("複製原始連結") }, onClick = {
-                            showMenu = false
-                            context.getSystemService<ClipboardManager>()?.setPrimaryClip(ClipData.newPlainText("原始連結", task.sourceUrl))
-                            Toast.makeText(context, "已複製原始連結", Toast.LENGTH_SHORT).show()
-                        })
-                        DropdownMenuItem(text = { Text("開啟原始網頁") }, onClick = {
-                            showMenu = false
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(task.sourceUrl))) }
-                                .onFailure { Toast.makeText(context, "無法開啟原始網頁", Toast.LENGTH_SHORT).show() }
-                        })
-                        val reselect = SpecialSources.catalogOrNull(menuTask.pageUrl) != null
-                        DropdownMenuItem(text = { Text(if (reselect) "重新選集" else "手動選擇格式") }, enabled = !busy, onClick = {
-                            showMenu = false
-                            context.startActivity(ShareReceiverActivity.forLink(context, menuTask.pageUrl)
-                                .putExtra(ShareReceiverActivity.EXTRA_MANUAL_PICKER, !reselect))
-                        })
-                        if (!reselect || menuTask.hasDownloadedFile) {
+                        if (menuTask.hasDownloadedFile || !menuTask.isAudioExtraction && !reselect) {
                             DropdownMenuItem(text = { Text("轉文字") }, enabled = !busy && transcriptSourceFor(task) != null, onClick = {
                                 showMenu = false
                                 transcribeTask(context, task)
@@ -713,7 +715,7 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
                         IconButton(onClick = onPause, enabled = !busy && canPauseTask(task)) {
                             Icon(Icons.Filled.Pause, contentDescription = "暫停下載", modifier = Modifier.size(22.dp))
                         }
-                    } else if (failed || task.status == DownloadStatus.CANCELED) {
+                    } else if (!task.isAudioExtraction && (failed || task.status == DownloadStatus.CANCELED)) {
                         TextButton(onClick = onRetry) {
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text(if (task.verificationRequired) "前往驗證" else "重試", modifier = Modifier.padding(start = 4.dp))
@@ -739,7 +741,7 @@ private fun TaskRow(task: DownloadTask, onOpen: () -> Unit, onOpenExternally: ()
     if (showError) {
         AlertDialog(
             onDismissRequest = { showError = false },
-            title = { Text("下載失敗") },
+            title = { Text(taskStatusText(task, queueNumber)) },
             text = {
                 Text(task.errorMessage ?: "未知錯誤", modifier = Modifier.verticalScroll(rememberScrollState()))
             },
@@ -775,6 +777,7 @@ private fun DownloadTask.mediaClip(uri: Uri) = ClipData.newRawUri(title, uri).ap
 }
 
 private fun sourceMetadata(task: DownloadTask): String? {
+    if (task.isAudioExtraction && task.hasDownloadedFile) return "取自 ${requireNotNull(task.originalTitle)}"
     val source = SpecialSources.sourceSite(task.sourceKind, task.pageUrl)?.displayName ?: return null
     return listOfNotNull(source, task.seriesTitle, task.seasonNumber?.let { "第 $it 季" },
         task.episodeNumber?.let { "第 $it 集" }, task.lineName ?: task.lineId?.let { "線路 $it" }).joinToString(" · ")

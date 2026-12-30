@@ -158,8 +158,8 @@ class PostArchiveZipTest {
         PostArchiveZip.writeLibrary(listOf(source()), output)
         val cache = folder.newFolder()
         assertFailsWith<CancellationException> {
-            withPostZip(output.toByteArray().inputStream(), cache) { _, manifest ->
-                assertEquals(id, manifest.items.single().originalId)
+            withPostZip(output.toByteArray().inputStream(), cache) { backup ->
+                assertEquals(id, backup.items.single().originalId)
                 throw CancellationException()
             }
         }
@@ -182,6 +182,45 @@ class PostArchiveZipTest {
         assertFailsWith<IllegalArgumentException> {
             PostArchiveZip.restore(packPostZip(files + ("post.md" to "changed".toByteArray())).inputStream(), folder.newFolder())
         }
+    }
+
+    @Test fun restoresAnUnlistedShareOnlyWhenAllReferencedFilesArePresent() = runBlocking<Unit> {
+        val source = "來源：<https://x.com/example/status/1>"
+        val post = "內文\n\n[X 文章：旅行](article.md)\n\n> **我的備註**\n>\n> 記得帶水  \n\n作者：旅人  \n$source\n\n"
+        val article = "# 旅行\n\n來源：<https://x.com/i/article/9>\n\n步道\n\n[影片 1](media/video-01.mp4)\n\n"
+        val files = mapOf("post.md" to post.toByteArray(), "article.md" to article.toByteArray(),
+            video.relativePath to "video".toByteArray())
+        val storage = folder.newFolder()
+        val cache = folder.newFolder()
+        val store = PostArchiveStore(storage) { _, _, _, _ -> error("離線還原不應下載影片") }
+        suspend fun restore(bytes: ByteArray) = store.importZip(bytes.inputStream(), cache)
+        val share = packPostZip(files)
+        assertTrue(restore(share))
+        assertFalse(restore(share))
+        val saved = store.list(refresh = true).single()
+        assertEquals("內文", saved.text)
+        assertEquals("記得帶水", saved.note)
+        assertEquals("旅人", saved.author)
+        assertEquals("https://x.com/example/status/1", saved.sourceUrl)
+        assertEquals(PostArchiveArticle("旅行", listOf(video.relativePath)), saved.article)
+        suspend fun reject(bytes: ByteArray) {
+            assertFailsWith<IllegalArgumentException> { restore(bytes) }
+            assertEquals(listOf(saved), store.list(refresh = true))
+            assertEquals(article, store.articleMarkdownFile(saved.id)?.readText())
+            assertEquals("video", store.mediaFile(saved.id, video.relativePath)?.readText())
+            assertTrue(checkNotNull(cache.list()).isEmpty())
+        }
+        reject(packPostZip(files - "post.md"))
+        reject(packPostZip(files - "article.md"))
+        reject(packPostZip(files - video.relativePath))
+        reject(packPostZip(files + ("archive.json" to "{".toByteArray())))
+        reject(packPostZip(files + ("../other" to "extra".toByteArray())))
+        reject(packPostZip(files + ("media/video-02.mp4" to "extra".toByteArray())))
+        reject(packPostZip(mapOf("post.md" to "筆記\n$source\n".toByteArray())))
+        reject(packPostZip(mapOf("post.md" to "$source\n\n".toByteArray())))
+        val duplicate = packPostZip(files + ("pozt.md" to post.toByteArray())).toString(Charsets.ISO_8859_1)
+            .replace("pozt.md", "post.md").toByteArray(Charsets.ISO_8859_1)
+        reject(duplicate)
     }
 
     @Test fun restoresImagesLargerThanTheMarkdownPreviewLimitAndBothPaddingLengths() = runBlocking<Unit> {

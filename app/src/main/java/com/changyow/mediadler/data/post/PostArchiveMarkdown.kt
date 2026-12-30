@@ -11,6 +11,8 @@ import kotlinx.coroutines.ensureActive
 internal const val POST_ARTICLE_MARKDOWN_NAME = "article.md"
 internal val POST_ARTICLE_MARKDOWN_LINK = Regex("""^\[X 文章：(.+)]\(${Regex.escape(POST_ARTICLE_MARKDOWN_NAME)}(?:#article-\d+)?\)$""")
 
+internal fun String.articleHeading(): String = lineSequence().joinToString(" ").trim()
+
 internal object PostArchiveMarkdown {
     suspend fun write(archive: PostArchive, directory: File, output: OutputStream) {
         val threaded = archive.entries.isNotEmpty()
@@ -126,7 +128,7 @@ internal object PostArchiveMarkdown {
         text(")\n\n")
     }
 
-    private fun title(value: String): String = plain(value.lineSequence().joinToString(" ").trim())
+    private fun title(value: String): String = plain(value.articleHeading())
         .replace("*", "\\*").replace("_", "\\_").replace("`", "\\`")
 
     private fun plain(value: String): String = value.replace("\\", "\\\\")

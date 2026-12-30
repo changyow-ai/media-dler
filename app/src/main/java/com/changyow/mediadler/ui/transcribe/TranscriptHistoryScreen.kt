@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.changyow.mediadler.TranscribeActivity
 import com.changyow.mediadler.appContainer
+import com.changyow.mediadler.core.transcribe.TranscriptFormatter
 import com.changyow.mediadler.transcribe.TranscriptJob
 import com.changyow.mediadler.transcribe.TranscriptStatus
 import com.changyow.mediadler.ui.common.ScreenHeader
@@ -191,7 +192,7 @@ private fun JobRow(job: TranscriptJob, onOpen: () -> Unit, onRemove: () -> Unit)
             }
             if (job.status == TranscriptStatus.COMPLETED && job.text.isNotBlank()) {
                 Text(
-                    job.text,
+                    remember(job.text) { TranscriptFormatter.spaceEnglishTimes(job.text) },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,

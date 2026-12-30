@@ -8,7 +8,6 @@ import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
-import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -378,16 +377,16 @@ class PostArchiveStore internal constructor(
     }
 
     suspend fun importZip(input: InputStream, cache: File): Boolean = withContext(Dispatchers.IO) {
-        withPostZip(input, cache) { zip, manifest ->
-            require(manifest.items.size == 1) { "請選擇單篇貼文備份" }
-            restoreItem(zip, manifest.items.single(), cache) {
+        withPostZip(input, cache) { backup ->
+            require(backup.items.size == 1) { "請選擇單篇貼文備份" }
+            restoreItem(backup, backup.items.single(), cache) {
                 throw IllegalArgumentException("相同識別碼已有不同的貼文，已保留原本的收藏")
             }
         }
     }
 
     internal suspend fun restoreItem(
-        zip: ZipFile,
+        backup: PostArchiveZip.Import,
         item: PostArchiveZip.Item,
         cache: File,
         preservePublished: Boolean = false,
@@ -396,7 +395,7 @@ class PostArchiveStore internal constructor(
         check(root.mkdirs() || root.isDirectory) { "無法建立貼文備份資料夾" }
         val staged = Files.createTempDirectory(cache.toPath(), "post-import-").toFile()
         try {
-            val incoming = PostArchiveZip.restore(zip, item, staged)
+            val incoming = backup.restore(item, staged)
             suspend fun install(allowCopy: Boolean): Boolean? = mutations.withLock {
                 ensureActive()
                 val versions = archives().filter { it.id == incoming.id || it.originalId == incoming.id }

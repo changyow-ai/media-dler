@@ -56,7 +56,7 @@ fun LocalMediaSheet(
                         modifier = Modifier.size(32.dp),
                     )
                     Text(
-                        if (isVideo) "將影片中的語音轉成文字，或只儲存音訊。" else "將聲音檔中的語音轉成文字。",
+                        if (isVideo) "取出的音檔可在「下載」的「音訊」開啟。" else "將聲音檔中的語音轉成文字。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

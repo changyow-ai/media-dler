@@ -2,19 +2,25 @@ package com.changyow.mediadler
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.app.NotificationManager
 import android.content.Intent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import com.changyow.mediadler.core.model.StorageMode
 import com.changyow.mediadler.data.post.PostExtractor
 import com.changyow.mediadler.data.post.PostLifetime
 import com.changyow.mediadler.data.post.PostTracking
 import com.changyow.mediadler.data.post.PostTrackingStore
 import com.changyow.mediadler.data.post.SocialPost
 import com.changyow.mediadler.data.post.SocialPostPlatform
+import com.changyow.mediadler.download.PostBackupWorker
 import com.changyow.mediadler.ui.post.ArchiveLocation
 import com.changyow.mediadler.ui.post.PostList
 import com.changyow.mediadler.ui.post.TrackedPostList
@@ -103,6 +109,84 @@ class PostTrackingTest {
             check(archives.delete(backup.id))
         }
         Unit
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
+    fun bothListsCanCancelThenSaveWithoutRecordingAnotherShareOrRenewingExpiry() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("disposablePostFixture") == "true")
+        val container = context.appContainer
+        check(container.settingsRepository.settings.first().storageMode == StorageMode.DOWNLOADS)
+        val tracking = PostTrackingStore(context)
+        check(tracking.posts.first() == PostTracking())
+        val temporary = SocialPost("https://x.com/i/status/${nonce + 1uL}", "測試暫存 $nonce")
+        val posts = listOf(post, temporary).associateBy { it.sourceUrl }
+        val manager = WorkManager.getInstance(context)
+        val workNames = posts.keys.associateWith { "${PostBackupWorker.TAG}:$it" }
+        check(workNames.values.all { manager.getWorkInfosForUniqueWork(it).get().isEmpty() })
+        val extractors = container.postExtractors as MutableMap<SocialPostPlatform, PostExtractor>
+        val original = extractors.getValue(SocialPostPlatform.X)
+        val scope = CoroutineScope(Dispatchers.IO)
+        val file = File(context.cacheDir, "preview-$nonce.preferences_pb")
+        try {
+            val records = PostTrackingStore(PreferenceDataStoreFactory.create(scope = scope) { file })
+            records.setEnabled(true)
+            records.recordShare(post, "X", System.currentTimeMillis())
+            records.save(temporary, "X", PostLifetime.THREE_DAYS)
+            val before = records.posts.first()
+            tracking.setEnabled(true)
+            val beforePreview = tracking.posts.first()
+            extractors[SocialPostPlatform.X] = PostExtractor { posts.getValue(it) }
+            ActivityScenario.launch<MainActivity>(library).use { scenario ->
+                for ((list, expected) in listOf(PostList.TODAY to post, PostList.LATER to temporary)) {
+                    scenario.onActivity { activity ->
+                        activity.setContent { MediaDlerTheme { TrackedPostList(list, records, emptyList()) } }
+                    }
+                    node(expected.text)
+                    click("儲存貼文")
+                    node("加入備註")
+                    node(expected.text)
+                    node("儲存貼文")
+                    click("關閉")
+                    node("開啟原文")
+                    check(records.posts.first() == before)
+                    check(tracking.posts.first() == beforePreview)
+                    val name = workNames.getValue(expected.sourceUrl)
+                    check(manager.getWorkInfosForUniqueWork(name).get().isEmpty())
+                    click("儲存貼文")
+                    node("加入備註")
+                    click("儲存貼文")
+                    node("開啟原文")
+                    val job = withTimeout(30_000) {
+                        manager.getWorkInfosForUniqueWorkFlow(name).first { jobs -> jobs.any { it.state.isFinished } }.single()
+                    }
+                    check(job.state == WorkInfo.State.SUCCEEDED)
+                    check(records.posts.first() == before)
+                    check(tracking.posts.first() == beforePreview)
+                }
+            }
+            ActivityScenario.launch<MainActivity>(library).use {
+                for (saved in posts.values) {
+                    click(saved.text)
+                    node("編輯備註與分類")
+                    node(saved.text)
+                    click("返回")
+                    node("這則貼文的選項")
+                }
+            }
+        } finally {
+            extractors[SocialPostPlatform.X] = original
+            scope.coroutineContext.job.cancelAndJoin()
+            file.delete()
+            tracking.setEnabled(false)
+            for (name in workNames.values) {
+                for (job in manager.getWorkInfosForUniqueWork(name).get()) {
+                    if (!job.state.isFinished) manager.cancelWorkById(job.id).result.get()
+                    context.getSystemService(NotificationManager::class.java).cancel(job.id.hashCode() xor Int.MIN_VALUE)
+                    check(container.postArchivePublisher.delete(job.id.toString()))
+                }
+            }
+        }
     }
 
     @Test

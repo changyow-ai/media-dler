@@ -181,7 +181,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 videoQuality = archive.videoQuality,
                 retryArchiveId = archive.id,
                 repair = true,
-            ))
+            )) != null
         }
 
         suspend fun retry(context: Context, job: WorkInfo): Boolean {
@@ -189,7 +189,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             return enqueue(
                 context, backup,
                 workName = job.tags.firstOrNull { it.startsWith("$TAG:") } ?: "$TAG:${backup.url}",
-            )
+            ) != null
         }
 
         suspend fun enqueue(
@@ -197,7 +197,7 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
             backup: Request,
             preview: SocialPost? = null,
             workName: String = "$TAG:${preview?.sourceUrl ?: backup.url}",
-        ): Boolean = withContext(Dispatchers.IO) {
+        ): UUID? = withContext(Dispatchers.IO) {
             requireNotNull(SocialPostPlatform.fromUrl(backup.url)) { "不支援這個貼文連結" }
             require(backup.selection == null || backup.selection.length <= 1_024) { "貼文媒體項目過多" }
             val originalName = "$TAG:${backup.url}"
@@ -226,12 +226,12 @@ class PostBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 } else {
                     manager.getWorkInfosForUniqueWork(originalName)
                 }
-                if (alternate.get().any { !it.state.isFinished }) return@withLock false
+                if (alternate.get().any { !it.state.isFinished }) return@withLock null
                 if (preview != null) previews.put(request.id, Preview(preview))
                 manager.enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, request).result.get()
-                val accepted = manager.getWorkInfoById(request.id).get() != null
-                if (!accepted) previews.remove(request.id)
-                accepted
+                val accepted = manager.getWorkInfoById(request.id).get()
+                if (accepted == null) previews.remove(request.id)
+                accepted?.id
             }
         }
     }

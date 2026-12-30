@@ -88,7 +88,7 @@ internal suspend fun capturePostFiles(
 ): CapturedExternalPost {
     val context = currentCoroutineContext()
     val buffer = ByteArray(64 * 1024)
-    fun stage(path: String): File {
+    return readStagedPost(directory, modifiedAt, managedId, metadata, includeNotes) { path ->
         val file = File(directory, path)
         try {
             checkNotNull(open(path)).use { input ->
@@ -107,9 +107,19 @@ internal suspend fun capturePostFiles(
         } catch (_: Exception) {
             throw IOException("無法讀取備份檔案 $path")
         }
-        return file
+        file
     }
+}
 
+internal suspend fun readStagedPost(
+    directory: File,
+    modifiedAt: Long,
+    managedId: String? = null,
+    metadata: PostMetadata? = null,
+    includeNotes: Boolean = true,
+    stage: suspend (String) -> File,
+): CapturedExternalPost {
+    val context = currentCoroutineContext()
     val file = stage(MARKDOWN_NAME)
     val main = readPostMarkdown(file.inputStream(), MARKDOWN_NAME, directory) { null }
     val source = requireNotNull(main.sourceUrl?.takeIf { SocialPostPlatform.fromUrl(it) != null }) {
@@ -126,7 +136,7 @@ internal suspend fun capturePostFiles(
     }
     val videos = mutableSetOf<String>()
     var images = 0
-    fun collect(document: PostMarkdownDocument, article: Boolean): List<String> {
+    suspend fun collect(document: PostMarkdownDocument, article: Boolean): List<String> {
         val articleVideos = mutableListOf<String>()
         for (item in document.attachments) {
             context.ensureActive()
@@ -143,7 +153,9 @@ internal suspend fun capturePostFiles(
             } else {
                 val decoded = item.uri?.path?.let(::File)
                 val name = if (article) POST_ARTICLE_MARKDOWN_NAME else MARKDOWN_NAME
-                require(decoded != null && decoded.length() > 0) { "無法讀取 $name 的${item.label}" }
+                require(decoded != null && decoded.length() > 0) {
+                    "無法讀取 $name 的${item.label}，每張圖片的 Base64 上限為 $MAX_INLINE_IMAGE_CHARS 字元"
+                }
                 if (article) {
                     check(decoded.delete())
                     continue

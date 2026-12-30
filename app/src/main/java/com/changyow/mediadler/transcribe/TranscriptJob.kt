@@ -45,11 +45,11 @@ data class TranscriptJob(
     val mediaUri: String get() = originalUri ?: sourceUri
 
     internal fun forEngine(engine: String, description: String): TranscriptJob {
-        val compatible = engineId == null || engineId == engine ||
+        val compatible = engineId == engine ||
             engineId == "cloud" && engine.startsWith("cloud-") && method == description
         return if (compatible) copy(engineId = engine, method = description)
         else copy(engineId = engine, method = description, completedWindows = 0, totalWindows = 0,
-            text = "", segments = emptyList(), language = null)
+            progress = 0f, text = "", segments = emptyList(), language = null)
     }
 
     val isTerminal: Boolean

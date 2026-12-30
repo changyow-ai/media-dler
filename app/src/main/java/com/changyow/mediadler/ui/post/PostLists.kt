@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.changyow.mediadler.PostMarkdownActivity
+import com.changyow.mediadler.ShareReceiverActivity
 import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.PostAiConfig
 import com.changyow.mediadler.data.api.ApiClient
@@ -142,13 +143,13 @@ internal fun TrackedPostList(
                 }
                 val time = DateFormat.getTimeInstance(DateFormat.SHORT)
                 items(today, key = { it.key }) { (id, share) ->
-                    TrackedPostRow(share.link, time.format(Date(share.sharedAt)), backups[id])
+                    TrackedPostListItem(share.link, time.format(Date(share.sharedAt)), backups[id])
                 }
             } else {
                 if (state.later.isEmpty()) item { Text("目前沒有暫存的貼文") }
                 val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                 items(state.later.entries.sortedBy { it.value.expiresAt }, key = { it.key }) { (id, temporary) ->
-                    TrackedPostRow(temporary.link, "${time.format(Date(temporary.expiresAt))} 到期", backups[id])
+                    TrackedPostListItem(temporary.link, "${time.format(Date(temporary.expiresAt))} 到期", backups[id])
                 }
             }
         }
@@ -156,7 +157,21 @@ internal fun TrackedPostList(
 }
 
 @Composable
-internal fun TrackedPostRow(post: PostLink, time: String? = null, backup: ArchiveLocation? = null) {
+private fun TrackedPostListItem(post: PostLink, time: String, backup: ArchiveLocation?) {
+    val context = LocalContext.current
+    TrackedPostRow(post, time) {
+        if (backup != null) {
+            TextButton(onClick = { context.startActivity(backup.intent(context)) }) { Text("開啟備份") }
+        } else {
+            TextButton(onClick = { context.startActivity(ShareReceiverActivity.forLink(context, post.sourceUrl)) }) {
+                Text("儲存貼文")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TrackedPostRow(post: PostLink, time: String? = null, action: @Composable () -> Unit = {}) {
     val context = LocalContext.current
     Card {
         Row(
@@ -174,9 +189,7 @@ internal fun TrackedPostRow(post: PostLink, time: String? = null, backup: Archiv
                 Text(post.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(post.platform, time).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             }
-            if (backup != null) {
-                TextButton(onClick = { context.startActivity(backup.intent(context)) }) { Text("開啟備份") }
-            }
+            action()
             Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "開啟原文", tint = MaterialTheme.colorScheme.primary)
         }
     }

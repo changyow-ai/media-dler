@@ -137,16 +137,19 @@ class RelatedPostsTest {
             }
             ActivityScenario.launch<PostMarkdownActivity>(PostMarkdownActivity.intent(context, missing.id)).use {
                 click("相似貼文")
+                val installed = E5Encoder.installed(context)
+                node(if (installed) "這篇貼文還沒有離線索引" else "需先下載離線搜尋模型（約 124 MB）")
                 node("建立索引")
                 screenshot("missing")
                 click("建立索引")
-                if (E5Encoder.installed(context)) {
+                if (installed) {
                     node("已建立索引的收藏中沒有相似貼文")
                     val key = ArchiveLocation.Managed(missing.id).key
                     check(index.related(key, passages + semanticPassages(key, missing.text)) != null)
                 } else {
                     node("下載離線搜尋模型？")
                     click("取消")
+                    node(missing.text)
                 }
             }
         } finally {

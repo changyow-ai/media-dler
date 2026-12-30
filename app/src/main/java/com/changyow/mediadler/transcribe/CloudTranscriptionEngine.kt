@@ -2,6 +2,7 @@ package com.changyow.mediadler.transcribe
 
 import android.content.Context
 import android.net.Uri
+import com.changyow.mediadler.core.model.ApiProfile
 import com.changyow.mediadler.core.model.ApiProvider
 import com.changyow.mediadler.core.model.AppSettings
 import com.changyow.mediadler.core.transcribe.BoundedAudioWindows
@@ -16,10 +17,12 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-class CloudTranscriptionEngine(
+class CloudTranscriptionEngine internal constructor(
     private val context: Context,
     settings: AppSettings,
+    private val upload: suspend (ApiProfile, String, File, String?) -> Transcript,
 ) : StreamingEngine {
+    constructor(context: Context, settings: AppSettings) : this(context, settings, ::postTranscription)
 
     private val model = settings.transcriptionModel
     private val compressAudio = settings.cloud.compressAudio
@@ -88,7 +91,7 @@ class CloudTranscriptionEngine(
                     if (isCancelled()) {
                         return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                     }
-                    val response = postTranscription(profile, model, chunk, knownLanguage)
+                    val response = upload(profile, model, chunk, knownLanguage)
                     if (isCancelled()) {
                         return@withContext StreamResult(committed, lastCompleted, total, cancelled = true)
                     }

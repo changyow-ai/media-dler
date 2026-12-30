@@ -10,8 +10,10 @@ import com.changyow.mediadler.data.post.POST_ARTICLE_MARKDOWN_NAME
 import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostMarkdownSection
 import com.changyow.mediadler.data.post.SocialPostPlatform
+import com.changyow.mediadler.data.post.articleHeading
 import com.changyow.mediadler.data.post.articleText
 import com.changyow.mediadler.data.post.readPostMarkdown
+import com.changyow.mediadler.data.post.unescapePostMarkdown
 import com.changyow.mediadler.data.semantic.E5Encoder
 import com.changyow.mediadler.data.semantic.SemanticHit
 import com.changyow.mediadler.data.semantic.SemanticIndex
@@ -81,6 +83,23 @@ internal class SemanticSearch(
     suspend fun related(key: String, passages: List<SemanticPassage>): List<SemanticHit>? =
         withContext(Dispatchers.IO) { inference.withLock { index.related(key, passages) } }
 
+    suspend fun questionPassages(
+        question: String,
+        locations: List<ArchiveLocation>,
+        archives: List<PostArchive>,
+    ): List<SemanticHit> = withContext(Dispatchers.IO) {
+        val passages = context.postPassages(locations, archives)
+        if (passages.isEmpty()) return@withContext emptyList()
+        val related = if (E5Encoder.installed(context)) {
+            inference.withLock {
+                E5Encoder(context).use { encoder ->
+                    index.search(question, passages, encoder::encode, complete = false).relatedPassages()
+                }
+            }
+        } else emptyList()
+        questionMatches(question, passages, related)
+    }
+
     fun indexPost(passages: List<SemanticPassage>, onIndexed: () -> Unit) {
         clear()
         runIndex(query = null, complete = false, load = { passages }, onIndexed = onIndexed)
@@ -147,18 +166,19 @@ internal class SemanticSearch(
     }
 }
 
+internal val semanticDownloadSize = "${(E5Encoder.DOWNLOAD_BYTES + 999_999) / 1_000_000} MB"
+
 @Composable
-internal fun SemanticConsent(search: SemanticSearch, state: SemanticState) {
+internal fun SemanticConsent(state: SemanticState, dismiss: () -> Unit) {
     val confirm = state.confirmDownload ?: return
-    val size = (E5Encoder.DOWNLOAD_BYTES + 999_999) / 1_000_000
     AlertDialog(
-        onDismissRequest = { search.clear() },
+        onDismissRequest = dismiss,
         title = { Text("下載離線搜尋模型？") },
         text = {
-            Text("Multilingual E5 Small 約 $size MB。下載後可跨語言搜尋和尋找相似貼文。貼文、文章與搜尋詞只在手機處理，不含個人備註，也不用付 API 費用。")
+            Text("Multilingual E5 Small 約 $semanticDownloadSize。下載後可跨語言搜尋和尋找相似貼文。貼文、文章與搜尋詞只在手機處理，不含個人備註，也不用付 API 費用。")
         },
         confirmButton = { TextButton(onClick = confirm) { Text("下載並搜尋") } },
-        dismissButton = { TextButton(onClick = { search.clear() }) { Text("取消") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
     )
 }
 
@@ -212,9 +232,10 @@ internal suspend fun Context.postPassages(
         } catch (_: SecurityException) {
             continue
         }
-        if (article.title != title || article.sourceUrl?.let(SocialPostPlatform::fromUrl) != SocialPostPlatform.X) continue
+        if (article.title.articleHeading() != title.articleHeading() ||
+            article.sourceUrl?.let(SocialPostPlatform::fromUrl) != SocialPostPlatform.X) continue
         for (section in article.sections.filterIsInstance<PostMarkdownSection.Paragraph>()) {
-            addAll(semanticPassages(location.key, section.text.articleText(), article = true))
+            addAll(semanticPassages(location.key, section.markdown.articleText().unescapePostMarkdown(), article = true))
         }
     }
 }

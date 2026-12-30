@@ -9,9 +9,15 @@ object TranscriptFormatter {
     private const val CLOSERS = "」』”’）】》)]\"'"
     private const val TERMINALS = "。！？…!?."
     private const val PUNCTUATION = TERMINALS + "，、；：,;:"
+    private val joinedHour = Regex(
+        """(?<!\S)[Aa]t(?=(?:[01]?[0-9]|2[0-3])(?::[0-5][0-9])?(?:[aApP]\.?[mM])?""" +
+            """[$PUNCTUATION\p{Pe}\p{Pf}"']*(?!\S))""",
+    )
 
     fun format(raw: String, segments: List<TranscriptSegment> = emptyList()): String =
         paragraphs(raw, segments).joinToString("\n\n") { it.text }
+
+    fun spaceEnglishTimes(text: String): String = joinedHour.replace(text, "$0 ")
 
     fun paragraphs(raw: String, segments: List<TranscriptSegment> = emptyList()): List<TranscriptParagraph> {
         val segmentStarts = buildMap {
@@ -35,7 +41,7 @@ object TranscriptFormatter {
 
         fun finishParagraph() {
             if (text.isEmpty()) return
-            paragraphs.add(TranscriptParagraph(text.toString(), ids.toList()))
+            paragraphs.add(TranscriptParagraph(spaceEnglishTimes(text.toString()), ids.toList()))
             text.clear()
             ids.clear()
             sentenceStart = 0

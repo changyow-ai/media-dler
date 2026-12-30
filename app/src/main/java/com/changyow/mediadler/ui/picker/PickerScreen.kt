@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,6 +87,7 @@ import com.changyow.mediadler.core.model.DownloadRequest
 import com.changyow.mediadler.core.model.FormatSelection
 import com.changyow.mediadler.core.model.MediaItem
 import com.changyow.mediadler.ui.common.RequestNotificationPermission
+import kotlinx.coroutines.delay
 
 @Composable
 fun ShareSheet(
@@ -122,12 +124,12 @@ fun ShareSheet(
     }
     PickerDialog(onClose = onClose) {
         when (val s = state) {
-            PickerViewModel.UiState.Loading -> LoadingContent(onClose)
+            is PickerViewModel.UiState.Loading -> LoadingContent(s, onClose)
             is PickerViewModel.UiState.Verification -> Column(Modifier.padding(24.dp)) {
                 PickerHeader("網站要求驗證", onClose = onClose)
                 Button(onClick = { verifying = true }, modifier = Modifier.fillMaxWidth()) { Text("前往驗證") }
             }
-            is PickerViewModel.UiState.Error -> ErrorContent(s.message, onTranscribe, onClose)
+            is PickerViewModel.UiState.Error -> ErrorContent(s.message, viewModel::retry, onTranscribe, onClose)
             is PickerViewModel.UiState.Picker ->
                 PickerContent(s, viewModel::submit, onTranscribe, onClose)
             is PickerViewModel.UiState.Submitted -> LaunchedEffect(s.count) {
@@ -197,27 +199,39 @@ internal fun PickerHeader(title: String, subtitle: String? = null, onClose: () -
 }
 
 @Composable
-private fun LoadingContent(onClose: () -> Unit) {
+private fun LoadingContent(state: PickerViewModel.UiState.Loading, onClose: () -> Unit) {
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        PickerHeader("解析媒體", "正在取得可下載的項目，請稍候。", onClose)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
-            Text("解析中…", style = MaterialTheme.typography.bodyLarge)
+        when (state) {
+            PickerViewModel.UiState.Preparing -> PickerHeader("正在讀取設定…", onClose = onClose)
+            PickerViewModel.UiState.Queuing -> PickerHeader("正在加入下載佇列…", onClose = onClose)
+            is PickerViewModel.UiState.Resolving -> {
+                val elapsed by produceState(0L, state) {
+                    while (true) {
+                        value = state.started.elapsedNow().inWholeSeconds
+                        delay(1_000)
+                    }
+                }
+                PickerHeader("解析媒體", "關閉會停止解析。", onClose)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
+                    Text("正在讀取媒體資訊 · $elapsed 秒", style = MaterialTheme.typography.bodyLarge)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ErrorContent(message: String, onTranscribe: () -> Unit, onClose: () -> Unit) {
+private fun ErrorContent(message: String, onRetry: () -> Unit, onTranscribe: () -> Unit, onClose: () -> Unit) {
     Column {
         Column(
             modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            PickerHeader("無法下載", "你仍可嘗試將這個連結轉成文字。", onClose)
+            PickerHeader("無法下載", onClose = onClose)
             Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(16.dp)) {
                 SelectionContainer(Modifier.padding(16.dp)) {
                     Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
@@ -226,10 +240,13 @@ private fun ErrorContent(message: String, onTranscribe: () -> Unit, onClose: () 
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onTranscribe, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                Text("改用轉文字")
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("重試") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(onClick = onClose, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("關閉") }
+                OutlinedButton(onClick = onTranscribe, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Text("改用轉文字")
+                }
             }
-            TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("關閉") }
         }
     }
 }

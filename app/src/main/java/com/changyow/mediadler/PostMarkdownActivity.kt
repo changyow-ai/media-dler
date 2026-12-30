@@ -15,11 +15,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -60,10 +62,12 @@ import com.changyow.mediadler.data.post.readPostMarkdown
 import com.changyow.mediadler.data.post.toDocument
 import com.changyow.mediadler.data.post.writeMarkdownWithoutNotes
 import com.changyow.mediadler.data.storage.requireSafChildren
+import com.changyow.mediadler.ui.picker.SavedThreadImageDialog
 import com.changyow.mediadler.ui.post.ArchiveLocation
 import com.changyow.mediadler.ui.post.EditPostButton
 import com.changyow.mediadler.ui.post.PostMarkdownView
 import com.changyow.mediadler.ui.post.RelatedPostsButton
+import com.changyow.mediadler.ui.post.SEMANTIC_PASSAGE
 import com.changyow.mediadler.ui.post.suggestLabels
 import com.changyow.mediadler.ui.theme.MediaDlerTheme
 import java.io.File
@@ -115,7 +119,6 @@ open class PostMarkdownActivity : ComponentActivity() {
         previewDirectory.deleteRecursively()
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun ManagedArchive(id: String) {
         val store = appContainer.postArchives
@@ -135,7 +138,6 @@ open class PostMarkdownActivity : ComponentActivity() {
             }
         }
         BackHandler(enabled = showingArticle) { showingArticle = false }
-        val readerState = rememberSaveableStateHolder()
         val scope = rememberCoroutineScope()
         val messages = remember { SnackbarHostState() }
         var exporting by remember { mutableStateOf(false) }
@@ -172,69 +174,62 @@ open class PostMarkdownActivity : ComponentActivity() {
         val asZip = opened?.let { it.articleTitle != null || it.attachments.any { item -> item.isVideo } } == true
         val name = "social-post-$id"
         var choosingFormat by remember { mutableStateOf(false) }
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        val title = page?.getOrNull()?.title ?: opened?.articleTitle?.takeIf { showingArticle }
-                        Text(title ?: "貼文備份", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
-                    actions = {
-                        if (opened != null && !showingArticle) {
-                            EditPostButton(opened, suggest = { current ->
-                                suggestLabels(opened, current) { store.articleMarkdownFile(id)?.inputStream() }
-                            }) { metadata, original ->
-                                val saved = appContainer.postEdits.save(id, metadata, original)
-                                document = Result.success(opened.edited(saved))
-                            }
-                        }
-                        if (opened != null && (opened.text.isNotBlank() || opened.articleTitle != null)) {
-                            RelatedPostsButton { it is ArchiveLocation.Managed && it.id == id }
-                        }
-                        Box {
-                            TextButton(
-                                onClick = {
-                                    if (asZip) exportZip.launch("$name.zip") else choosingFormat = true
-                                },
-                                enabled = opened != null && !exporting,
-                            ) { Text(if (exporting) "匯出中…" else if (asZip) "匯出 ZIP" else "匯出") }
-                            DropdownMenu(expanded = choosingFormat, onDismissRequest = { choosingFormat = false }) {
-                                DropdownMenuItem(text = { Text("匯出 ZIP") }, onClick = {
-                                    choosingFormat = false
-                                    exportZip.launch("$name.zip")
-                                })
-                                DropdownMenuItem(text = { Text("匯出 Markdown") }, onClick = {
-                                    choosingFormat = false
-                                    exportMarkdown.launch("$name.md")
-                                })
-                            }
-                        }
-                        ShareBackupButton(name, asZip, messages, enabled = document?.isSuccess == true && !exporting,
-                            askNotes = opened?.note != null || opened?.articleTitle != null) { output, includeNotes ->
-                            if (asZip) store.exportZip(id, output, includeNotes)
-                            else checkNotNull(store.markdownFile(id)) { "找不到貼文備份的 Markdown" }.inputStream().use {
-                                if (includeNotes) it.copyForShare(output) else writeMarkdownWithoutNotes(it, output)
-                            }
-                        }
-                    },
-                )
+        Reader(
+            page, showingArticle, articleNumber, opened?.articleTitle, messages,
+            linkedArticle = article,
+            requestArticle = { articleRequested = true },
+            onBack = { if (showingArticle) showingArticle = false else finish() },
+            onOpenArticle = {
+                articleNumber = it
+                articleRequested = true
+                showingArticle = true
             },
-            snackbarHost = { SnackbarHost(messages) },
-        ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) {
-                readerState.SaveableStateProvider(if (showingArticle) articleNumber ?: 0 else -1) {
-                    DocumentContent(page, showingArticle, articleNumber) {
-                        articleNumber = it
-                        articleRequested = true
-                        showingArticle = true
-                    }
+        ) { previewThread ->
+            if (opened != null && !showingArticle) {
+                EditPostButton(opened, suggest = { current ->
+                    suggestLabels(opened, current) { store.articleMarkdownFile(id)?.inputStream() }
+                }) { metadata, original ->
+                    val saved = appContainer.postEdits.save(id, metadata, original)
+                    document = Result.success(opened.edited(saved))
+                }
+            }
+            if (opened != null && (opened.text.isNotBlank() || opened.articleTitle != null)) {
+                RelatedPostsButton { it is ArchiveLocation.Managed && it.id == id }
+            }
+            Box {
+                val zipOnly = asZip && previewThread == null
+                TextButton(
+                    onClick = {
+                        if (zipOnly) exportZip.launch("$name.zip") else choosingFormat = true
+                    },
+                    enabled = opened != null && !exporting,
+                ) { Text(if (exporting) "匯出中…" else if (zipOnly) "匯出 ZIP" else "匯出") }
+                DropdownMenu(expanded = choosingFormat, onDismissRequest = { choosingFormat = false }) {
+                    DropdownMenuItem(text = { Text("匯出 ZIP") }, onClick = {
+                        choosingFormat = false
+                        exportZip.launch("$name.zip")
+                    })
+                    if (!asZip) DropdownMenuItem(text = { Text("匯出 Markdown") }, onClick = {
+                        choosingFormat = false
+                        exportMarkdown.launch("$name.md")
+                    })
+                    if (previewThread != null) DropdownMenuItem(text = { Text("匯出長圖 PNG") }, onClick = {
+                        choosingFormat = false
+                        previewThread()
+                    })
+                }
+            }
+            SharePostButton(name, asZip, messages, previewThread,
+                enabled = document?.isSuccess == true && !exporting,
+                askNotes = opened?.note != null || opened?.articleTitle != null) { output, includeNotes ->
+                if (asZip) store.exportZip(id, output, includeNotes)
+                else checkNotNull(store.markdownFile(id)) { "找不到貼文備份的 Markdown" }.inputStream().use {
+                    if (includeNotes) it.copyForShare(output) else writeMarkdownWithoutNotes(it, output)
                 }
             }
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun ExternalDocument(markdown: Uri, parent: Uri?, published: PublishedPostFiles? = null) {
         val inCollection = parent != null || published != null
@@ -289,65 +284,53 @@ open class PostMarkdownActivity : ComponentActivity() {
             }
         }
         BackHandler(enabled = showingArticle) { showingArticle = false }
-        val readerState = rememberSaveableStateHolder()
         val messages = remember { SnackbarHostState() }
         val document = if (showingArticle) article?.selectedArticle(articleNumber) else files?.map { it.document }
         val missingVideo = (opened?.document?.attachments.orEmpty() + article?.getOrNull()?.attachments.orEmpty())
             .any { it.isVideo && it.uri == null }
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        val title = document?.getOrNull()?.title ?: opened?.document?.articleTitle?.takeIf { showingArticle }
-                        Text(title ?: "貼文備份", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    navigationIcon = { BackButton { if (showingArticle) showingArticle = false else finish() } },
-                    actions = {
-                        if (inCollection && opened?.document?.sourceUrl != null) {
-                            if (!showingArticle) {
-                                EditPostButton(opened.document, suggest = { current ->
-                                    suggestLabels(opened.document, current) {
-                                        opened.articleUri?.let(contentResolver::openInputStream)
-                                    }
-                                }) { metadata, original ->
-                                    val saved = appContainer.postEdits.save(markdown, metadata, original)
-                                    files = Result.success(opened.copy(metadata = saved))
-                                }
-                            }
-                            RelatedPostsButton { it is ArchiveLocation.External && it.document.markdownUri == markdown }
-                        }
-                        if (missingVideo || (showingArticle && article?.isFailure == true)) {
-                            TextButton(onClick = { pickFolder.launch(null) }) {
-                                Text(if (opened?.document?.articleTitle == null) "選擇影片資料夾" else "選擇備份資料夾")
-                            }
-                        }
-                        if (opened != null && !missingVideo && (opened.document.articleTitle == null || opened.articleUri != null)) {
-                            val withVideos = opened.document.attachments.any { it.isVideo }
-                            val shareName = if (opened.filename == POST_ARTICLE_MARKDOWN_NAME) opened.filename.substringBeforeLast('.')
-                                else opened.document.title
-                            ShareBackupButton(shareName, withVideos || opened.articleUri != null, messages,
-                                askNotes = opened.original.note != null || opened.articleUri != null,
-                                confirmOriginal = opened.metadata != null) { output, includeNotes ->
-                                copyExternalForShare(markdown, opened, output, includeNotes)
-                            }
-                        }
-                    },
-                )
+        Reader(
+            document, showingArticle, articleNumber, opened?.document?.articleTitle, messages,
+            linkedArticle = article,
+            requestArticle = { articleRequested = true },
+            onBack = { if (showingArticle) showingArticle = false else finish() },
+            onOpenArticle = {
+                articleNumber = it
+                if (opened?.articleUri != null) {
+                    articleRequested = true
+                    showingArticle = true
+                } else {
+                    openArticleAfterPicking = true
+                    pickFolder.launch(null)
+                }
             },
-            snackbarHost = { SnackbarHost(messages) },
-        ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) {
-                readerState.SaveableStateProvider(if (showingArticle) articleNumber ?: 0 else -1) {
-                    DocumentContent(document, showingArticle, articleNumber) {
-                        articleNumber = it
-                        if (opened?.articleUri != null) {
-                            articleRequested = true
-                            showingArticle = true
-                        } else {
-                            openArticleAfterPicking = true
-                            pickFolder.launch(null)
+        ) { previewThread ->
+            if (inCollection && opened?.document?.sourceUrl != null) {
+                if (!showingArticle) {
+                    EditPostButton(opened.document, suggest = { current ->
+                        suggestLabels(opened.document, current) {
+                            opened.articleUri?.let(contentResolver::openInputStream)
                         }
+                    }) { metadata, original ->
+                        val saved = appContainer.postEdits.save(markdown, metadata, original)
+                        files = Result.success(opened.copy(metadata = saved))
                     }
+                }
+                RelatedPostsButton { it is ArchiveLocation.External && it.document.markdownUri == markdown }
+            }
+            if (missingVideo || (showingArticle && article?.isFailure == true)) {
+                TextButton(onClick = { pickFolder.launch(null) }) {
+                    Text(if (opened?.document?.articleTitle == null) "選擇影片資料夾" else "選擇備份資料夾")
+                }
+            }
+            if (opened != null) {
+                val withVideos = opened.document.attachments.any { it.isVideo }
+                val shareName = if (opened.filename == POST_ARTICLE_MARKDOWN_NAME) opened.filename.substringBeforeLast('.')
+                    else opened.document.title
+                SharePostButton(shareName, withVideos || opened.articleUri != null, messages, previewThread,
+                    canShareBackup = !missingVideo && (opened.document.articleTitle == null || opened.articleUri != null),
+                    askNotes = opened.original.note != null || opened.articleUri != null,
+                    confirmOriginal = opened.metadata != null) { output, includeNotes ->
+                    copyExternalForShare(markdown, opened, output, includeNotes)
                 }
             }
         }
@@ -374,15 +357,19 @@ open class PostMarkdownActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ShareBackupButton(
+    private fun SharePostButton(
         name: String,
         asZip: Boolean,
         messages: SnackbarHostState,
+        previewThread: (() -> Unit)?,
         askNotes: Boolean,
+        canShareBackup: Boolean = true,
         enabled: Boolean = true,
         confirmOriginal: Boolean = false,
         write: suspend (OutputStream, Boolean) -> Unit,
     ) {
+        if (!canShareBackup && previewThread == null) return
+        var menu by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         var sharing by remember { mutableStateOf(false) }
         var confirming by rememberSaveable { mutableStateOf(false) }
@@ -433,12 +420,37 @@ open class PostMarkdownActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
             )
         }
-        IconButton(
-            enabled = enabled && !sharing,
-            onClick = { if (confirmOriginal || askNotes) confirming = true else share(false) },
-        ) {
-            if (sharing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-            else Icon(Icons.Outlined.Share, contentDescription = "分享貼文備份")
+        fun shareBackup() {
+            if (confirmOriginal || askNotes) confirming = true else share(false)
+        }
+        Box {
+            IconButton(
+                enabled = enabled && !sharing,
+                onClick = {
+                    when {
+                        previewThread == null -> shareBackup()
+                        !canShareBackup -> previewThread()
+                        else -> menu = true
+                    }
+                },
+            ) {
+                if (sharing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Outlined.Share, contentDescription = when {
+                    previewThread == null -> "分享貼文備份"
+                    !canShareBackup -> "分享長圖"
+                    else -> "分享"
+                })
+            }
+            if (previewThread != null) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("分享貼文備份") }, onClick = {
+                    menu = false
+                    shareBackup()
+                })
+                DropdownMenuItem(text = { Text("分享長圖") }, onClick = {
+                    menu = false
+                    previewThread()
+                })
+            }
         }
     }
 
@@ -473,22 +485,66 @@ open class PostMarkdownActivity : ComponentActivity() {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun DocumentContent(
+    private fun Reader(
         result: Result<PostMarkdownDocument>?,
         article: Boolean,
         articleNumber: Int?,
+        articleTitle: String?,
+        messages: SnackbarHostState,
+        linkedArticle: Result<PostMarkdownDocument>?,
+        requestArticle: () -> Unit,
+        onBack: () -> Unit,
         onOpenArticle: (Int) -> Unit,
+        actions: @Composable (previewThread: (() -> Unit)?) -> Unit,
     ) {
         val document = result?.getOrNull()
         val target = this !is OpenPostMarkdownActivity && article == matchInArticle && (!article || articleNumber == null)
-        if (document != null) PostMarkdownView(
-            document, onOpenArticle,
-            initialSection = if (target) intent.getIntExtra(MATCH_SECTION, -1) else -1,
-            startMs = if (target) intent.getIntExtra(MATCH_START, 0) else 0,
-            terms = if (target) intent.getStringArrayListExtra(MATCH_TERMS).orEmpty() else emptyList(),
-        )
-        else StatusContent(result?.exceptionOrNull()?.message)
+        val readerState = rememberSaveableStateHolder()
+        readerState.SaveableStateProvider(if (article) articleNumber ?: 0 else -1) {
+            var searching by rememberSaveable { mutableStateOf(false) }
+            var image by rememberSaveable { mutableStateOf(false) }
+            val thread = document?.takeIf { it.entries.size > 1 }
+            if (image && thread != null) SavedThreadImageDialog(thread, linkedArticle) { image = false }
+            val previewThread = thread?.let {
+                {
+                    if (it.articleTitle != null) requestArticle()
+                    image = true
+                }
+            }
+            Scaffold(
+                topBar = {
+                    if (!searching || document == null) TopAppBar(
+                        title = {
+                            val title = document?.title ?: articleTitle?.takeIf { article }
+                            Text(title ?: "貼文備份", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        navigationIcon = { BackButton(onBack) },
+                        actions = {
+                            if (document != null) IconButton(onClick = { searching = true }) {
+                                Icon(Icons.Outlined.FindInPage, contentDescription = "篇內搜尋")
+                            }
+                            actions(previewThread)
+                        },
+                    )
+                },
+                snackbarHost = { SnackbarHost(messages) },
+            ) { padding ->
+                Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+                    if (document != null) PostMarkdownView(
+                        document, onOpenArticle,
+                        initialSection = if (target) intent.getIntExtra(MATCH_SECTION, -1) else -1,
+                        startMs = if (target) intent.getIntExtra(MATCH_START, 0) else 0,
+                        terms = if (target) intent.getStringArrayListExtra(MATCH_TERMS).orEmpty() else emptyList(),
+                        semantic = target && intent.getBooleanExtra(MATCH_SEMANTIC, false),
+                        searching = searching,
+                        onCloseSearch = { searching = false },
+                    )
+                    else StatusContent(result?.exceptionOrNull()?.message)
+                }
+            }
+        }
     }
 
     @Composable
@@ -513,6 +569,7 @@ open class PostMarkdownActivity : ComponentActivity() {
         private const val PUBLISHED_ID = "publishedId"
         private const val PARENT_URI = "postParentUri"
         private const val MATCH_SECTION = "matchSection"
+        private const val MATCH_SEMANTIC = "matchSemantic"
         private const val MATCH_TERMS = "matchTerms"
         private const val MATCH_ARTICLE = "matchArticle"
         private const val MATCH_START = "matchStart"
@@ -529,6 +586,7 @@ open class PostMarkdownActivity : ComponentActivity() {
             if (hit != null) {
                 intent.putExtra(MATCH_SECTION, hit.section)
                     .putExtra(MATCH_ARTICLE, hit.article)
+                    .putExtra(MATCH_SEMANTIC, hit.label == SEMANTIC_PASSAGE)
                     .putExtra(MATCH_START, hit.startMs?.toInt() ?: 0)
             }
             val terms = hit?.terms ?: searchTerms

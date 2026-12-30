@@ -16,12 +16,16 @@ import com.changyow.mediadler.data.web.SitePageClient
 import com.changyow.mediadler.download.DownloadQueue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 class PickerViewModel(
     private val url: String,
@@ -32,14 +36,19 @@ class PickerViewModel(
 ) : ViewModel() {
 
     sealed interface UiState {
-        data object Loading : UiState
+        sealed interface Loading : UiState
+        data object Preparing : Loading
+        class Resolving : Loading {
+            val started = TimeSource.Monotonic.markNow()
+        }
+        data object Queuing : Loading
         data class Verification(val page: PlaybackPage) : UiState
         data class Error(val message: String) : UiState
         data class Picker(val items: List<MediaItem>, val defaultSelections: List<FormatSelection>) : UiState
         data class Submitted(val count: Int) : UiState
     }
 
-    private val _state = MutableStateFlow<UiState>(UiState.Loading)
+    private val _state = MutableStateFlow<UiState>(UiState.Preparing)
     private val submitLock = Any()
     private var submitting = false
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -51,11 +60,15 @@ class PickerViewModel(
     fun verified(item: MediaItem) {
         val verification = _state.value as? UiState.Verification ?: return
         require(verification.page.matches(item.source.pageUrl))
-        _state.value = UiState.Loading
         load(item.copy(source = item.source.copy(originalUrl = url)))
     }
 
+    fun retry() {
+        if (_state.value is UiState.Error) load()
+    }
+
     private fun load(verified: MediaItem? = null) {
+        _state.value = UiState.Preparing
         viewModelScope.launch {
             try {
                 val current = settings.settings.first()
@@ -69,16 +82,28 @@ class PickerViewModel(
                     else -> null
                 }
                 if (pending != null) {
+                    _state.value = UiState.Queuing
                     val ids = withContext(Dispatchers.IO) {
                         queue.submitBatch(listOf(pending), adRemovalPolicy = current.adRemovalPolicy)
                     }
                     _state.value = UiState.Submitted(ids.size)
                     return@launch
                 }
-                val items = verified?.let { listOf(it) } ?: extractor.extract(url).getOrThrow()
+                val items = if (verified != null) listOf(verified) else {
+                    _state.value = UiState.Resolving()
+                    val extraction = viewModelScope.async { extractor.extract(url) }
+                    val result = withTimeoutOrNull(90.seconds) { extraction.await() }
+                    if (result == null) {
+                        extraction.cancel()
+                        _state.value = UiState.Error("解析逾時，請確認網路連線後重試。")
+                        return@launch
+                    }
+                    result.getOrThrow()
+                }
                 when {
                     items.isEmpty() -> _state.value = UiState.Error("找不到可下載的媒體")
                     oneTap && (items.size == 1 || current.downloadAllWhenMultiple) -> {
+                        _state.value = UiState.Queuing
                         val ids = withContext(Dispatchers.IO) {
                             queue.submitRequests(items.map { DownloadRequest(it, SelectionPlanner.defaultSelection(it, current)) },
                                 adRemovalPolicy = current.adRemovalPolicy)

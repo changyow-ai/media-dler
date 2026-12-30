@@ -166,7 +166,7 @@ internal fun taskStatusText(task: DownloadTask, queueNumber: Int?, pending: Home
             else if (task.progress in 0f..1f) "下載中 ${(task.progress * 100).toInt()}%" else "下載中"
         DownloadStatus.PROCESSING -> "處理中"
         DownloadStatus.COMPLETED -> "已完成"
-        DownloadStatus.FAILED -> "下載失敗"
+        DownloadStatus.FAILED -> if (task.isAudioExtraction) "取出聲音失敗" else "下載失敗"
         DownloadStatus.CANCELED -> "已取消"
     }
 }

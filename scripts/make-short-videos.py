@@ -11,11 +11,12 @@ def run(*args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ffmpeg", default="ffmpeg")
-    parser.add_argument("--model-dir", type=Path, required=True)
+    fixtures = parser.add_mutually_exclusive_group(required=True)
+    fixtures.add_argument("--model-dir", type=Path)
+    fixtures.add_argument("--cloud-resume", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    recordings = args.model_dir / "test_wavs"
     with tempfile.TemporaryDirectory() as work:
         def speech(text, voice="Meijia"):
             audio = Path(work) / f"{text}.aiff"
@@ -23,6 +24,17 @@ def main():
             if audio.stat().st_size <= 4096:
                 raise RuntimeError("Empty speech synthesis")
             return audio
+
+        if args.cloud_resume:
+            run(args.ffmpeg, "-v", "error", "-y",
+                "-i", speech("Blue skies over the harbor.", "Samantha"),
+                "-i", speech("Green apples in the basket.", "Samantha"),
+                "-i", speech("Red lanterns on the bridge.", "Samantha"),
+                "-f", "lavfi", "-i", "sine=frequency=880:duration=0.2",
+                "-filter_complex", "[0]adelay=60000[a];[1]adelay=330000[b];[2]adelay=540000[c];"
+                "[3]adelay=660000[d];[a][b][c][d]amix=inputs=4:normalize=0,apad",
+                "-t", "720", "-ar", "16000", "-ac", "1", args.output / "cloud-resume.wav")
+            return
 
         def clip(name, duration, tracks, rate=44100, channels=1, gain=1,
                  color="maroon", size="320x180", music=False):
@@ -79,6 +91,7 @@ def main():
             (63400, "今天的介紹就到這裡，謝謝大家。"),
         ]
         clip("window.mp4", 68, [(t, speech(s)) for t, s in lesson], rate=48000)
+        recordings = args.model_dir / "test_wavs"
         zh, en = recordings / "zh.wav", recordings / "en.wav"
         clip("cropped.mp4", 2, [(0, zh)], rate=22050, channels=2)
         clip("clean.mp4", 6, [(0, zh)], rate=22050, channels=2)

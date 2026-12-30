@@ -4,10 +4,13 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.icu.text.BreakIterator
 import com.changyow.mediadler.core.transcribe.ModelIntegrity
+import com.github.houbb.opencc4j.support.datamap.impl.DataMaps
 import java.io.Closeable
 import java.io.File
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -26,12 +29,36 @@ internal class E5Encoder(context: Context) : Closeable {
 
     fun encode(text: String, query: Boolean): FloatArray {
         if (!query) return embed("passage: $text")
-        val vector = normalized(embed("query: $text"), DIMENSION)
         val anchor = if (text.any { it in '\u4e00'..'\u9fff' }) "關於" else "about"
         val languageBaseline = baselines.computeIfAbsent(anchor) {
             normalized(embed("query: $it"), DIMENSION)
         }
-        return FloatArray(DIMENSION) { vector[it] - 0.5f * languageBaseline[it] }
+        val term = compoundTerm(text)
+        val phrase = if (term == null) text else {
+            val variant = DataMaps.taiwanSelf().tsPhrase()[term]?.first()?.let { text.replace(term, it) }
+            anchor + if (variant != null && tokenizer.encode(variant).size < tokenizer.encode(text).size) variant else text
+        }
+        val vector = normalized(embed("query: $phrase"), DIMENSION)
+        val centered = FloatArray(DIMENSION) { vector[it] - 0.5f * languageBaseline[it] }
+        if (term == null) return centered
+        val context = normalized(centered, DIMENSION)
+        val keyword = normalized(embed("query: $term"), DIMENSION)
+        return FloatArray(DIMENSION) { context[it] + keyword[it] - languageBaseline[it] }
+    }
+
+    private fun compoundTerm(text: String): String? {
+        if (text.any { it !in '\u4e00'..'\u9fff' }) return null
+        val words = BreakIterator.getWordInstance(Locale.TAIWAN)
+        words.setText(text)
+        var start = words.first()
+        var longest = ""
+        while (true) {
+            val end = words.next()
+            if (end == BreakIterator.DONE) break
+            if (end - start >= longest.length) longest = text.substring(start, end)
+            start = end
+        }
+        return longest.takeIf { it.length in 2 until text.length }
     }
 
     private fun embed(text: String): FloatArray {

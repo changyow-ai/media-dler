@@ -30,3 +30,6 @@ private fun String?.category(): DownloadContent? = when (this?.substringBefore('
 
 internal val DownloadTask.hasDownloadedFile: Boolean
     get() = status == DownloadStatus.COMPLETED && !outputUri.isNullOrBlank()
+
+internal val DownloadTask.isAudioExtraction: Boolean
+    get() = sourceUrl.isEmpty() && contentType == DownloadContent.AUDIO

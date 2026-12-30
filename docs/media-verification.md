@@ -46,7 +46,7 @@ ython。
 
 > 這次請先打開你的電腦，op the browser and search for Python。
 
-「Open」辨識為「op」、「外接硬碟」辨識為「外界硬碟」，小聲樣本將「開放時間」辨識成「開飯時間」。完成率無法代表辨識準確率。
+離線重測時，正常音量的對照組正確辨識「開放時間」。裁至兩秒、加入背景音和音量降至 1% 的樣本都辨識成「開飯時間」，低音量三次結果相同。「Open」仍辨識為「op」，「外接硬碟」仍辨識為「外界硬碟」。跨窗的「定期備份」僅出現一次，後面的「避免資料遺失」也保留。完成率無法代表辨識準確率。
 
 ### 時間碼和影片
 
@@ -78,19 +78,39 @@ ython。
 
 模擬器離線時，兩篇測試備份中輸入「自架相簿」，僅出現「自架相簿實作筆記」。按下鍵盤搜尋鍵後，中文結果保留，下面追加英文段落 How to self-host Google Photos alternatives。改成不會命中的詞後畫面不再顯示舊結果，清空時恢復兩篇。另以[增量索引測試](../app/src/androidTest/java/com/changyow/mediadler/ui/post/SemanticSearchTest.kt)確認不同版本、長文切段、排除使用者備註、掃描不完整時保留向量。
 
-[實測資料和斷網重跑方式](../app/src/androidTest/java/com/changyow/mediadler/data/semantic/EmbeddingEvaluationTest.kt)使用固定的 4 篇目標與 8 篇相近干擾內容。下表為 Multilingual E5 Small 在模擬器對 12 篇全部排序，三輪相同。畫面另保留關鍵字命中，最多補 5 篇通過門檻的相關結果。
+在已安裝模型的 Android 37 ARM64 模擬器關閉網路，以 `evaluateE5=true` 執行[裝置端排名測試](../app/src/androidTest/java/com/changyow/mediadler/data/semantic/EmbeddingEvaluationTest.kt)。每輪重建索引，固定組有 12 段、留出組 30 段，另以未參與調整的 24 段測 8 題。下表比較基準版與目前版本的目標名次。三輪的第一名和名次均相同。
 
-| 查詢 | 要找的片段 | 排名 |
-|---|---|---:|
-| 京都賞楓 | 京都の紅葉おすすめスポット | 1 |
-| 自架相簿 | How to self-host Google Photos alternatives | 2 |
-| 減肥 | 체지방을 줄이는 효과적인 방법 | 1 |
-| passive income | 分享我每月領股息的投資方式 | 1 |
+| 組別 | 查詢 | 基準名次 | 目前名次 | 目前第一名 |
+|---|---|---:|---:|---|
+| 固定 | 京都賞楓 | 1 | 1 | 京都の紅葉おすすめスポット |
+| 固定 | 自架相簿 | 2 | 1 | How to self-host Google Photos alternatives |
+| 固定 | 減肥 | 1 | 1 | 체지방을 줄이는 효과적인 방법 |
+| 固定 | passive income | 1 | 1 | 分享我每月領股息的投資方式 |
+| 留出 | 如何做酸種麵包 | 4 | 2 | How to bake banana muffins |
+| 留出 | 巴黎地鐵票價 | 1 | 1 | Combien coûte un trajet en métro à Paris ? |
+| 留出 | 遺失護照 | 1 | 1 | Qué hacer si pierdes tu pasaporte en el extranjero |
+| 留出 | 貓咪生病 | 1 | 1 | Dấu hiệu mèo bị ốm cần đi bác sĩ thú y |
+| 留出 | 修理腳踏車煞車 | 4 | 2 | バイクのエンジンの点検 |
+| 留出 | vegetarian restaurants | 2 | 2 | 大阪の焼肉食べ放題 |
+| 留出 | avoid credit card fraud | 1 | 1 | 防範信用卡盜刷的實用做法 |
+| 留出 | office stretching | 1 | 1 | 사무실에서 할 수 있는 스트레칭 |
+| 留出 | solar power for homes | 1 | 1 | Wie Sie Ihr Haus mit Solarstrom versorgen |
+| 留出 | sleeping through the night | 1 | 1 | 改善半夜頻繁醒來的睡眠問題 |
+| 獨立 | 如何清理咖啡機 | 1 | 2 | Grinding coffee beans at home |
+| 獨立 | 取消旅館訂房 | 1 | 1 | ホテルの予約をキャンセルする方法 |
+| 獨立 | 手機電池更換 | 1 | 1 | Remplacer la batterie de votre smartphone |
+| 獨立 | 防止番茄裂果 | 2 | 1 | How to keep tomatoes from splitting |
+| 獨立 | train station lockers | 1 | 1 | 車站的行李寄物櫃使用指南 |
+| 獨立 | waterproof hiking boots | 2 | 2 | Waterproof watches for swimming |
+| 獨立 | guitar tuning | 6 | 6 | Guitar chord charts |
+| 獨立 | recover deleted files | 2 | 2 | Recover a forgotten password |
 
-「自架相簿」第一名為 How to self-host a personal blog。另以 30 篇內容測 10 組未參與調整的查詢，7 組第一名，1 組第二名，2 組第四名。小型樣本無法代表完整私人收藏的命中率。
+固定組 4 題的目標均排第一。留出組原本排第一的 7 題維持第一，其餘 3 題排第二。獨立組仍有 4 題第一、7 題在前二名。「如何清理咖啡機」的除垢教學退到第二，「防止番茄裂果」的目標升到第一。
+
+上表列出完整索引的名次。畫面另保留關鍵字命中，最多補 5 筆分數達 0.5 且至少為最高分 95% 的相關段落。套用[畫面篩選條件](../app/src/main/java/com/changyow/mediadler/ui/post/SemanticSearch.kt)後，酸種麵包的目標段落雖排第二，分數 0.522 低於門檻 0.570，不會出現在這組相關結果中。小型樣本無法代表完整私人收藏的命中率。
 
 - 使用 [E5 Small 量化模型與 SentencePiece 分詞資料](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)，共 123,377,236 位元組，無 API 費。每段 384 維。相同模型使用相同分段指紋，重查不重算舊段，改一段只新增一次推論。
-- 模型檔先放在測試 App 的私有目錄，再停用模擬器 Wi-Fi 與行動網路。每輪重建 12 段的 SQLite 索引，大小 45,056 位元組。載入模型中位數 351 毫秒（347–862，首輪冷啟動，其餘沿用分詞器），首次查詢含建庫中位數 233 毫秒（213–275）。同一工作階段內查詢 12 次，中位數 13 毫秒（9–22），不含載入與 UI。實際搜尋會開啟模型，查完釋放推論工作階段。
-- 測試程序 PSS 起初 108,244 KiB，開啟期間抽樣 268,886–271,038 KiB，關閉後 152,166–155,801 KiB。這是模擬器整個測試程序的抽樣值，並非實機尖峰。
+- 固定組的 SQLite 索引大小為 53,248 位元組。三輪載入模型的中位數為 196 毫秒（145–1,285，含首輪冷啟動），首次查詢含建庫中位數為 149 毫秒（140–200）。沿用已載入的模型查詢 12 次，中位數為 13.5 毫秒（6–17），不含載入與 UI。實際搜尋會開啟模型，查完釋放推論工作階段。
+- 模擬器測試程序的 PSS 起初為 108,705 KiB，三輪開啟期間抽樣 274,724–276,442 KiB，關閉後 159,838–162,752 KiB。實機尖峰記憶體未測量。
 - 另一台相同 API 等級的 Release 模擬器首次執行[語意搜尋測試](../app/src/androidTest/java/com/changyow/mediadler/data/ytdlp/R8RuntimeSmokeTest.kt)，從公開來源下載並驗證模型，輸入「京都賞楓」時日文賞楓貼文排在賞櫻貼文之前。這次測試連同首次下載耗時 155.084 秒。
 - 目前採用 Multilingual E5 Small。OpenRouter 的雲端向量測試暫停，沒有 Qwen3 Embedding 8B 的服務端排名、裝置耗用或實際帳單可供比較。OpenAI 摘要的用量不計入搜尋。
