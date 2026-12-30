@@ -81,6 +81,7 @@ import com.changyow.mediadler.data.post.PostArchive
 import com.changyow.mediadler.data.post.PostArchiveMedia
 import com.changyow.mediadler.data.post.PostBackupLocation
 import com.changyow.mediadler.data.post.PostLabels
+import com.changyow.mediadler.data.post.PostMediaHit
 import com.changyow.mediadler.data.post.SocialPostPlatform
 import com.changyow.mediadler.data.post.isSeparate
 import com.changyow.mediadler.data.post.isWebLink
@@ -173,7 +174,10 @@ internal fun PostArchiveScreen() {
             if (semantic.hits.isEmpty()) local else {
                 val remaining = filtered.associateBy { it.location.key } - local.map { it.location.key }.toSet()
                 local + semantic.hits.filter { it.key in remaining }.relatedPassages()
-                    .map { hit -> remaining.getValue(hit.key).copy(passage = hit.text) }
+                    .map { hit ->
+                        val passage = PostMediaHit(-1, hit.article, "相關段落", hit.text, null, listOf(hit.text))
+                        remaining.getValue(hit.key).copy(passage = passage)
+                    }
             }
         }
     }
@@ -354,10 +358,10 @@ internal fun PostArchiveScreen() {
                         val location = archive.location
                         val source = archive.sourceUrl?.takeIf(::isWebLink)
                         val editable = location.key in selectableKeys && canModify
-                        val hit = hits?.get(location.key)
+                        val hit = hits?.get(location.key) ?: archive.passage
                         PostArchiveRow(
                             archive = archive,
-                            match = hit?.let { "${it.label} · ${it.snippet}" } ?: archive.passage?.let { "相關段落 · $it" },
+                            match = hit?.let { "${it.label} · ${it.snippet}" },
                             dateLabel = archive.createdAt.takeIf { it > 0 }?.let { dateFormat.format(Date(it)) },
                             selectionMode = selectionMode,
                             selected = location.key in selectedSet,
@@ -368,7 +372,7 @@ internal fun PostArchiveScreen() {
                             },
                             onOpen = {
                                 val intent = location.intent(context)
-                                context.startActivity(if (hit == null) intent else PostMarkdownActivity.atMatch(intent, hit))
+                                context.startActivity(PostMarkdownActivity.atMatch(intent, hit, searchTerms))
                             },
                             onPlayVideo = if (location is ArchiveLocation.Managed && archive.videos.isNotEmpty()) ({ index ->
                                 scope.launch {
@@ -707,7 +711,7 @@ internal data class ArchiveListItem(
     val videos: List<PostArchiveMedia> = emptyList(),
     val hasVideo: Boolean? = videos.isNotEmpty(),
     val searchFileName: String? = null,
-    val passage: String? = null,
+    val passage: PostMediaHit? = null,
     val repairable: PostArchive? = null,
     val labels: PostLabels = PostLabels(),
 ) {

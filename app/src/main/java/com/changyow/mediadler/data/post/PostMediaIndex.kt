@@ -34,6 +34,7 @@ internal data class PostMediaHit(
     val label: String,
     val snippet: String,
     val startMs: Long?,
+    val terms: List<String> = emptyList(),
 )
 
 internal enum class ExternalPostStatus { MANAGED_COPY, WITH_VIDEO, WITHOUT_VIDEO }
@@ -62,7 +63,7 @@ internal class PostMediaIndex(
                 currentCoroutineContext().ensureActive()
                 val text = textHits[key].orEmpty()
                 val remaining = terms.filterNot(text::containsKey)
-                if (remaining.isEmpty()) results[key] = text.values.first()
+                if (remaining.isEmpty()) results[key] = PostFullText.primaryHit(text)
                 else row.match(remaining, completed)?.let { results[key] = it }
             }
             results.toMap()

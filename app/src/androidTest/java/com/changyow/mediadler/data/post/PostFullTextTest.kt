@@ -1,17 +1,22 @@
 package com.changyow.mediadler.data.post
 
 import android.content.Intent
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.FileProvider
+import androidx.core.os.BundleCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.changyow.mediadler.MainActivity
+import com.changyow.mediadler.PostMarkdownActivity
 import com.changyow.mediadler.appContainer
 import com.changyow.mediadler.awaitPostNode
+import com.changyow.mediadler.captureCollection
+import com.changyow.mediadler.enterPostText
 import com.changyow.mediadler.ui.common.searchTerms
 import com.changyow.mediadler.ui.post.ArchiveLocation
 import com.changyow.mediadler.ui.post.postPassages
@@ -192,26 +197,82 @@ class PostFullTextTest {
 
     @Test
     fun searchResultOpensTheLinkedArticle() = runBlocking<Unit> {
+        val route = (1..40).joinToString("\n\n") { "## 第 $it 站\n沿運河散步，穿過老街再到碼頭看夕陽。" }
         val article = PostArticle(
-            "https://x.com/i/article/567892", "裝置測試文章", listOf(PostArticleBlock.Text("安平路線和府城小吃")),
+            "https://x.com/i/article/567892", "台南散步指南",
+            listOf(PostArticleBlock.Text("[地圖](https://example.test/府城)\n\n$route\n\n**安平路線和府城小吃**\n\n回程可以在老街口搭車。")),
         )
-        val post = store.save(
+        openSearchResult(
             SocialPost("https://x.com/i/status/964581", "美食地圖", "散步筆記", article = article),
-            note = "三月行程",
+            "府城 三月 美食", "X 文章 · 安平路線和府城小吃", "府城", "article", note = "三月行程",
         )
+    }
+
+    @Test
+    fun searchResultOpensLongBody() = runBlocking<Unit> {
+        val route = (1..60).joinToString("") { "第 $it 公里沿著河濱騎行，經過涼亭後靠右行駛。" }
+        openSearchResult(
+            SocialPost("https://x.com/i/status/964582", "🚲 $route 抵達終點後，請出示 BikePass 借車證。", "環島筆記"),
+            "環島筆記 bikepass", "正文 · ", "BikePass", "body",
+        )
+    }
+
+    @Test
+    fun searchResultOpensNoteAfterLongBody() = runBlocking<Unit> {
+        openSearchResult(
+            SocialPost("https://x.com/i/status/964591", "沿著溪邊的步道走到吊橋。\n".repeat(55), "健行日記"),
+            "入口", "備註 · ", "入口", "note", note = "登山口的入口在橋的另一側。",
+        )
+    }
+
+    @Test
+    fun searchResultOpensThreadReply() = runBlocking<Unit> {
+        val stops = listOf("基隆", "八斗子", "瑞芳", "猴硐", "三貂嶺", "十分", "平溪", "菁桐")
+        val thread = threadPost(stops.mapIndexed { index, stop ->
+            val id = 964583 + index
+            PostEntry(
+                id.toString(), "https://x.com/i/status/$id", "第 ${index + 1} 站到達$stop，在車站旁散步。", "鐵道日記",
+                replyTo = if (index == 0) null else (id - 1).toString(),
+            )
+        })
+        openSearchResult(thread, "菁桐", "正文 · ", "菁桐", "thread")
+    }
+
+    private suspend fun openSearchResult(
+        post: SocialPost, query: String, snippet: String, term: String, screenshot: String, note: String? = null,
+    ) {
+        val saved = store.save(post, note)
         try {
             val intent = Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_POST_ARCHIVES, true)
             ActivityScenario.launch<MainActivity>(intent).use {
-                val input = instrumentation.awaitPostNode("搜尋") { it.isEditable }
-                check(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "府城 三月 美食")
-                }))
-                val result = instrumentation.awaitPostNode("文章片段") { it.text?.contains("X 文章 · 安平路線和府城小吃") == true }
+                enterPostText(query)
+                val result = instrumentation.awaitPostNode(snippet) {
+                    it.text?.startsWith(snippet) == true && it.text?.contains(term) == true
+                }
+                val reader = instrumentation.addMonitor(PostMarkdownActivity::class.java.name, null, false)
                 check(generateSequence(result) { it.parent }.first { it.isClickable }.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                instrumentation.awaitPostNode("文章正文") { it.text?.toString() == "安平路線和府城小吃" }
+                val activity = checkNotNull(instrumentation.waitForMonitorWithTimeout(reader, 5_000))
+                try {
+                    instrumentation.awaitPostNode("可見的「$term」") { node ->
+                        val text = node.text ?: return@awaitPostNode false
+                        val start = text.lastIndexOf(term)
+                        if (start < 0 || node.isEditable || text.startsWith(snippet)) return@awaitPostNode false
+                        val key = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+                        val args = Bundle().apply {
+                            putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, start)
+                            putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, term.length)
+                        }
+                        if (!node.refreshWithExtraData(key, args)) return@awaitPostNode false
+                        val bounds = BundleCompat.getParcelableArray(node.extras, key, RectF::class.java)
+                        bounds?.size == term.length && bounds.all { it is RectF && !it.isEmpty }
+                    }
+                    captureCollection("search-$screenshot")
+                } finally {
+                    instrumentation.runOnMainSync { activity.finish() }
+                }
             }
         } finally {
-            store.delete(post.id)
+            store.delete(saved.id)
         }
     }
 }

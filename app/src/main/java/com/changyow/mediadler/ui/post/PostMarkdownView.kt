@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -24,6 +25,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,10 +42,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -54,6 +63,7 @@ import com.changyow.mediadler.data.post.PostMarkdownAttachment
 import com.changyow.mediadler.data.post.PostMarkdownDocument
 import com.changyow.mediadler.data.post.PostMarkdownSection
 import com.changyow.mediadler.data.post.PostMetadata
+import com.changyow.mediadler.data.post.articleText
 import com.changyow.mediadler.data.post.editedPostLabels
 import com.changyow.mediadler.data.post.interruptionLabel
 import com.changyow.mediadler.data.post.isWebLink
@@ -62,6 +72,7 @@ import com.changyow.mediadler.data.post.postDateLabel
 import com.changyow.mediadler.data.post.postEntryLabel
 import com.changyow.mediadler.ui.common.MediaPreviewDialog
 import com.changyow.mediadler.ui.transcribe.VideoTranscriptButton
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -249,18 +260,76 @@ private fun LabelChoice(label: String, checked: Boolean, change: (Boolean) -> Un
     }
 }
 
+private data class PassageMatch(val item: Int, val source: String, val searchable: String, val start: Int) {
+    val text get() = if (source.length == searchable.length) source else searchable
+}
+
+private fun PostMarkdownDocument.findPassage(terms: List<String>, header: Int, hasHeader: Boolean): PassageMatch? {
+    for (term in terms) {
+        fun match(item: Int, source: String, visible: String = source): PassageMatch? {
+            val start = visible.indexOf(term, ignoreCase = true)
+            return if (start < 0) null else PassageMatch(item, source, visible, start)
+        }
+        var item = header + if (hasHeader) 1 else 0
+        if (entries.isEmpty()) {
+            match(header, text)?.let { return it }
+            for ((index, section) in sections.withIndex()) {
+                if (section !is PostMarkdownSection.Paragraph) continue
+                val source = section.text
+                val visible = source.articleText(preserveOffsets = true)
+                if (visible.length == source.length) match(item + index, source, visible)?.let { return it }
+                if (visible != source) match(item + index, source, source.articleText())?.let { return it }
+            }
+        } else {
+            for (entry in entries) {
+                match(item, entry.text)?.let { return it }
+                item += 1 + entry.mediaCount + if (entry.articleTitle != null) 1 else 0
+            }
+        }
+        if (note != null) match(header, note)?.let { return it }
+    }
+    return null
+}
+
 @Composable
 internal fun PostMarkdownView(
     document: PostMarkdownDocument,
     onOpenArticle: (Int) -> Unit,
     initialSection: Int,
     startMs: Int,
+    terms: List<String>,
 ) {
     val threaded = document.entries.isNotEmpty()
+    val hasHeader = !threaded || document.category != null || document.note != null || document.mediaWarning != null
+    val match = remember(document, terms) {
+        val header = (if (document.labels.shortTitle != null) 1 else 0) + (if (document.labels.tags.isNotEmpty()) 1 else 0)
+        document.findPassage(terms, header, hasHeader)
+    }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = match?.item ?: 0)
+    var positioned by rememberSaveable { mutableStateOf(false) }
+    var viewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val renderText: @Composable (String, TextStyle) -> Unit = { source, style ->
+        if (match == null || source != match.source) {
+            Text(source, style = style)
+        } else {
+            HighlightedPassage(match, terms, style) { text, line ->
+                val container = viewport
+                if (!positioned && container != null) {
+                    val y = container.localPositionOf(text, Offset.Zero).y + line
+                    val distance = (y - container.size.height / 3f).roundToInt()
+                    if (distance > 0) {
+                        list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + distance)
+                    }
+                    positioned = true
+                }
+            }
+        }
+    }
     var previewIndex by rememberSaveable(document.sections) { mutableStateOf(initialSection.takeIf { it >= 0 }) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().onPlaced { viewport = it },
+            state = list,
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -274,16 +343,16 @@ internal fun PostMarkdownView(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-            if (!threaded || document.category != null || document.note != null || document.mediaWarning != null) item {
+            if (hasHeader) item {
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (!threaded && document.text.isNotBlank()) Text(document.text, style = MaterialTheme.typography.bodyLarge)
+                        if (!threaded && document.text.isNotBlank()) renderText(document.text, MaterialTheme.typography.bodyLarge)
                         document.category?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
                         document.note?.let { note ->
                             Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("我的備註", style = MaterialTheme.typography.labelLarge)
-                                    Text(note)
+                                    renderText(note, LocalTextStyle.current)
                                 }
                             }
                         }
@@ -306,12 +375,12 @@ internal fun PostMarkdownView(
             document.entries.forEachIndexed { index, entry ->
                 item {
                     if (index > 0) HorizontalDivider(Modifier.padding(bottom = 12.dp))
-                    ThreadEntry(entry, postEntryLabel(index), entry.replyTo?.let { labels[it] ?: it })
+                    ThreadEntry(entry, postEntryLabel(index), entry.replyTo?.let { labels[it] ?: it }, renderText)
                 }
                 val start = offset
                 items(entry.mediaCount) { position ->
                     val indexInDocument = start + position
-                    DocumentSection(document, indexInDocument) { previewIndex = indexInDocument }
+                    DocumentSection(document, indexInDocument, renderText) { previewIndex = indexInDocument }
                 }
                 offset += entry.mediaCount
                 entry.articleTitle?.let { title ->
@@ -323,7 +392,7 @@ internal fun PostMarkdownView(
                 Text(interruptionLabel(document.entries.size), color = MaterialTheme.colorScheme.error)
             }
             if (!threaded) items(document.sections.size) { index ->
-                DocumentSection(document, index) { previewIndex = index }
+                DocumentSection(document, index, renderText) { previewIndex = index }
             }
         }
     }
@@ -337,14 +406,49 @@ internal fun PostMarkdownView(
 }
 
 @Composable
-private fun ThreadEntry(entry: PostArchiveEntry, label: String, parent: String?) {
+private fun HighlightedPassage(
+    match: PassageMatch,
+    terms: List<String>,
+    style: TextStyle,
+    onPositioned: (LayoutCoordinates, Float) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val highlighted = remember(match, terms, colors) {
+        buildAnnotatedString {
+            append(match.text)
+            val mark = SpanStyle(color = colors.onTertiaryContainer, background = colors.tertiaryContainer)
+            for (term in terms) {
+                var start = match.searchable.indexOf(term, ignoreCase = true)
+                while (start >= 0) {
+                    addStyle(mark, start, start + term.length)
+                    start = match.searchable.indexOf(term, start + term.length, ignoreCase = true)
+                }
+            }
+        }
+    }
+    var lineTop by remember { mutableStateOf<Float?>(null) }
+    Text(
+        highlighted,
+        style = style,
+        onTextLayout = { lineTop = it.getLineTop(it.getLineForOffset(match.start)) },
+        modifier = Modifier.onGloballyPositioned { text -> lineTop?.let { onPositioned(text, it) } },
+    )
+}
+
+@Composable
+private fun ThreadEntry(
+    entry: PostArchiveEntry,
+    label: String,
+    parent: String?,
+    renderText: @Composable (String, TextStyle) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             if (parent == null) label else "$label · 回覆$parent",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
         )
-        PostContent(entry.author, entry.publishedAt, entry.sourceUrl, entry.text)
+        PostContent(entry.author, entry.publishedAt, entry.sourceUrl, entry.text, renderText)
         entry.quote?.let { quote ->
             Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -357,11 +461,17 @@ private fun ThreadEntry(entry: PostArchiveEntry, label: String, parent: String?)
 }
 
 @Composable
-private fun PostContent(author: String?, publishedAt: String?, source: String?, text: String) {
+private fun PostContent(
+    author: String?,
+    publishedAt: String?,
+    source: String?,
+    text: String,
+    renderText: @Composable (String, TextStyle) -> Unit = { value, style -> Text(value, style = style) },
+) {
     author?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
     publishedAt?.let { Text(it.postDateLabel(), style = MaterialTheme.typography.bodySmall) }
     source?.let { SourceLink(it, it) }
-    if (text.isNotBlank()) SelectionContainer { Text(text, style = MaterialTheme.typography.bodyLarge) }
+    if (text.isNotBlank()) SelectionContainer { renderText(text, MaterialTheme.typography.bodyLarge) }
 }
 
 @Composable
@@ -373,12 +483,17 @@ private fun SourceLink(url: String, label: String) {
 }
 
 @Composable
-private fun DocumentSection(document: PostMarkdownDocument, index: Int, preview: () -> Unit) {
+private fun DocumentSection(
+    document: PostMarkdownDocument,
+    index: Int,
+    renderText: @Composable (String, TextStyle) -> Unit,
+    preview: () -> Unit,
+) {
     when (val section = document.sections[index]) {
         is PostMarkdownSection.Paragraph -> if (section.articleSource == null) SelectionContainer {
-            Text(section.text, style = MaterialTheme.typography.bodyLarge)
+            renderText(section.text, MaterialTheme.typography.bodyLarge)
         } else {
-            Text(section.text, style = MaterialTheme.typography.titleLarge)
+            renderText(section.text, MaterialTheme.typography.titleLarge)
             SourceLink(section.articleSource, "開啟原始貼文")
         }
         is PostMarkdownAttachment -> {

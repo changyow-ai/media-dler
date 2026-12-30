@@ -9,15 +9,15 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal data class SemanticPassage(val key: String, val text: String) {
+internal data class SemanticPassage(val key: String, val text: String, val article: Boolean = false) {
     val digest: String = Base64.getEncoder().encodeToString(
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray()),
     )
 }
 
-internal data class SemanticHit(val key: String, val text: String, val score: Float)
+internal data class SemanticHit(val key: String, val text: String, val score: Float, val article: Boolean)
 
-internal fun semanticPassages(key: String, text: String): List<SemanticPassage> = buildList {
+internal fun semanticPassages(key: String, text: String, article: Boolean = false): List<SemanticPassage> = buildList {
     for (paragraph in text.lineSequence()) {
         var start = 0
         while (start < paragraph.length) {
@@ -31,7 +31,7 @@ internal fun semanticPassages(key: String, text: String): List<SemanticPassage> 
             }
             if (end < paragraph.length && boundary > start) end = boundary
             val excerpt = paragraph.substring(start, end).trim()
-            if (excerpt.isNotEmpty()) add(SemanticPassage(key, excerpt))
+            if (excerpt.isNotEmpty()) add(SemanticPassage(key, excerpt, article))
             start = end
         }
     }
@@ -113,7 +113,7 @@ internal class SemanticIndex(
         passages.groupBy(SemanticPassage::key).mapNotNull { (key, candidates) ->
             if (candidates.any { it.digest !in scores }) return@mapNotNull null
             val best = candidates.maxBy { scores.getValue(it.digest) }
-            SemanticHit(key, best.text, scores.getValue(best.digest))
+            SemanticHit(key, best.text, scores.getValue(best.digest), best.article)
         }.sortedByDescending(SemanticHit::score)
 
     suspend fun index(

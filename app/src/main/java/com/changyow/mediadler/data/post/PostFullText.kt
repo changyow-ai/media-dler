@@ -27,11 +27,11 @@ internal class PostFullText(private val db: SQLiteDatabase) {
             fun field(label: String, value: String?) {
                 if (!value.isNullOrBlank()) add(label to value)
             }
-            field("正文", main.text)
+            field(BODY, main.text)
             article?.sections?.filterIsInstance<PostMarkdownSection.Paragraph>()?.forEach { section ->
                 section.text.articleText().lineSequence().forEach { line -> field(ARTICLE, line) }
             }
-            field("備註", main.note)
+            field(NOTE, main.note)
             field("分類", main.category)
             field("短標題", main.labels.shortTitle)
             main.labels.tags.forEach { field("標籤", it) }
@@ -85,7 +85,17 @@ internal class PostFullText(private val db: SQLiteDatabase) {
     }
 
     companion object {
+        private const val BODY = "正文"
         private const val ARTICLE = "X 文章"
+        private const val NOTE = "備註"
+
+        fun primaryHit(matches: Map<String, PostMediaHit>): PostMediaHit {
+            val hit = matches.values.firstOrNull { it.label == BODY || it.article }
+                ?: matches.values.firstOrNull { it.label == NOTE }
+                ?: return matches.values.first()
+            return hit.copy(terms = matches.filterValues { it.label == hit.label }.keys.toList())
+        }
+
         suspend fun find(database: File, terms: List<String>, active: Set<String>): Map<String, Map<String, PostMediaHit>> {
             val matches = mutableMapOf<String, MutableMap<String, PostMediaHit>>()
             if (active.isEmpty()) return matches

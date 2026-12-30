@@ -486,6 +486,7 @@ open class PostMarkdownActivity : ComponentActivity() {
             document, onOpenArticle,
             initialSection = if (target) intent.getIntExtra(MATCH_SECTION, -1) else -1,
             startMs = if (target) intent.getIntExtra(MATCH_START, 0) else 0,
+            terms = if (target) intent.getStringArrayListExtra(MATCH_TERMS).orEmpty() else emptyList(),
         )
         else StatusContent(result?.exceptionOrNull()?.message)
     }
@@ -512,6 +513,7 @@ open class PostMarkdownActivity : ComponentActivity() {
         private const val PUBLISHED_ID = "publishedId"
         private const val PARENT_URI = "postParentUri"
         private const val MATCH_SECTION = "matchSection"
+        private const val MATCH_TERMS = "matchTerms"
         private const val MATCH_ARTICLE = "matchArticle"
         private const val MATCH_START = "matchStart"
         private val SHARE_VIDEO_NAME = Regex("""video-[0-9]{2,}\.mp4""")
@@ -523,10 +525,16 @@ open class PostMarkdownActivity : ComponentActivity() {
         internal fun publishedIntent(context: Context, id: String): Intent =
             Intent(context, PostMarkdownActivity::class.java).putExtra(PUBLISHED_ID, id)
 
-        internal fun atMatch(intent: Intent, hit: PostMediaHit): Intent = intent
-            .putExtra(MATCH_SECTION, hit.section)
-            .putExtra(MATCH_ARTICLE, hit.article)
-            .putExtra(MATCH_START, hit.startMs?.toInt() ?: 0)
+        internal fun atMatch(intent: Intent, hit: PostMediaHit?, searchTerms: List<String>): Intent {
+            if (hit != null) {
+                intent.putExtra(MATCH_SECTION, hit.section)
+                    .putExtra(MATCH_ARTICLE, hit.article)
+                    .putExtra(MATCH_START, hit.startMs?.toInt() ?: 0)
+            }
+            val terms = hit?.terms ?: searchTerms
+            if (terms.isNotEmpty()) intent.putStringArrayListExtra(MATCH_TERMS, ArrayList(terms))
+            return intent
+        }
 
         fun documentIntent(context: Context, treeUri: Uri, parentUri: Uri, markdownUri: Uri): Intent {
             require(DocumentsContract.getTreeDocumentId(treeUri) == DocumentsContract.getTreeDocumentId(parentUri))

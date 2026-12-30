@@ -222,6 +222,10 @@ class PostMediaIndexTest {
                 instrumentation.awaitPostNode("literal retained") { it.text?.contains(literal.text) == true }
                 report("自架相簿 → ${result.text}")
                 screenshot("semantic")
+                openResult(result) {
+                    instrumentation.awaitPostNode("相關原文") { it.text?.toString() == english.text }
+                    screenshot("semantic-reader")
+                }
                 query("自架相簿無此字")
                 instrumentation.awaitPostNode("clear stale matches") { it.text?.contains("找不到符合搜尋的備份") == true }
                 query("")
@@ -259,8 +263,12 @@ class PostMediaIndexTest {
     private suspend fun openMatch(query: String, match: String, verify: suspend () -> Unit) {
         query(query)
         val hit = instrumentation.awaitPostNode(match) { it.text?.contains(match) == true }
-        val target = generateSequence(hit) { it.parent }.first { it.isClickable }
         screenshot("results-$query")
+        openResult(hit, verify)
+    }
+
+    private suspend fun openResult(hit: AccessibilityNodeInfo, verify: suspend () -> Unit) {
+        val target = generateSequence(hit) { it.parent }.first { it.isClickable }
         val reader = instrumentation.addMonitor(PostMarkdownActivity::class.java.name, null, false)
         check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         val activity = checkNotNull(instrumentation.waitForMonitorWithTimeout(reader, 5_000))

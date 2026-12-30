@@ -214,7 +214,7 @@ internal suspend fun Context.postPassages(
         }
         if (article.title != title || article.sourceUrl?.let(SocialPostPlatform::fromUrl) != SocialPostPlatform.X) continue
         for (section in article.sections.filterIsInstance<PostMarkdownSection.Paragraph>()) {
-            addAll(semanticPassages(location.key, section.text.articleText()))
+            addAll(semanticPassages(location.key, section.text.articleText(), article = true))
         }
     }
 }
