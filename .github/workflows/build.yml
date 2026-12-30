@@ -48,6 +48,9 @@ jobs:
       - name: Run :core unit tests (red/green gate)
         run: ./gradlew :core:test --stacktrace
 
+      - name: Run :app debug unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
       # sherpa-onnx's runtime .so are prebuilt downloads, not committed (jniLibs is
       # gitignored). Fetch them so the debug APK matches what the release build ships.
       - name: Fetch sherpa-onnx prebuilt native libs

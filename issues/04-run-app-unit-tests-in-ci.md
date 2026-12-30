@@ -2,11 +2,9 @@
 
 ## 目前行為
 
-GitHub Actions 會跑 HLS 的 Python 測試與 `:core:test`，並建置 Debug APK。貼文格式、Threads 解析和 X／Instagram 解析的單元測試位於 `app`。 [建置流程](../.github/workflows/build.yml#L45) · [貼文單元測試](../app/src/test/java/com/changyow/mediadler/data/post)
+每次分支推送及 Pull Request 都會觸發 [build](../.github/workflows/build.yml#L45)。流程依序執行 HLS 的 Python 測試、`:core:test` 和 `:app:testDebugUnitTest`，通過後才建置 Debug APK。任一測試步驟失敗，建置檢查就會失敗。
 
-## 預期行為
-
-在現有建置流程加入 `./gradlew :app:testDebugUnitTest`，讓 App 單元測試結果出現在每次分支推送及 Pull Request 的建置檢查中。 [建置流程](../.github/workflows/build.yml#L45)
+在本機執行 `./gradlew :app:testDebugUnitTest` 可跑相同的 App 單元測試，包含[貼文備份格式、Threads 與 X／Instagram 解析](../app/src/test/java/com/changyow/mediadler/data/post)。測試報告位於 `app/build/reports/tests/testDebugUnitTest/index.html`。
 
 ## 驗收條件
 
